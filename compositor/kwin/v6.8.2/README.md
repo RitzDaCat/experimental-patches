@@ -150,9 +150,10 @@ Run it from the repository root, or prefix the path with wherever you cloned the
 
 ## What this project changes
 
-Eighteen behaviours across twenty patches, in `patches/` order. Patch numbers
-are stable IDs: 0001/0002 (the timerfd wakeup) are part of KWin 6.8, 0013 is
-obsolete in 6.8, and 0015 waits for a benchmark on 6.8.
+Nineteen behaviours across twenty-two patches, in `patches/` order. Patch
+numbers are stable IDs: 0001/0002 (the timerfd wakeup) are part of KWin 6.8,
+0013 is obsolete in 6.8, and 0015 waits for a benchmark on 6.8. 0025 moves the
+kernel gate and the runtime policy into one module and changes no behaviour.
 
 Wake scheduling
 
@@ -194,6 +195,17 @@ VRR and presentation
 
 8. Replaces the fixed 30 Hz unrelated-damage fallback on an active VRR output
    with an absolute deadline derived from measured foreground cadence.
+23. Learns the DRM commit allowance from page-flip outcomes instead of adding a
+    fixed 1 ms to the vblank time (revision 28). It starts at the stock
+    allowance, which is also its ceiling, and steps down after every window of
+    256 commits that all flipped on their target vblank, to a floor of R/2048.
+    A commit that flips one refresh late marks its lead as unsafe: the
+    allowance backs off halfway to stock and never again descends below that
+    lead plus R/256. Two misses in one window restore stock. Only fixed-refresh,
+    non-tearing flips train it; VRR uses the learned value. Stock's additional
+    margin, learned from the commit ioctl duration, stays on top. kwinrc key
+    `AdaptiveSafetyMargin`; boot-time default
+    `KWIN_ADAPTIVE_DRM_SAFETY_MARGIN=1`.
 
 Colour pipeline and direct scanout
 
@@ -221,15 +233,15 @@ Observation
     buffered capture tail independently, and times cold colour pipeline matching
     in nanoseconds.
 
-DRM/NVIDIA safety-margin learning, cross-output scheduling, input behaviour, and
-kernel scheduling policy are deliberately unchanged.
+Cross-output scheduling, input behaviour, and kernel scheduling policy are
+deliberately unchanged.
 
 ```mermaid
 flowchart LR
     R["Repaint request"] --> L["Per-output RenderLoop"]
     L --> V["Foreground-fast / cadence-coalesced VRR policy"]
     V --> P["Per-path adaptive render budget"]
-    V --> D["DRM safety margin"]
+    V --> D["Learned DRM commit allowance"]
     V --> A["Adaptive wake reserve"]
     P --> T["Absolute timerfd deadline"]
     D --> T

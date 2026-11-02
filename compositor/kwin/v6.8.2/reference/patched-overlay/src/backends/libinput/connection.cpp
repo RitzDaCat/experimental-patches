@@ -9,6 +9,7 @@
 #include "connection.h"
 #include "context.h"
 #include "core/backendoutput.h"
+#include "core/latencyexperiment.h"
 #include "device.h"
 #include "events.h"
 
@@ -35,7 +36,6 @@
 #include <cmath>
 #include <libinput.h>
 #include <ranges>
-#include <sys/utsname.h>
 
 namespace KWin
 {
@@ -49,13 +49,7 @@ static bool inputTelemetryEnabled()
         return false;
     }
 
-    const QByteArray expectedRelease = qgetenv("KWIN_COMPOSITOR_EXPERIMENT_KERNEL_RELEASE");
-    if (expectedRelease.isEmpty()) {
-        return false;
-    }
-
-    struct utsname systemInfo;
-    return uname(&systemInfo) == 0 && expectedRelease == systemInfo.release;
+    return LatencyExperiment::kernelAllowed();
 }
 
 static std::chrono::nanoseconds inputTelemetryInterval()

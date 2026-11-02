@@ -1,0 +1,67 @@
+/*
+    SPDX-FileCopyrightText: 2026 RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
+
+    SPDX-License-Identifier: GPL-2.0-or-later
+*/
+
+#pragma once
+
+#include <chrono>
+
+namespace KWin
+{
+
+/**
+ * Learns how long before its target vblank an atomic commit has to return
+ * from the commit ioctl for the driver to latch it, in place of the fixed
+ * allowance KWin adds to the vblank time.
+ *
+ * The latch point cannot be read back from the kernel, so the only evidence is
+ * the page flip itself: on a fixed refresh a commit either flips on its target
+ * vblank or one refresh later. The allowance starts at the stock value, which is
+ * also its ceiling, and steps down after every window of commits that all hit.
+ * A miss proves that its lead is not enough: that lead is remembered as a
+ * bound the allowance never again descends to, and the allowance backs off
+ * halfway to the ceiling. Two misses in one window restore the ceiling.
+ *
+ * Every bound is derived from the refresh duration, so a mode change resets
+ * the state.
+ */
+class DrmSafetyMargin
+{
+public:
+    static constexpr unsigned int s_windowSize = 256;
+
+    /**
+     * Starts over at @p ceiling, the stock allowance for this mode.
+     */
+    void reset(std::chrono::nanoseconds refreshDuration, std::chrono::nanoseconds ceiling);
+
+    /**
+     * Records that a commit returned @p lead before its target vblank and that
+     * its page flip landed on that vblank (@p hit) or on the next one.
+     */
+    void addOutcome(std::chrono::nanoseconds lead, bool hit);
+
+    std::chrono::nanoseconds allowance() const;
+    /**
+     * The largest lead that has missed its vblank since the last reset, or a
+     * negative value when none has.
+     */
+    std::chrono::nanoseconds provenUnsafeLead() const;
+
+private:
+    void closeWindow();
+
+    std::chrono::nanoseconds m_ceiling{0};
+    // the resolution of a step, and the floor
+    std::chrono::nanoseconds m_guard{1};
+    // headroom kept above a lead that has missed
+    std::chrono::nanoseconds m_headroom{1};
+    std::chrono::nanoseconds m_allowance{0};
+    std::chrono::nanoseconds m_provenUnsafeLead{-1};
+    unsigned int m_windowOutcomes = 0;
+    unsigned int m_windowMisses = 0;
+};
+
+} // namespace KWin

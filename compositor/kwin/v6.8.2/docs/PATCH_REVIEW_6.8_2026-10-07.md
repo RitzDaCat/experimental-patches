@@ -208,3 +208,7 @@ not ported and still waits for its benchmark. The timer clamp is patch 0022.
 Revision 27 adds 0023, which skips the timerfd syscalls on an inactive
 PreciseTimer, and 0024, which starts the wake margin at the stock 1 ms
 allowance.
+Revision 28 adds 0025, which moves the kernel gate and the runtime policy
+into one module (src/core/latencyexperiment.cpp) with no behaviour change,
+and 0026, which learns the DRM commit allowance from page-flip outcomes in
+place of the fixed `vblankTime + 1000 us` base.

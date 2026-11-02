@@ -2,10 +2,10 @@
 
 Current target: KWin 6.8.2-1.1. The series applies with no fuzz and the
 patched KWin compiles and passes its patched-path tests; no package has been
-built, installed or run yet (revision 27). See the
+built, installed or run yet (revision 28). See the
 [compatibility matrix](../../compatibility/).
 
-The complete [KWin 6.8.2 bundle](v6.8.2/) is included here: all 20 patches,
+The complete [KWin 6.8.2 bundle](v6.8.2/) is included here: all 22 patches,
 the Arch package recipe, installer, opt-in and per-game wrappers, capture tools,
 tests and source references. No private repository is needed.
 
@@ -94,3 +94,5 @@ timer) are part of KWin 6.8, 13 is obsolete in 6.8, and 15 is not ported yet.
 | 22 | `0022-precisetimer-clamp-nonpositive-deadline` | A timer deadline at or before zero fires at once instead of never firing or aborting KWin |
 | 23 | `0023-precisetimer-skip-idle-syscalls` | Stopping a timer that is not armed costs no system calls; three per frame instead of stock's four |
 | 24 | `0024-renderloop-margin-stock-start` | The wake margin starts at stock's 1 ms instead of a quarter of the refresh period |
+| 25 | `0025-latency-experiment-shared-gate` | The kernel gate and the runtime policy live in one module; no behaviour change |
+| 26 | `0026-drm-learned-commit-allowance` | The DRM commit allowance is learned from page flips instead of a fixed 1 ms, starting at stock and backing off on a late flip |

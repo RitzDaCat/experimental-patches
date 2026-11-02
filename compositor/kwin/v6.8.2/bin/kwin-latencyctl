@@ -30,6 +30,7 @@ kwinrc_keys=(
     RenderBudgetMode
     VrrRepaintCoalescing
     SchedulerMarginUs
+    AdaptiveSafetyMargin
 )
 
 managed_variables=(
@@ -41,6 +42,7 @@ managed_variables=(
     KWIN_LOG_PERFORMANCE_DATA
     KWIN_COMPOSITOR_TELEMETRY_SAMPLE_DIVISOR
     KWIN_COMPOSITOR_SCHEDULING_MARGIN_US
+    KWIN_ADAPTIVE_DRM_SAFETY_MARGIN
     KWIN_INPUT_LATENCY_TELEMETRY
     KWIN_INPUT_LATENCY_TELEMETRY_SAMPLE_DIVISOR
     KWIN_INPUT_LATENCY_TELEMETRY_INTERVAL_MS
@@ -301,6 +303,9 @@ verify_candidate_features() {
     # variable, which only the revision 22 opt-in path reads as a char literal.
     require_marker "$strings_file" exact 'KWIN_LATENCY_EXPERIMENT' \
         "package lacks the revision 22 runtime opt-in policy"
+    (( revision >= 28 )) || return 0
+    require_marker "$strings_file" exact 'KWIN_ADAPTIVE_DRM_SAFETY_MARGIN' \
+        "package lacks the revision 28 learned DRM commit allowance"
 }
 
 # Refuse to hand pacman anything that is not the package this project promoted.

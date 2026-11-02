@@ -2,7 +2,7 @@
 pkgname=kwin
 pkgver=6.8.2
 pkgrel=1.1
-_kwin_latency_revision=27
+_kwin_latency_revision=28
 pkgdesc="KWin 6.8.2 latency experiment revision $_kwin_latency_revision"
 xdata=("kwin-latency-revision=$_kwin_latency_revision"
        "kwin-latency-base=$pkgver-$pkgrel")
@@ -103,6 +103,8 @@ source=(https://download.kde.org/stable/plasma/$pkgver/$pkgname-$pkgver.tar.xz
         file://$startdir/patches/0022-precisetimer-clamp-nonpositive-deadline.patch
         file://$startdir/patches/0023-precisetimer-skip-idle-syscalls.patch
         file://$startdir/patches/0024-renderloop-margin-stock-start.patch
+        file://$startdir/patches/0025-latency-experiment-shared-gate.patch
+        file://$startdir/patches/0026-drm-learned-commit-allowance.patch
         file://$startdir/bin/kwin-latency-game
         file://$startdir/packaging/kwin-latency-check-gate.sh
         file://$startdir/packaging/kwin-latency-kernel-gate.hook
@@ -128,6 +130,8 @@ sha256sums=('ea5e68d957c7d70abed97222a592d4445fda29129e20942658badd224ee138b4'
             'c0629db297888923c198194eec7208e92e695dfc42d6355b2aac5fc045efd349'
             '9cfad6d33b51357bf609d143a195ce4f3c8e3e9c2cf959c804778e55ca9ddedb'
             '98ad65e05086e9f8079443a69ccfac7953b940b9a4d089c0327a46f3486035e8'
+            '1a65c319720387719847f4ab8f7105f650225c5dc0c9d558d3865e958ca8d7ed'
+            'e88407204abaa5ff60e20d4c1c6243de040c1517a07e246894c23e273bc15cc2'
             '5b58e4145102460990c30c7d440a1bc21152665b7a624bd6e9df11b2262a3d9c'
             '29dc45431f2277e9b2bb6377bd4e688045207ace1fedd39d1da837629d520707'
             '500b277fdcab90c65c3a7099ff9ff7fa8a3f0d088895310b4ee03740b5756d8e'
@@ -158,6 +162,8 @@ prepare() {
   patch -d "$pkgname-$pkgver" -Np1 --batch --forward --fuzz=0 --no-backup-if-mismatch -i "$srcdir/0022-precisetimer-clamp-nonpositive-deadline.patch"
   patch -d "$pkgname-$pkgver" -Np1 --batch --forward --fuzz=0 --no-backup-if-mismatch -i "$srcdir/0023-precisetimer-skip-idle-syscalls.patch"
   patch -d "$pkgname-$pkgver" -Np1 --batch --forward --fuzz=0 --no-backup-if-mismatch -i "$srcdir/0024-renderloop-margin-stock-start.patch"
+  patch -d "$pkgname-$pkgver" -Np1 --batch --forward --fuzz=0 --no-backup-if-mismatch -i "$srcdir/0025-latency-experiment-shared-gate.patch"
+  patch -d "$pkgname-$pkgver" -Np1 --batch --forward --fuzz=0 --no-backup-if-mismatch -i "$srcdir/0026-drm-learned-commit-allowance.patch"
 }
 
 build() {

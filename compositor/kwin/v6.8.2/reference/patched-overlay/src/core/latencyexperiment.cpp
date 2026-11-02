@@ -1,0 +1,151 @@
+/*
+    SPDX-FileCopyrightText: 2026 RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
+
+    SPDX-License-Identifier: GPL-2.0-or-later
+*/
+
+#include "core/latencyexperiment.h"
+#include "main.h"
+#include "utils/common.h"
+#include "utils/envvar.h"
+
+#include <KConfigGroup>
+#include <KConfigWatcher>
+#include <KSharedConfig>
+
+#include <QCoreApplication>
+
+#include <algorithm>
+#include <sys/utsname.h>
+
+namespace KWin::LatencyExperiment
+{
+
+Policy policy;
+
+static bool computeKernelAllowed()
+{
+    QByteArray expectedRelease = qgetenv("KWIN_COMPOSITOR_EXPERIMENT_KERNEL_RELEASE");
+#ifdef KWIN_LATENCY_BAKED_KERNEL_RELEASE
+    // The package bakes the build machine's kernel release in so the gate
+    // holds with no environment.d profile; the variable stays as an override
+    // (set it to any other string to fail closed to stock behaviour).
+    if (expectedRelease.isEmpty()) {
+        expectedRelease = KWIN_LATENCY_BAKED_KERNEL_RELEASE;
+    }
+#endif
+    if (expectedRelease.isEmpty()) {
+        return false;
+    }
+
+    struct utsname systemInfo;
+    return uname(&systemInfo) == 0 && expectedRelease == systemInfo.release;
+}
+
+// Function-local statics: the callers cache these in their own load-time
+// statics, and a namespace-scope static here would be read before it is
+// initialised by any translation unit that runs earlier.
+bool kernelAllowed()
+{
+    static const bool allowed = computeKernelAllowed();
+    return allowed;
+}
+
+bool captureEnabled()
+{
+    static const bool enabled = kernelAllowed() && qEnvironmentVariableIntValue("KWIN_LATENCY_CAPTURE") == 1;
+    return enabled;
+}
+
+// Boot-time defaults for the runtime policy. They are only the value a kwinrc
+// key falls back to when it is absent, so every KWIN_* variable already
+// documented keeps working unchanged. None of them is read on a frame path.
+struct EnvironmentDefaults
+{
+    bool enabled = environmentVariableIntValue("KWIN_LATENCY_EXPERIMENT").value_or(0) == 1;
+    int schedulerMarginUs = std::clamp(environmentVariableIntValue("KWIN_COMPOSITOR_SCHEDULING_MARGIN_US").value_or(1000), 0, 10'000);
+    int schedulerMarginMode = std::clamp(environmentVariableIntValue("KWIN_ADAPTIVE_COMPOSITOR_MARGIN").value_or(2), 0, 2);
+    int renderBudgetMode = std::clamp(environmentVariableIntValue("KWIN_ADAPTIVE_RENDER_BUDGET").value_or(2), 0, 2);
+    // Coalesce non-foreground VRR damage to the active surface's measured cadence.
+    bool vrrRepaintCoalescing = environmentVariableIntValue("KWIN_VRR_REPAINT_COALESCING").value_or(1) == 1;
+    bool adaptiveSafetyMargin = environmentVariableIntValue("KWIN_ADAPTIVE_DRM_SAFETY_MARGIN").value_or(1) == 1;
+};
+
+static const EnvironmentDefaults &environmentDefaults()
+{
+    static const EnvironmentDefaults defaults;
+    return defaults;
+}
+
+// The exact-kernel gate is the outer AND condition rather than the enable: a
+// tester on a different kernel cannot switch the experiment on from kwinrc.
+// "Disabled" means the stock policy values are driven onto the same code paths.
+static void apply(bool enabled, int schedulerMarginMode, int renderBudgetMode, bool vrrRepaintCoalescing, int schedulerMarginUs, bool adaptiveSafetyMargin)
+{
+    const bool active = kernelAllowed() && enabled;
+    policy.schedulerMarginMode.store(active ? std::clamp(schedulerMarginMode, 0, 2) : 0, std::memory_order_relaxed);
+    policy.renderBudgetMode.store(active ? std::clamp(renderBudgetMode, 0, 2) : 0, std::memory_order_relaxed);
+    policy.vrrRepaintCoalescing.store(active && vrrRepaintCoalescing, std::memory_order_relaxed);
+    policy.schedulerMarginUs.store(active ? std::clamp(schedulerMarginUs, 0, 10'000) : 1000, std::memory_order_relaxed);
+    policy.adaptiveSafetyMargin.store(active && adaptiveSafetyMargin, std::memory_order_relaxed);
+
+    // A default-off build makes "I installed it and saw no difference" the most
+    // common tester report, so the active policy has to be stated rather than
+    // inferred. This runs on policy application only, never on a frame path.
+    qCDebug(KWIN_CORE, "Latency experiment policy: active=%d (kernel gate=%d, opt-in=%d), margin mode=%d, budget mode=%d, vrr coalescing=%d, margin=%dus, adaptive drm safety margin=%d",
+            active ? 1 : 0, kernelAllowed() ? 1 : 0, enabled ? 1 : 0,
+            LatencyExperiment::schedulerMarginMode(), LatencyExperiment::renderBudgetMode(), LatencyExperiment::vrrRepaintCoalescing() ? 1 : 0,
+            policy.schedulerMarginUs.load(std::memory_order_relaxed), LatencyExperiment::adaptiveSafetyMargin() ? 1 : 0);
+}
+
+static void load(const KSharedConfig::Ptr &config)
+{
+    const EnvironmentDefaults &defaults = environmentDefaults();
+    const KConfigGroup group = config->group(QStringLiteral("LatencyExperiment"));
+    apply(group.readEntry("Enabled", defaults.enabled),
+          group.readEntry("SchedulerMarginMode", defaults.schedulerMarginMode),
+          group.readEntry("RenderBudgetMode", defaults.renderBudgetMode),
+          group.readEntry("VrrRepaintCoalescing", defaults.vrrRepaintCoalescing),
+          group.readEntry("SchedulerMarginUs", defaults.schedulerMarginUs),
+          group.readEntry("AdaptiveSafetyMargin", defaults.adaptiveSafetyMargin));
+}
+
+// Wired once, from the first caller on the main thread after Application has
+// opened kwinrc. KConfigWatcher reloads the config before it emits, so
+//   kwriteconfig6 --file kwinrc --group LatencyExperiment --key Enabled true --notify
+// lands in the running compositor with no logout and no reconfigure round trip.
+void ensureLoaded()
+{
+    static bool wired = false;
+    if (wired) {
+        return;
+    }
+    // Environment defaults first, so a caller without an Application (the DRM
+    // unit tests) still runs against a defined policy.
+    const EnvironmentDefaults &defaults = environmentDefaults();
+    apply(defaults.enabled, defaults.schedulerMarginMode, defaults.renderBudgetMode, defaults.vrrRepaintCoalescing, defaults.schedulerMarginUs, defaults.adaptiveSafetyMargin);
+    // Not kwinApp(): that static_casts QCoreApplication::instance() behind a
+    // Q_ASSERT the release build compiles out, so in testMockDrm -- a plain
+    // QTest application -- it hands back a bogus Application and reading
+    // config() off it segfaults. A checked cast is the difference between
+    // "no Application" and "not our Application".
+    Application *const application = qobject_cast<Application *>(QCoreApplication::instance());
+    if (!application || !application->config()) {
+        return;
+    }
+    wired = true;
+
+    const KSharedConfig::Ptr config = application->config();
+    load(config);
+    // Deliberately never destroyed. The watcher outlives every user, and
+    // running its destructor during static destruction would touch a D-Bus
+    // connection that QCoreApplication has already torn down.
+    auto *watcher = new KConfigWatcher::Ptr(KConfigWatcher::create(config));
+    QObject::connect(watcher->data(), &KConfigWatcher::configChanged, watcher->data(), [config](const KConfigGroup &group, const QByteArrayList &) {
+        if (group.name() == QLatin1StringView("LatencyExperiment")) {
+            load(config);
+        }
+    });
+}
+
+} // namespace KWin::LatencyExperiment

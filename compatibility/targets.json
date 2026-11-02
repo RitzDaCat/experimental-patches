@@ -258,8 +258,11 @@
         }
       ],
       "files": {
+        "autotests/drm/CMakeLists.txt": "408af409d2a5eac13b490ed80a2a6b91bbe080af5ac016dfe95d86b1c510492c",
         "autotests/drm/mockDrmTest.cpp": "0797d0b0112949ed45de2215a5faba8bc0320b5325c0e13172a75b330504a430",
         "autotests/test_colorspaces.cpp": "e977619b5ad0688ef694a0e1ce06b68b86811640643e4bebb2e1eba3ca10e45a",
+        "src/CMakeLists.txt": "e3ca425d6884e505ccef7c4d89ad211ec018fb42da876867e74e822ee9f3c140",
+        "src/backends/drm/CMakeLists.txt": "eed55e2ecd3cd2491e52deeaec0dd8bb4b1bb10734d2e11cf0502c77965548a6",
         "src/backends/drm/drm_colorop.cpp": "cca26b96793ccee757f2d76fbaa8da71008e5334e31a350db970aafb4c2f0658",
         "src/backends/drm/drm_colorop.h": "4a4f1cc371c275068b3bc36cf0f3d4da2c720440f2dbddb96213f8b8c609a044",
         "src/backends/drm/drm_commit_thread.cpp": "b1dbb14c135287475a9732d5696fc1b7351a2bfb10b82c649391fd3f8a40e725",
@@ -279,7 +282,13 @@
         "src/core/renderloop_p.h": "ee2c8bef2446c95239da276aa8b30cfcd15e9eef57a5c02227e06854532cef0e",
         "src/utils/precisetimer.cpp": "5f4cf7d32904b9c947951912f943da3cdde3815e48663ee51d02a0f8f1da0f1f"
       },
-      "absent_files": [],
+      "absent_files": [
+        "autotests/drm/drmSafetyMarginTest.cpp",
+        "src/backends/drm/drm_safety_margin.cpp",
+        "src/backends/drm/drm_safety_margin.h",
+        "src/core/latencyexperiment.cpp",
+        "src/core/latencyexperiment.h"
+      ],
       "patches": {
         "0003-wakeup-instrumentation.patch": "fa4260966ec9d2a18dfaf6e5ca14b34b485b0cfd714a846be289b89dc7fdedfb",
         "0004-adaptive-wakeup-margin.patch": "7bef529e8813e4432f090398906eafdae06a63e2bc862a8ba5bcacf248e6ac03",
@@ -300,7 +309,9 @@
         "0021-selectable-mandatory-csc-pq-scale.patch": "2496ca72593ecf3e3ab287b73b1330da20b9744f5be403f605a54fdd3fa64188",
         "0022-precisetimer-clamp-nonpositive-deadline.patch": "c0629db297888923c198194eec7208e92e695dfc42d6355b2aac5fc045efd349",
         "0023-precisetimer-skip-idle-syscalls.patch": "9cfad6d33b51357bf609d143a195ce4f3c8e3e9c2cf959c804778e55ca9ddedb",
-        "0024-renderloop-margin-stock-start.patch": "98ad65e05086e9f8079443a69ccfac7953b940b9a4d089c0327a46f3486035e8"
+        "0024-renderloop-margin-stock-start.patch": "98ad65e05086e9f8079443a69ccfac7953b940b9a4d089c0327a46f3486035e8",
+        "0025-latency-experiment-shared-gate.patch": "1a65c319720387719847f4ab8f7105f650225c5dc0c9d558d3865e958ca8d7ed",
+        "0026-drm-learned-commit-allowance.patch": "e88407204abaa5ff60e20d4c1c6243de040c1517a07e246894c23e273bc15cc2"
       }
     },
     {

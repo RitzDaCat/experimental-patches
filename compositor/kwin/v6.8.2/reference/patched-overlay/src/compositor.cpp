@@ -16,6 +16,7 @@
 #include "core/drmdevice.h"
 #include "core/gpumanager.h"
 #include "core/graphicsbufferview.h"
+#include "core/latencyexperiment.h"
 #include "core/outputbackend.h"
 #include "core/outputlayer.h"
 #include "core/renderbackend.h"
@@ -47,22 +48,11 @@
 #include <optional>
 #include <ranges>
 #include <sys/stat.h>
-#include <sys/utsname.h>
 
 namespace KWin
 {
 
-static bool latencyCaptureEnabled()
-{
-    if (qEnvironmentVariableIntValue("KWIN_LATENCY_CAPTURE") != 1) {
-        return false;
-    }
-    const QByteArray expectedRelease = qgetenv("KWIN_COMPOSITOR_EXPERIMENT_KERNEL_RELEASE");
-    struct utsname systemInfo;
-    return !expectedRelease.isEmpty() && uname(&systemInfo) == 0 && expectedRelease == systemInfo.release;
-}
-
-static const bool s_latencyCaptureEnabled = latencyCaptureEnabled();
+static const bool s_latencyCaptureEnabled = LatencyExperiment::captureEnabled();
 
 static std::expected<void, OutputError> testPresentation(BackendOutput *output, const std::shared_ptr<OutputFrame> &frame)
 {

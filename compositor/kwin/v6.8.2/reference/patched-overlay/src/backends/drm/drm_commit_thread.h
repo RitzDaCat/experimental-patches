@@ -8,6 +8,8 @@
 */
 #pragma once
 
+#include "drm_safety_margin.h"
+
 #include <QObject>
 #include <QThread>
 #include <condition_variable>
@@ -58,6 +60,7 @@ private:
         std::chrono::nanoseconds queueAge = std::chrono::nanoseconds::zero();
         std::chrono::nanoseconds safetyMargin = std::chrono::nanoseconds::zero();
         std::chrono::nanoseconds baseSafetyMargin = std::chrono::nanoseconds::zero();
+        std::chrono::nanoseconds provenUnsafeLead = std::chrono::nanoseconds::zero();
         uint64_t readinessRetries = 0;
         uint64_t queueDepth = 0;
         bool vrr = false;
@@ -69,6 +72,8 @@ private:
     void optimizeCommits(TimePoint pageflipTarget);
     void submit();
     void handlePing();
+    std::chrono::nanoseconds currentBaseSafetyMargin() const;
+    void learnFromPageflip(TimePoint pageflip);
     void writeCommitTelemetry(const PendingCommitTelemetry &sample, bool success, std::chrono::nanoseconds pageflipTimestamp, TimePoint callbackTime);
 
     DrmGpu *const m_gpu;
@@ -81,13 +86,20 @@ private:
     TimePoint m_lastPageflip;
     TimePoint m_targetPageflipTime;
     TimePoint m_lastCommitTime;
-    std::chrono::nanoseconds m_minVblankInterval;
+    std::chrono::nanoseconds m_minVblankInterval{0};
     std::vector<std::unique_ptr<DrmAtomicCommit>> m_commitsToDelete;
     bool m_vrr = false;
     bool m_tearing = false;
     std::chrono::nanoseconds m_safetyMargin{0};
     std::chrono::nanoseconds m_baseSafetyMargin{0};
     std::chrono::nanoseconds m_additionalSafetyMargin = std::chrono::milliseconds(1);
+    // the vblank time plus the fixed allowance, which the learned allowance starts at and never exceeds
+    std::chrono::nanoseconds m_stockSafetyMargin{0};
+    DrmSafetyMargin m_learnedSafetyMargin;
+    // the in-flight commit's target and how long before it the commit ioctl returned
+    TimePoint m_committedTarget;
+    std::chrono::nanoseconds m_committedLead{0};
+    bool m_committedTrains = false;
     bool m_ping = false;
     bool m_pageflipTimeoutDetected = false;
     std::optional<std::fstream> m_latencyOutput;

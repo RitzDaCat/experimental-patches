@@ -5,6 +5,7 @@
 */
 
 #include "renderbackend.h"
+#include "latencyexperiment.h"
 #include "renderloop_p.h"
 #include "syncobjtimeline.h"
 
@@ -13,22 +14,11 @@
 #include <atomic>
 #include <drm_fourcc.h>
 #include <ranges>
-#include <sys/utsname.h>
 
 namespace KWin
 {
 
-static bool latencyCaptureEnabled()
-{
-    if (qEnvironmentVariableIntValue("KWIN_LATENCY_CAPTURE") != 1) {
-        return false;
-    }
-    const QByteArray expectedRelease = qgetenv("KWIN_COMPOSITOR_EXPERIMENT_KERNEL_RELEASE");
-    struct utsname systemInfo;
-    return !expectedRelease.isEmpty() && uname(&systemInfo) == 0 && expectedRelease == systemInfo.release;
-}
-
-static const bool s_latencyCaptureEnabled = latencyCaptureEnabled();
+static const bool s_latencyCaptureEnabled = LatencyExperiment::captureEnabled();
 static std::atomic<uint64_t> s_latencyFrameSequence = 0;
 
 RenderTimeSpan RenderTimeSpan::operator|(const RenderTimeSpan &other) const

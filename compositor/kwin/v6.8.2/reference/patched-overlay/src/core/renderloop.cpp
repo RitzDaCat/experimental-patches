@@ -6,6 +6,7 @@
 
 #include "renderloop.h"
 #include "backendoutput.h"
+#include "latencyexperiment.h"
 #include "options.h"
 #include "renderloop_p.h"
 #include "scene/surfaceitem.h"
@@ -13,15 +14,6 @@
 #include "utils/envvar.h"
 #include "window.h"
 #include "workspace.h"
-
-#include <KConfigGroup>
-#include <KConfigWatcher>
-#include <KSharedConfig>
-
-#include <QCoreApplication>
-
-#include <atomic>
-#include <sys/utsname.h>
 
 using namespace std::chrono_literals;
 
@@ -33,154 +25,10 @@ RenderLoopPrivate *RenderLoopPrivate::get(RenderLoop *loop)
     return loop->d.get();
 }
 
-static bool experimentKernelAllowed()
-{
-    QByteArray expectedRelease = qgetenv("KWIN_COMPOSITOR_EXPERIMENT_KERNEL_RELEASE");
-#ifdef KWIN_LATENCY_BAKED_KERNEL_RELEASE
-    // The package bakes the build machine's kernel release in so the gate
-    // holds with no environment.d profile; the variable stays as an override
-    // (set it to any other string to fail closed to stock behaviour).
-    if (expectedRelease.isEmpty()) {
-        expectedRelease = KWIN_LATENCY_BAKED_KERNEL_RELEASE;
-    }
-#endif
-    if (expectedRelease.isEmpty()) {
-        return false;
-    }
-
-    struct utsname systemInfo;
-    return uname(&systemInfo) == 0 && expectedRelease == systemInfo.release;
-}
-
-static const bool s_experimentKernelAllowed = experimentKernelAllowed();
-static const bool s_latencyCapture = s_experimentKernelAllowed && qEnvironmentVariableIntValue("KWIN_LATENCY_CAPTURE") == 1;
-static const bool s_printDebugInfo = s_experimentKernelAllowed && (s_latencyCapture || qEnvironmentVariableIntValue("KWIN_LOG_PERFORMANCE_DATA") != 0);
+static const bool s_latencyCapture = LatencyExperiment::captureEnabled();
+static const bool s_printDebugInfo = LatencyExperiment::kernelAllowed() && (s_latencyCapture || qEnvironmentVariableIntValue("KWIN_LOG_PERFORMANCE_DATA") != 0);
 static const uint64_t s_compositorTelemetrySampleDivisor = static_cast<uint64_t>(std::clamp(
     environmentVariableIntValue("KWIN_COMPOSITOR_TELEMETRY_SAMPLE_DIVISOR").value_or(16), 1, 4096));
-// Boot-time defaults for the runtime policy below. These stay load-time statics
-// on purpose: they are only the value a kwinrc key falls back to when it is
-// absent, so every KWIN_* variable already documented keeps working unchanged.
-// None of them is read on a frame path.
-static const bool s_envExperimentEnabled = environmentVariableIntValue("KWIN_LATENCY_EXPERIMENT").value_or(0) == 1;
-static const int s_envSchedulerMarginUs = std::clamp(environmentVariableIntValue("KWIN_COMPOSITOR_SCHEDULING_MARGIN_US").value_or(1000), 0, 10'000);
-// 0 = fixed, 1 = shadow (learn but don't apply), 2 = adaptive (default).
-static const int s_envSchedulerMarginMode = std::clamp(environmentVariableIntValue("KWIN_ADAPTIVE_COMPOSITOR_MARGIN").value_or(2), 0, 2);
-// 0 = stock, 1 = shadow (learn but don't apply), 2 = adaptive (default).
-static const int s_envRenderBudgetMode = std::clamp(environmentVariableIntValue("KWIN_ADAPTIVE_RENDER_BUDGET").value_or(2), 0, 2);
-// Coalesce non-foreground VRR damage to the active surface's measured cadence.
-static const bool s_envVrrRepaintCoalescing = environmentVariableIntValue("KWIN_VRR_REPAINT_COALESCING").value_or(1) == 1;
-
-// The live policy. Every member is constant-initialised, so the object needs no
-// dynamic initialisation and cannot be caught out by static init order; it holds
-// the *effective* values, so a frame path never has to combine the gate, the
-// master switch and a knob itself. Frame paths only relaxed-load. The
-// KConfigWatcher callback on the main thread is the sole writer, and the knobs
-// are independent, so no ordering between them has to be published.
-namespace
-{
-
-struct LatencyPolicy
-{
-    std::atomic<bool> enabled{false};
-    std::atomic<int> schedulerMarginMode{0};
-    std::atomic<int> renderBudgetMode{0};
-    std::atomic<bool> vrrRepaintCoalescing{false};
-    std::atomic<int> schedulerMarginUs{1000};
-};
-
-}
-static LatencyPolicy s_policy;
-
-static int policySchedulerMarginMode()
-{
-    return s_policy.schedulerMarginMode.load(std::memory_order_relaxed);
-}
-
-static int policyRenderBudgetMode()
-{
-    return s_policy.renderBudgetMode.load(std::memory_order_relaxed);
-}
-
-static bool policyVrrRepaintCoalescing()
-{
-    return s_policy.vrrRepaintCoalescing.load(std::memory_order_relaxed);
-}
-
-static std::chrono::nanoseconds policySchedulerMargin()
-{
-    return std::chrono::microseconds(s_policy.schedulerMarginUs.load(std::memory_order_relaxed));
-}
-
-// The exact-kernel gate stays a load-time static and becomes the outer AND
-// condition rather than the enable: a tester on a different kernel cannot switch
-// the experiment on from kwinrc. "Disabled" means the stock policy values are
-// driven onto the same code paths -- the merged-upstream PreciseTimer wakeups
-// from patches 0001/0002 keep running, they just carry stock numbers.
-static void applyLatencyPolicy(bool enabled, int schedulerMarginMode, int renderBudgetMode, bool vrrRepaintCoalescing, int schedulerMarginUs)
-{
-    const bool active = s_experimentKernelAllowed && enabled;
-    s_policy.enabled.store(active, std::memory_order_relaxed);
-    s_policy.schedulerMarginMode.store(active ? std::clamp(schedulerMarginMode, 0, 2) : 0, std::memory_order_relaxed);
-    s_policy.renderBudgetMode.store(active ? std::clamp(renderBudgetMode, 0, 2) : 0, std::memory_order_relaxed);
-    s_policy.vrrRepaintCoalescing.store(active && vrrRepaintCoalescing, std::memory_order_relaxed);
-    s_policy.schedulerMarginUs.store(active ? std::clamp(schedulerMarginUs, 0, 10'000) : 1000, std::memory_order_relaxed);
-
-    // A default-off build makes "I installed it and saw no difference" the most
-    // common tester report, so the active policy has to be stated rather than
-    // inferred. This runs on policy application only, never on a frame path.
-    qCDebug(KWIN_CORE, "Latency experiment policy: active=%d (kernel gate=%d, opt-in=%d), margin mode=%d, budget mode=%d, vrr coalescing=%d, margin=%dus",
-            s_policy.enabled.load(std::memory_order_relaxed) ? 1 : 0, s_experimentKernelAllowed ? 1 : 0, enabled ? 1 : 0,
-            policySchedulerMarginMode(), policyRenderBudgetMode(), policyVrrRepaintCoalescing() ? 1 : 0,
-            s_policy.schedulerMarginUs.load(std::memory_order_relaxed));
-}
-
-static void loadLatencyPolicy(const KSharedConfig::Ptr &config)
-{
-    const KConfigGroup group = config->group(QStringLiteral("LatencyExperiment"));
-    applyLatencyPolicy(group.readEntry("Enabled", s_envExperimentEnabled),
-                       group.readEntry("SchedulerMarginMode", s_envSchedulerMarginMode),
-                       group.readEntry("RenderBudgetMode", s_envRenderBudgetMode),
-                       group.readEntry("VrrRepaintCoalescing", s_envVrrRepaintCoalescing),
-                       group.readEntry("SchedulerMarginUs", s_envSchedulerMarginUs));
-}
-
-// Wired once, from the first RenderLoop construction, which is on the main
-// thread and after Application has opened kwinrc. KConfigWatcher reloads the
-// config before it emits, so
-//   kwriteconfig6 --file kwinrc --group LatencyExperiment --key Enabled true --notify
-// lands in the running compositor with no logout and no reconfigure round trip.
-static void ensureLatencyPolicyLoaded()
-{
-    static bool wired = false;
-    if (wired) {
-        return;
-    }
-    // Environment defaults first, so a RenderLoop built without an Application
-    // (the DRM unit tests) still runs against a defined policy.
-    applyLatencyPolicy(s_envExperimentEnabled, s_envSchedulerMarginMode, s_envRenderBudgetMode, s_envVrrRepaintCoalescing, s_envSchedulerMarginUs);
-    // Not kwinApp(): that static_casts QCoreApplication::instance() behind a
-    // Q_ASSERT the release build compiles out, so in testMockDrm -- a plain
-    // QTest application that does construct RenderLoops -- it hands back a
-    // bogus Application and reading config() off it segfaults. A checked cast
-    // is the difference between "no Application" and "not our Application".
-    Application *const application = qobject_cast<Application *>(QCoreApplication::instance());
-    if (!application || !application->config()) {
-        return;
-    }
-    wired = true;
-
-    const KSharedConfig::Ptr config = application->config();
-    loadLatencyPolicy(config);
-    // Deliberately never destroyed. The watcher outlives every RenderLoop, and
-    // running its destructor during static destruction would touch a D-Bus
-    // connection that QCoreApplication has already torn down.
-    auto *watcher = new KConfigWatcher::Ptr(KConfigWatcher::create(config));
-    QObject::connect(watcher->data(), &KConfigWatcher::configChanged, watcher->data(), [config](const KConfigGroup &group, const QByteArrayList &) {
-        if (group.name() == QLatin1StringView("LatencyExperiment")) {
-            loadLatencyPolicy(config);
-        }
-    });
-}
 
 static constexpr unsigned int s_adaptiveMarginWindowSize = 256;
 static constexpr unsigned int s_adaptiveExternalStallFallbackCount = 2;
@@ -216,13 +64,13 @@ RenderLoopPrivate::RenderLoopPrivate(RenderLoop *q, BackendOutput *output)
     : q(q)
     , output(output)
 {
-    ensureLatencyPolicyLoaded();
+    LatencyExperiment::ensureLoaded();
     resetAdaptiveCompositorSchedulingMargins();
     resetAdaptiveRenderBudgets();
     QObject::connect(&compositeTimer, &PreciseTimer::timeout, q, [this] {
         dispatch();
     });
-    if (s_experimentKernelAllowed) {
+    if (LatencyExperiment::kernelAllowed()) {
         // Built whenever the gate passes rather than when coalescing happens to
         // be on at construction: the policy is switchable at runtime now, and a
         // timer that does not exist cannot be armed when it flips on.
@@ -279,7 +127,7 @@ std::chrono::nanoseconds RenderLoopPrivate::renderPrediction() const
 {
     const auto stockPrediction = renderJournal.result();
     const auto &state = adaptiveRenderBudgetState(adaptiveMarginPath(presentationMode));
-    if (policyRenderBudgetMode() != 2) {
+    if (LatencyExperiment::renderBudgetMode() != 2) {
         return stockPrediction;
     }
     if (!state.warmedUp) {
@@ -290,7 +138,7 @@ std::chrono::nanoseconds RenderLoopPrivate::renderPrediction() const
 
 void RenderLoopPrivate::updateAdaptiveRenderBudget(AdaptiveMarginPath path, std::chrono::nanoseconds rawDuration, std::chrono::nanoseconds refreshDuration)
 {
-    if (policyRenderBudgetMode() == 0 || refreshDuration <= 0ns) {
+    if (LatencyExperiment::renderBudgetMode() == 0 || refreshDuration <= 0ns) {
         return;
     }
 
@@ -377,7 +225,7 @@ void RenderLoopPrivate::startDelayedVrrTimer(std::chrono::nanoseconds foreground
     // The policy can flip between one arm and the next, so whichever timer is
     // not being used has to be disarmed here as well; otherwise a flip strands a
     // pending wakeup on the timer that armed it and the repaint fires twice.
-    if (coalescedVrrTimer && policyVrrRepaintCoalescing()) {
+    if (coalescedVrrTimer && LatencyExperiment::vrrRepaintCoalescing()) {
         delayedVrrTimer.stop();
         const auto foregroundCadence = std::max(foregroundFrameTime, outputRefreshDuration(refreshRate));
         const auto currentTime = std::chrono::steady_clock::now().time_since_epoch();
@@ -410,7 +258,7 @@ void RenderLoopPrivate::stopDelayedVrrTimer()
 
 std::chrono::nanoseconds RenderLoopPrivate::compositorSchedulingMargin() const
 {
-    return policySchedulerMarginMode() == 2 ? adaptiveMarginState(adaptiveMarginPath(presentationMode)).margin : policySchedulerMargin();
+    return LatencyExperiment::schedulerMarginMode() == 2 ? adaptiveMarginState(adaptiveMarginPath(presentationMode)).margin : LatencyExperiment::schedulerMargin();
 }
 
 RenderLoopPrivate::AdaptiveMarginPath RenderLoopPrivate::adaptiveMarginPath(PresentationMode mode)
@@ -444,7 +292,7 @@ void RenderLoopPrivate::resetAdaptiveCompositorSchedulingMargins()
     // window closes there is no evidence for either, and below 250 Hz the
     // ceiling wakes earlier than stock until the decay catches up.
     const auto refreshDuration = outputRefreshDuration(refreshRate);
-    const auto initialMargin = std::clamp(policySchedulerMargin(), adaptiveMarginFloor(refreshDuration), adaptiveMarginCeiling(refreshDuration));
+    const auto initialMargin = std::clamp(LatencyExperiment::schedulerMargin(), adaptiveMarginFloor(refreshDuration), adaptiveMarginCeiling(refreshDuration));
     for (auto &state : adaptiveMarginStates) {
         state = AdaptiveMarginState{};
         state.margin = initialMargin;
@@ -465,7 +313,7 @@ void RenderLoopPrivate::updateAdaptiveCompositorSchedulingMargin()
     // physical wake twice; scheduleNextRepaint re-arms it for the next wake.
     wakeSampleEligible = false;
     wakeSampleTrained = false;
-    if (policySchedulerMarginMode() == 0 || !wakeSampleValid) {
+    if (LatencyExperiment::schedulerMarginMode() == 0 || !wakeSampleValid) {
         return;
     }
 
@@ -686,11 +534,11 @@ void RenderLoopPrivate::notifyFrameCompleted(std::chrono::nanoseconds timestamp,
             *m_debugOutput << frame->targetPageflipTime().time_since_epoch().count() << "," << timestamp.count() << "," << times.start.time_since_epoch().count() << "," << times.end.time_since_epoch().count()
                            << "," << safetyMargin.count() << "," << frame->refreshDuration().count() << "," << (vrr ? 1 : 0) << "," << (tearing ? 1 : 0) << "," << frame->predictedRenderTime().count()
                            << "," << desiredWakeTimestamp.count() << "," << armedWakeTimestamp.count() << "," << actualWakeTimestamp.count() << "," << wakeLateness.count() << "," << scheduleDeficit.count() << "," << appliedSchedulerMargin.count()
-                           << "," << adaptiveState.margin.count() << "," << policySchedulerMarginMode() << "," << (wakeSampleValid ? 1 : 0) << "," << (s_experimentKernelAllowed ? 1 : 0)
+                           << "," << adaptiveState.margin.count() << "," << LatencyExperiment::schedulerMarginMode() << "," << (wakeSampleValid ? 1 : 0) << "," << (LatencyExperiment::kernelAllowed() ? 1 : 0)
                            << "," << adaptiveMarginPathNumber(scheduledAdaptiveMarginPath) << "," << adaptiveState.windowSampleCount << "," << adaptiveState.externalStallCount << "," << adaptiveState.secondLargestWakeLateness.count()
                            << "," << (adaptiveState.warmedUp ? 1 : 0) << "," << wakeSampleSequence << "," << (wakeSampleTrained ? 1 : 0) << "," << s_compositorTelemetrySampleDivisor
                            << "," << rawRenderDuration.count() << "," << stockRenderDuration.count() << "," << renderJournal.result().count() << "," << renderBudgetState.budget.count() << "," << renderBudgetState.emergencyBudget.count()
-                           << "," << policyRenderBudgetMode() << "," << adaptiveMarginPathNumber(completedPath) << "," << renderBudgetState.windowSampleCount << "," << renderBudgetState.secondLargestRenderDuration.count() << "," << (renderBudgetState.warmedUp ? 1 : 0)
+                           << "," << LatencyExperiment::renderBudgetMode() << "," << adaptiveMarginPathNumber(completedPath) << "," << renderBudgetState.windowSampleCount << "," << renderBudgetState.secondLargestRenderDuration.count() << "," << (renderBudgetState.warmedUp ? 1 : 0)
                            << "," << static_cast<unsigned int>(lastRepaintDecision) << "," << lastVrrForegroundCadence.count() << "," << lastVrrFallbackDeadline.count()
                            << "," << static_cast<unsigned int>(frameTelemetry.directScanoutReason) << "," << frameTelemetry.directScanoutAttempts << "," << frameTelemetry.presentationTests << "," << frameTelemetry.presentationTestDuration.count()
                            << "," << frameTelemetry.presentationFallbacks << "," << frameTelemetry.presentQueueDuration.count()

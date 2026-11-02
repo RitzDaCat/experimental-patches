@@ -9,7 +9,10 @@ Synced to revision 26 (`a2e77692460ded2ac03cf2840b541557d81093fc`) on
 `v6.7.5/` to `v6.8.2/`. Synced to revision 27
 (`075ac9dfdb390d2f78625e8252724d5da36afc03`) on 2026-11-02: 0023 skips
 the timerfd syscalls on an inactive PreciseTimer, and 0024 starts the wake
-margin at the stock 1 ms allowance.
+margin at the stock 1 ms allowance. Synced to revision 28
+(`a8448940c8472ea651fe47b441c895cb4b399949`) on 2026-11-02: 0025 moves
+the kernel gate and the runtime policy into one module, and 0026 learns
+the DRM commit allowance from page-flip outcomes.
 The files required to build, verify, install, activate, compare, capture and
 recover are included in this directory. The development repository is not a
 tester dependency.
@@ -38,6 +41,6 @@ Standalone adaptations:
 
 The copied dated research documents describe their original observations and
 may cover older bases. The current build base and experiment revision are
-specified by `PKGBUILD` and `artifacts/RELEASE`. The revision 27 series was
+specified by `PKGBUILD` and `artifacts/RELEASE`. The revision 28 series was
 compiled in full against KWin 6.8.2 and its patched-path tests pass; no
 package has been built, installed or visually tested.

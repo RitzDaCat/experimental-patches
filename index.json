@@ -47,7 +47,9 @@
           "0021-selectable-mandatory-csc-pq-scale.patch",
           "0022-precisetimer-clamp-nonpositive-deadline.patch",
           "0023-precisetimer-skip-idle-syscalls.patch",
-          "0024-renderloop-margin-stock-start.patch"
+          "0024-renderloop-margin-stock-start.patch",
+          "0025-latency-experiment-shared-gate.patch",
+          "0026-drm-learned-commit-allowance.patch"
         ]
       }
     },

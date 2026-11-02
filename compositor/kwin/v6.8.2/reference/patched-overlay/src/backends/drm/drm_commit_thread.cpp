@@ -7,6 +7,7 @@
     SPDX-License-Identifier: GPL-2.0-or-later
 */
 #include "drm_commit_thread.h"
+#include "core/latencyexperiment.h"
 #include "drm_commit.h"
 #include "drm_gpu.h"
 #include "drm_logging.h"
@@ -15,7 +16,6 @@
 
 #include <ranges>
 #include <span>
-#include <sys/utsname.h>
 #include <thread>
 
 using namespace std::chrono_literals;
@@ -23,17 +23,7 @@ using namespace std::chrono_literals;
 namespace KWin
 {
 
-static bool latencyCaptureEnabled()
-{
-    if (qEnvironmentVariableIntValue("KWIN_LATENCY_CAPTURE") != 1) {
-        return false;
-    }
-    const QByteArray expectedRelease = qgetenv("KWIN_COMPOSITOR_EXPERIMENT_KERNEL_RELEASE");
-    struct utsname systemInfo;
-    return !expectedRelease.isEmpty() && uname(&systemInfo) == 0 && expectedRelease == systemInfo.release;
-}
-
-static const bool s_latencyCaptureEnabled = latencyCaptureEnabled();
+static const bool s_latencyCaptureEnabled = LatencyExperiment::captureEnabled();
 
 DrmCommitThread::DrmCommitThread(DrmGpu *gpu, const QString &name)
     : m_gpu(gpu)
@@ -41,7 +31,7 @@ DrmCommitThread::DrmCommitThread(DrmGpu *gpu, const QString &name)
 {
     if (s_latencyCaptureEnabled) {
         m_latencyOutput.emplace(qPrintable("kwin drm timing " + name + ".csv"), std::ios::out);
-        *m_latencyOutput << "sequence,target_ns,queued_ns,submit_start_ns,submit_end_ns,ioctl_ns,queue_age_ns,queue_depth,readiness_retries,safety_margin_ns,base_safety_margin_ns,vrr,tearing,success,pageflip_timestamp_ns,callback_ns,callback_after_submit_ns\n";
+        *m_latencyOutput << "sequence,target_ns,queued_ns,submit_start_ns,submit_end_ns,ioctl_ns,queue_age_ns,queue_depth,readiness_retries,safety_margin_ns,base_safety_margin_ns,vrr,tearing,success,pageflip_timestamp_ns,callback_ns,callback_after_submit_ns,proven_unsafe_lead_ns\n";
     }
     if (!gpu->atomicModeSetting()) {
         return;
@@ -185,6 +175,9 @@ void DrmCommitThread::submit()
         // after we return from the commit ioctl, but we don't have any better
         // way to know when it's done
         m_lastCommitTime = std::chrono::steady_clock::now();
+        m_committedTarget = m_targetPageflipTime;
+        m_committedLead = m_targetPageflipTime - m_lastCommitTime;
+        m_committedTrains = LatencyExperiment::adaptiveSafetyMargin() && !m_vrr && !m_tearing;
         if (s_latencyCaptureEnabled) {
             m_pendingCommitTelemetry = PendingCommitTelemetry{
                 .sequence = ++m_latencySequence,
@@ -195,6 +188,7 @@ void DrmCommitThread::submit()
                 .queueAge = m_oldestQueuedAt == TimePoint{} ? 0ns : std::max(telemetryStart - m_oldestQueuedAt, 0ns),
                 .safetyMargin = m_safetyMargin,
                 .baseSafetyMargin = m_baseSafetyMargin,
+                .provenUnsafeLead = m_learnedSafetyMargin.provenUnsafeLead(),
                 .readinessRetries = m_readinessRetries,
                 .queueDepth = telemetryQueueDepth,
                 .vrr = vrr.value_or(m_vrr),
@@ -231,6 +225,7 @@ void DrmCommitThread::submit()
                                      .queueAge = m_oldestQueuedAt == TimePoint{} ? 0ns : std::max(telemetryStart - m_oldestQueuedAt, 0ns),
                                      .safetyMargin = m_safetyMargin,
                                      .baseSafetyMargin = m_baseSafetyMargin,
+                                     .provenUnsafeLead = m_learnedSafetyMargin.provenUnsafeLead(),
                                      .readinessRetries = m_readinessRetries,
                                      .queueDepth = telemetryQueueDepth,
                                      .vrr = vrr.value_or(m_vrr),
@@ -417,6 +412,7 @@ void DrmCommitThread::addCommit(std::unique_ptr<DrmAtomicCommit> &&commit)
 void DrmCommitThread::setPendingCommit(std::unique_ptr<DrmLegacyCommit> &&commit)
 {
     m_committed = std::move(commit);
+    m_committedTrains = false;
 }
 
 void DrmCommitThread::clearDroppedCommits()
@@ -432,10 +428,17 @@ static const std::chrono::microseconds s_safetyMarginMinimum{environmentVariable
 std::chrono::nanoseconds DrmCommitThread::setModeInfo(uint32_t maximum, std::chrono::nanoseconds vblankTime)
 {
     std::unique_lock lock(m_mutex);
-    m_minVblankInterval = std::chrono::nanoseconds(1'000'000'000'000ull / maximum);
+    const auto minVblankInterval = std::chrono::nanoseconds(1'000'000'000'000ull / maximum);
     // the kernel rejects commits that happen during vblank
     // the 1.5ms on top of that was chosen experimentally, for the time it takes to commit + scheduling inaccuracies
-    m_baseSafetyMargin = vblankTime + s_safetyMarginMinimum;
+    const auto stockSafetyMargin = vblankTime + s_safetyMarginMinimum;
+    if (minVblankInterval != m_minVblankInterval || stockSafetyMargin != m_stockSafetyMargin) {
+        m_learnedSafetyMargin.reset(minVblankInterval, stockSafetyMargin);
+        m_committedTrains = false;
+    }
+    m_minVblankInterval = minVblankInterval;
+    m_stockSafetyMargin = stockSafetyMargin;
+    m_baseSafetyMargin = currentBaseSafetyMargin();
     m_safetyMargin = m_baseSafetyMargin + m_additionalSafetyMargin;
     return m_safetyMargin;
 }
@@ -453,6 +456,9 @@ std::chrono::nanoseconds DrmCommitThread::pageFlipped(std::chrono::nanoseconds t
         m_pageflipTimeoutDetected = false;
     }
     m_lastPageflip = TimePoint(timestamp);
+    learnFromPageflip(m_lastPageflip);
+    m_baseSafetyMargin = currentBaseSafetyMargin();
+    m_safetyMargin = m_baseSafetyMargin + m_additionalSafetyMargin;
     m_committed.reset();
     if (!m_commits.empty()) {
         m_targetPageflipTime = estimateNextVblank(std::chrono::steady_clock::now());
@@ -469,10 +475,35 @@ void DrmCommitThread::writeCommitTelemetry(const PendingCommitTelemetry &sample,
     *m_latencyOutput << sample.sequence << "," << sample.target.time_since_epoch().count() << "," << sample.queuedAt.time_since_epoch().count() << "," << sample.submitStart.time_since_epoch().count() << "," << sample.submitEnd.time_since_epoch().count()
                      << "," << (sample.submitEnd - sample.submitStart).count() << "," << sample.queueAge.count() << "," << sample.queueDepth << "," << sample.readinessRetries
                      << "," << sample.safetyMargin.count() << "," << sample.baseSafetyMargin.count() << "," << (sample.vrr ? 1 : 0) << "," << (sample.tearing ? 1 : 0) << "," << (success ? 1 : 0)
-                     << "," << pageflipTimestamp.count() << "," << callbackTime.time_since_epoch().count() << "," << std::max(callbackTime - sample.submitEnd, 0ns).count() << "\n";
+                     << "," << pageflipTimestamp.count() << "," << callbackTime.time_since_epoch().count() << "," << std::max(callbackTime - sample.submitEnd, 0ns).count()
+                     << "," << sample.provenUnsafeLead.count() << "\n";
     if (++m_latencyRowsSinceFlush == 256) {
         m_latencyOutput->flush();
         m_latencyRowsSinceFlush = 0;
+    }
+}
+
+std::chrono::nanoseconds DrmCommitThread::currentBaseSafetyMargin() const
+{
+    return LatencyExperiment::adaptiveSafetyMargin() ? m_learnedSafetyMargin.allowance() : m_stockSafetyMargin;
+}
+
+void DrmCommitThread::learnFromPageflip(TimePoint pageflip)
+{
+    if (!m_committedTrains) {
+        return;
+    }
+    m_committedTrains = false;
+    // On a fixed refresh the flip lands on the target vblank or a whole refresh
+    // later. Anything else is not a fixed-refresh flip -- the output ran off its
+    // grid, or the timing changed underneath the commit -- and says nothing
+    // about the allowance.
+    const auto tolerance = m_minVblankInterval / 8;
+    const auto error = pageflip - m_committedTarget;
+    if (std::chrono::abs(error) <= tolerance) {
+        m_learnedSafetyMargin.addOutcome(m_committedLead, true);
+    } else if (std::chrono::abs(error - m_minVblankInterval) <= tolerance) {
+        m_learnedSafetyMargin.addOutcome(m_committedLead, false);
     }
 }
 

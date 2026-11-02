@@ -7,6 +7,7 @@
     SPDX-License-Identifier: GPL-2.0-or-later
 */
 #include "drm_colorop.h"
+#include "core/latencyexperiment.h"
 #include "drm_blob.h"
 #include "drm_commit.h"
 #include "drm_gpu.h"
@@ -18,7 +19,6 @@
 #include <fstream>
 #include <optional>
 #include <ranges>
-#include <sys/utsname.h>
 
 namespace KWin
 {
@@ -64,17 +64,7 @@ struct Assignments
     bool compensatedNonBypassable = false;
 };
 
-static bool colorMatchCaptureEnabled()
-{
-    if (qEnvironmentVariableIntValue("KWIN_LATENCY_CAPTURE") != 1) {
-        return false;
-    }
-    const QByteArray expectedRelease = qgetenv("KWIN_COMPOSITOR_EXPERIMENT_KERNEL_RELEASE");
-    struct utsname systemInfo;
-    return !expectedRelease.isEmpty() && uname(&systemInfo) == 0 && expectedRelease == systemInfo.release;
-}
-
-static const bool s_colorMatchCaptureEnabled = colorMatchCaptureEnabled();
+static const bool s_colorMatchCaptureEnabled = LatencyExperiment::captureEnabled();
 static std::optional<std::fstream> s_colorMatchTelemetry;
 static uint64_t s_colorMatchSequence = 0;
 
