@@ -2,10 +2,10 @@
 
 Current target: KWin 6.8.2-1.1. The series applies with no fuzz and the
 patched KWin compiles and passes its patched-path tests; no package has been
-built, installed or run yet (revision 26). See the
+built, installed or run yet (revision 27). See the
 [compatibility matrix](../../compatibility/).
 
-The complete [KWin 6.8.2 bundle](v6.8.2/) is included here: all 18 patches,
+The complete [KWin 6.8.2 bundle](v6.8.2/) is included here: all 20 patches,
 the Arch package recipe, installer, opt-in and per-game wrappers, capture tools,
 tests and source references. No private repository is needed.
 
@@ -92,3 +92,5 @@ timer) are part of KWin 6.8, 13 is obsolete in 6.8, and 15 is not ported yet.
 | 20 | `0020-runtime-optin-latency-policy` | Policy is off by default and switched on or off live in `kwinrc` (`[LatencyExperiment]`) |
 | 21 | `0021-selectable-mandatory-csc-pq-scale` | Makes the brightness scale of NVIDIA's fixed colour stages selectable (`KWIN_DRM_NVIDIA_CSC_PQ_SCALE`) |
 | 22 | `0022-precisetimer-clamp-nonpositive-deadline` | A timer deadline at or before zero fires at once instead of never firing or aborting KWin |
+| 23 | `0023-precisetimer-skip-idle-syscalls` | Stopping a timer that is not armed costs no system calls; three per frame instead of stock's four |
+| 24 | `0024-renderloop-margin-stock-start` | The wake margin starts at stock's 1 ms instead of a quarter of the refresh period |

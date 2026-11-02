@@ -78,9 +78,10 @@ without a tag is checked against the nearest tag before it.
 
 ## KWin
 
-The series was ported to the exact 6.8.2 source as revision 26. All 18 patches
-apply in order with no fuzz. Patches 1/2 are upstream in 6.8 and were removed;
-13 is obsolete because 6.8.2 requests the DRM plane colour pipeline only with
+The series was ported to the exact 6.8.2 source as revision 26 and extended
+with 23 and 24 as revision 27. All 20 patches apply in order with no fuzz.
+Patches 1/2 are upstream in 6.8 and were removed; 13 is obsolete because 6.8.2
+requests the DRM plane colour pipeline only with
 `KWIN_DRM_USE_COLOR_PIPELINE=1`, so the compensation in 16/21 stays opt-in
 through that switch. 15 is not ported; it waits for a benchmark on 6.8. The
 patched KWin compiles and its patched-path tests pass; no package has been

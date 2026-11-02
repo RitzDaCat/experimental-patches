@@ -298,7 +298,9 @@
         "0019-default-low-latency-policy.patch": "90b2a19a6e312ecb70919d469af228a0460955b4b404dd96a30d445659f99d41",
         "0020-runtime-optin-latency-policy.patch": "47f7730386d2bf85acf495dd07c633af907437d12ca42dc8253cc41928103ca3",
         "0021-selectable-mandatory-csc-pq-scale.patch": "2496ca72593ecf3e3ab287b73b1330da20b9744f5be403f605a54fdd3fa64188",
-        "0022-precisetimer-clamp-nonpositive-deadline.patch": "c0629db297888923c198194eec7208e92e695dfc42d6355b2aac5fc045efd349"
+        "0022-precisetimer-clamp-nonpositive-deadline.patch": "c0629db297888923c198194eec7208e92e695dfc42d6355b2aac5fc045efd349",
+        "0023-precisetimer-skip-idle-syscalls.patch": "9cfad6d33b51357bf609d143a195ce4f3c8e3e9c2cf959c804778e55ca9ddedb",
+        "0024-renderloop-margin-stock-start.patch": "98ad65e05086e9f8079443a69ccfac7953b940b9a4d089c0327a46f3486035e8"
       }
     },
     {

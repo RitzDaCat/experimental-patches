@@ -45,7 +45,9 @@
           "0019-default-low-latency-policy.patch",
           "0020-runtime-optin-latency-policy.patch",
           "0021-selectable-mandatory-csc-pq-scale.patch",
-          "0022-precisetimer-clamp-nonpositive-deadline.patch"
+          "0022-precisetimer-clamp-nonpositive-deadline.patch",
+          "0023-precisetimer-skip-idle-syscalls.patch",
+          "0024-renderloop-margin-stock-start.patch"
         ]
       }
     },

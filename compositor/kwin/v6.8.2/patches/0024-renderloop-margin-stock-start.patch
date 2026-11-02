@@ -1,0 +1,44 @@
+From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
+Date: Mon, 2 Nov 2026 12:00:00 -0600
+Subject: [PATCH] core/renderloop: start the wake margin at the stock allowance
+
+The adaptive wake margin was reset to its ceiling, a quarter of the
+refresh interval. Below 250 Hz that is more than the stock 1 ms allowance:
+4.17 ms at 60 Hz and 1.74 ms at 144 Hz. The margin then falls by at most a
+quarter of the excess per 256-sample window, so a 60 Hz output woke earlier
+than stock for about 26 seconds after every compositor start and refresh
+rate change.
+
+Start from the configured scheduler allowance instead, clamped to the
+margin's floor and ceiling. Until the first window closes there is no
+measurement to prefer either value, and the allowance is what stock KWin
+runs with. A repeated tail or two stalls still raise the margin at once.
+
+Replaying the first 512 sampled frames of each July capture, the mean wake
+plus render lead at 60 Hz falls from 5.8 ms to 2.9 ms, with 4 deadline
+overruns against 3 in 3,423 samples. 240 Hz is unchanged.
+---
+ src/core/renderloop.cpp | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/src/core/renderloop.cpp b/src/core/renderloop.cpp
+index e0bff097845934d05d21cd60f27486d69679672f..4958923fef22eab6fbfb560c87621f6621cebe0e 100644
+--- a/src/core/renderloop.cpp
++++ b/src/core/renderloop.cpp
+@@ -440,10 +440,14 @@ const RenderLoopPrivate::AdaptiveMarginState &RenderLoopPrivate::adaptiveMarginS
+ 
+ void RenderLoopPrivate::resetAdaptiveCompositorSchedulingMargins()
+ {
+-    const auto ceiling = adaptiveMarginCeiling(outputRefreshDuration(refreshRate));
++    // Start from the stock allowance rather than the ceiling: before the first
++    // window closes there is no evidence for either, and below 250 Hz the
++    // ceiling wakes earlier than stock until the decay catches up.
++    const auto refreshDuration = outputRefreshDuration(refreshRate);
++    const auto initialMargin = std::clamp(policySchedulerMargin(), adaptiveMarginFloor(refreshDuration), adaptiveMarginCeiling(refreshDuration));
+     for (auto &state : adaptiveMarginStates) {
+         state = AdaptiveMarginState{};
+-        state.margin = ceiling;
++        state.margin = initialMargin;
+     }
+     wakeSampleEligible = false;
+     wakeSampleValid = false;

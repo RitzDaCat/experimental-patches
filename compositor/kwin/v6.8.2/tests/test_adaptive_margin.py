@@ -19,9 +19,10 @@ class AdaptiveMarginControllerTest(unittest.TestCase):
     # the tests tautological: changing `// 4` to `// 2` in the model changed the
     # expectation with it and the suite stayed green, so the decay rate -- the
     # exact regression these guard -- was unguarded. At 240 Hz the defaults are
-    # ceiling 1_041_666 ns, floor 16_276 ns, guard 2_034 ns, so one clean window
-    # decays by (1_041_666 - 16_276) // 4 = 256_347 ns to 785_319 ns.
-    ONE_CLEAN_WINDOW_MARGIN_NS = 785_319
+    # ceiling 1_041_666 ns, floor 16_276 ns, guard 2_034 ns, and the margin
+    # starts at the 1_000_000 ns stock allowance, so one clean window decays by
+    # (1_000_000 - 16_276) // 4 = 245_931 ns to 754_069 ns.
+    ONE_CLEAN_WINDOW_MARGIN_NS = 754_069
 
     def test_clean_windows_reduce_only_one_bounded_step(self):
         self.assertEqual(self.controller.ceiling_ns, 1_041_666)
@@ -68,13 +69,13 @@ class AdaptiveMarginControllerTest(unittest.TestCase):
 
     def test_presentation_paths_are_independent(self):
         self.feed_window("vsync")
-        self.assertLess(self.controller.states["vsync"].margin_ns, self.controller.ceiling_ns)
-        self.assertEqual(self.controller.states["adaptive-sync"].margin_ns, self.controller.ceiling_ns)
+        self.assertLess(self.controller.states["vsync"].margin_ns, self.controller.initial_ns)
+        self.assertEqual(self.controller.states["adaptive-sync"].margin_ns, self.controller.initial_ns)
 
     def test_refresh_reset_restores_all_paths(self):
         self.feed_window("vsync")
         self.controller.reset()
-        self.assertTrue(all(state.margin_ns == self.controller.ceiling_ns for state in self.controller.states.values()))
+        self.assertTrue(all(state.margin_ns == self.controller.initial_ns for state in self.controller.states.values()))
         self.assertTrue(all(not state.warmed_up for state in self.controller.states.values()))
 
     def test_policy_scales_with_each_output_refresh(self):
@@ -82,6 +83,14 @@ class AdaptiveMarginControllerTest(unittest.TestCase):
         self.assertEqual(sixty.floor_ns, sixty.refresh_ns // 256)
         self.assertEqual(sixty.ceiling_ns, sixty.refresh_ns // 4)
         self.assertGreater(sixty.ceiling_ns, self.controller.ceiling_ns)
+
+    def test_cold_start_uses_stock_allowance_within_bounds(self):
+        # Starting at the ceiling would wake earlier than stock below 250 Hz,
+        # by 3.17 ms at 60 Hz, until the decay caught up.
+        sixty = AdaptiveMarginController(1_000_000_000 // 60)
+        self.assertEqual(sixty.states["vsync"].margin_ns, 1_000_000)
+        thousand = AdaptiveMarginController(1_000_000)
+        self.assertEqual(thousand.states["vsync"].margin_ns, 250_000)
 
     def test_ineligible_samples_do_not_train(self):
         for _ in range(256):

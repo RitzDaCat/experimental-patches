@@ -23,6 +23,7 @@ class AdaptiveMarginController:
     refresh_ns: int = 1_000_000_000_000 // 240_000
     window_size: int = 256
     external_stall_fallback_count: int = 2
+    stock_margin_ns: int = 1_000_000
     states: dict[str, MarginState] = field(init=False)
 
     def __post_init__(self):
@@ -46,8 +47,12 @@ class AdaptiveMarginController:
     def ceiling_ns(self):
         return max(self.refresh_ns // 4, 1)
 
+    @property
+    def initial_ns(self):
+        return min(max(self.stock_margin_ns, self.floor_ns), self.ceiling_ns)
+
     def reset(self):
-        self.states = {path: MarginState(self.ceiling_ns) for path in PATHS}
+        self.states = {path: MarginState(self.initial_ns) for path in PATHS}
 
     def sample(self, path: str, lateness_ns: int, *, eligible: bool = True):
         if path not in self.states:

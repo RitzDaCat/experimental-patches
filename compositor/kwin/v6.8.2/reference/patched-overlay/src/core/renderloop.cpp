@@ -440,10 +440,14 @@ const RenderLoopPrivate::AdaptiveMarginState &RenderLoopPrivate::adaptiveMarginS
 
 void RenderLoopPrivate::resetAdaptiveCompositorSchedulingMargins()
 {
-    const auto ceiling = adaptiveMarginCeiling(outputRefreshDuration(refreshRate));
+    // Start from the stock allowance rather than the ceiling: before the first
+    // window closes there is no evidence for either, and below 250 Hz the
+    // ceiling wakes earlier than stock until the decay catches up.
+    const auto refreshDuration = outputRefreshDuration(refreshRate);
+    const auto initialMargin = std::clamp(policySchedulerMargin(), adaptiveMarginFloor(refreshDuration), adaptiveMarginCeiling(refreshDuration));
     for (auto &state : adaptiveMarginStates) {
         state = AdaptiveMarginState{};
-        state.margin = ceiling;
+        state.margin = initialMargin;
     }
     wakeSampleEligible = false;
     wakeSampleValid = false;

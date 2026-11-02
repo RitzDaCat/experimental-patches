@@ -205,3 +205,6 @@ Status per section 5 item: packaging, color and render-loop clusters done;
 the capture cluster was kept and ported, except that 0017's cold
 color-pipeline construction timing was dropped with 0015's cache; 0015 is
 not ported and still waits for its benchmark. The timer clamp is patch 0022.
+Revision 27 adds 0023, which skips the timerfd syscalls on an inactive
+PreciseTimer, and 0024, which starts the wake margin at the stock 1 ms
+allowance.

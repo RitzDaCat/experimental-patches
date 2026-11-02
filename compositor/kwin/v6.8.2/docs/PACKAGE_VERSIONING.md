@@ -25,7 +25,7 @@ rather than a literal, because CachyOS rebuilds KWin for unrelated ABI bumps.
 The experiment revision is separate:
 
 ```text
-_kwin_latency_revision=26
+_kwin_latency_revision=27
 ```
 
 It is recorded in `pkgdesc`, package extended metadata, the artifact checksum

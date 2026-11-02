@@ -150,7 +150,7 @@ Run it from the repository root, or prefix the path with wherever you cloned the
 
 ## What this project changes
 
-Sixteen behaviours across eighteen patches, in `patches/` order. Patch numbers
+Eighteen behaviours across twenty patches, in `patches/` order. Patch numbers
 are stable IDs: 0001/0002 (the timerfd wakeup) are part of KWin 6.8, 0013 is
 obsolete in 6.8, and 0015 waits for a benchmark on 6.8.
 
@@ -182,6 +182,13 @@ Wake scheduling
     every environment variable keeps working as the boot-time default.
 20. Clamps a `PreciseTimer` deadline at or before zero to 1 ns, so it arms and
     expires at once instead of disarming the timer or aborting in `qFatal`.
+21. Skips the timerfd disarm and drain when a `PreciseTimer` is already
+    inactive, so stopping the idle VRR coalescing timer on every repaint costs
+    no syscalls (revision 27). Patched KWin now makes three syscalls per frame
+    against stock's four.
+22. Starts each path's wake margin at the stock 1 ms allowance, clamped to the
+    floor and ceiling, instead of at the R/4 ceiling, which woke earlier than
+    stock below 250 Hz until the first window closed (revision 27).
 
 VRR and presentation
 

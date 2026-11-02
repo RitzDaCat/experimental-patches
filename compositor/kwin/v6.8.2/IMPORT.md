@@ -6,7 +6,10 @@ to revision 25 (`dea7b6d4b0d461caa635a622501beb5af32a8341`) on 2026-10-09:
 `--kernel REL` for the baked gate and a `check()` that avoids the live DRM node.
 Synced to revision 26 (`a2e77692460ded2ac03cf2840b541557d81093fc`) on
 2026-11-02: the port to KWin 6.8.2, with this directory moved from
-`v6.7.5/` to `v6.8.2/`.
+`v6.7.5/` to `v6.8.2/`. Synced to revision 27
+(`075ac9dfdb390d2f78625e8252724d5da36afc03`) on 2026-11-02: 0023 skips
+the timerfd syscalls on an inactive PreciseTimer, and 0024 starts the wake
+margin at the stock 1 ms allowance.
 The files required to build, verify, install, activate, compare, capture and
 recover are included in this directory. The development repository is not a
 tester dependency.
@@ -35,6 +38,6 @@ Standalone adaptations:
 
 The copied dated research documents describe their original observations and
 may cover older bases. The current build base and experiment revision are
-specified by `PKGBUILD` and `artifacts/RELEASE`. The revision 26 series was
+specified by `PKGBUILD` and `artifacts/RELEASE`. The revision 27 series was
 compiled in full against KWin 6.8.2 and its patched-path tests pass; no
 package has been built, installed or visually tested.
