@@ -21,6 +21,14 @@ mapfile -t patches < <(bash -c 'source "$1"/PKGBUILD; for s in "${source[@]}"; d
     [[ $s == file://*/patches/*.patch ]] && printf "%s\n" "${s##*/}"; done' _ "$project_root")
 (( ${#patches[@]} )) || { printf 'no patches in the PKGBUILD source list\n' >&2; exit 1; }
 
+# Distribution patches are the downloaded .patch sources: the upstream backports
+# Arch applies to the release before the series. Each line is the local name
+# makepkg gives it, its URL and its pinned SHA-256.
+mapfile -t distribution_patches < <(bash -c 'source "$1"/PKGBUILD; for i in "${!source[@]}"; do
+    s=${source[i]}; [[ $s == file://* || $s != *.patch ]] && continue
+    url=${s#*::}; name=${s%%::*}; [[ $name == "$s" ]] && name=${url##*/}
+    printf "%s %s %s\n" "$name" "$url" "${sha256sums[i]}"; done' _ "$project_root")
+
 archive="$project_root/artifacts/sources/kwin-$pkgver.tar.xz"
 archive_url="https://download.kde.org/stable/plasma/$pkgver/kwin-$pkgver.tar.xz"
 upstream="$project_root/reference/upstream/kwin-$pkgver"
@@ -60,13 +68,31 @@ if (( verify_vendored_tree )); then
     diff -qr "$clean" "$upstream" >/dev/null
 fi
 
+distribution_files=()
+for entry in "${distribution_patches[@]}"; do
+    read -r name url expected_sha <<<"$entry"
+    local_patch="$project_root/artifacts/sources/$name"
+    if [[ ! -f $local_patch ]]; then
+        local_patch="$workdir/$name"
+        curl --fail --location --silent --show-error "$url" --output "$local_patch"
+    fi
+    actual_sha=$(sha256sum "$local_patch" | cut -d' ' -f1)
+    if [[ $actual_sha != "$expected_sha" ]]; then
+        printf '%s hash mismatch: expected %s, got %s\n' "$name" "$expected_sha" "$actual_sha" >&2
+        exit 1
+    fi
+    patch -d "$clean" -Np1 --batch --forward --fuzz=0 --no-backup-if-mismatch -i "$local_patch" >/dev/null
+    mapfile -t -O "${#distribution_files[@]}" distribution_files < <(sed -n 's|^+++ b/||p' "$local_patch")
+done
+
 for patch_name in "${patches[@]}"; do
     patch -d "$clean" -Np1 --batch --forward --fuzz=0 --no-backup-if-mismatch -i "$project_root/patches/$patch_name" >/dev/null
 done
 
-# The overlay holds exactly the files the series touches.
-mapfile -t patched_files < <(cd "$project_root/patches" &&
-    sed -n 's|^+++ b/||p' "${patches[@]}" | sort -u)
+# The overlay holds exactly the files the distribution patches and the series
+# touch, as the package builds them.
+mapfile -t patched_files < <( (cd "$project_root/patches" && sed -n 's|^+++ b/||p' "${patches[@]}";
+    printf '%s\n' "${distribution_files[@]}") | sed '/^$/d' | sort -u)
 for relative_path in "${patched_files[@]}"; do
     cmp "$clean/$relative_path" "$overlay/$relative_path"
 done
@@ -82,6 +108,7 @@ fi
 
 printf 'reference verification passed\n'
 printf '  archive: %s\n' "$actual_archive_sha"
+printf '  distribution patches: %s\n' "${#distribution_patches[@]}"
 if (( verify_vendored_tree )); then
     printf '  pristine files: %s (vendored tree matched)\n' "$pristine_file_count"
 else

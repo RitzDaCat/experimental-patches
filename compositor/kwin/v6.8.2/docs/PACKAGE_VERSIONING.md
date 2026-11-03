@@ -10,11 +10,11 @@ built to replace. For the current source boundary that is:
 
 ```text
 pkgver=6.8.2
-pkgrel=1.1
+pkgrel=2.1
 ```
 
 This intentionally compares equal to the current CachyOS package. A later
-repository release such as `6.8.2-1.2`, `6.8.2-2.1`, `6.8.3-1.1`, or
+repository release such as `6.8.2-2.2`, `6.8.2-3.1`, `6.8.3-1.1`, or
 `6.9.0-1.1` therefore supersedes it during a normal system upgrade.
 
 `tests/test_package_versioning.py` reads the boundary from `pacman -Si kwin`

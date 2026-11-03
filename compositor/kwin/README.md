@@ -1,6 +1,6 @@
 # KWin
 
-Current target: KWin 6.8.2-1.1. The series applies with no fuzz and the
+Current target: KWin 6.8.2-2.1. The series applies with no fuzz and the
 patched KWin compiles and passes its patched-path tests; no package has been
 built, installed or run yet (revision 28). See the
 [compatibility matrix](../../compatibility/).

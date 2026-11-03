@@ -242,7 +242,7 @@
     {
       "id": "kwin",
       "component": "compositor/kwin",
-      "version": "6.8.2-1.1",
+      "version": "6.8.2-2.1",
       "patch_set": "compositor/kwin/v6.8.2/patches",
       "status": "applies",
       "base": {
@@ -254,7 +254,7 @@
           "kind": "package",
           "url": "https://mirror.cachyos.org/repo/x86_64_v4/cachyos-extra-znver4/",
           "name": "kwin",
-          "version": "6.8.2-1.1"
+          "version": "6.8.2-2.1"
         }
       ],
       "files": {

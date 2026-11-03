@@ -23,10 +23,11 @@ as shipped so design questions can be answered against the exact baseline.
 
 ## Patched-source overlay
 
-`patched-overlay/` contains every source file the series changes, after
-applying the patches in PKGBUILD order. It is intentionally an overlay rather
-than a second 55 MB source copy. The file set is exactly the set of files the
-patches touch; list it with:
+`patched-overlay/` contains every source file the package changes, after
+applying the patches in PKGBUILD order: the distribution patch (upstream
+commit c9d72079, which Arch and CachyOS 6.8.2-2 apply), then the series. It is
+intentionally an overlay rather than a second 55 MB source copy. The file set
+is exactly the set of files those patches touch; list it with:
 
 ```bash
 ls -R reference/patched-overlay
@@ -41,5 +42,5 @@ git diff --no-index \
 ```
 
 Run `scripts/verify_reference_sources.sh` to independently extract the archive,
-reapply the series from the PKGBUILD source list, and byte-compare the pristine
-tree (when vendored) and the patched overlay.
+reapply the distribution patch and the series from the PKGBUILD source list,
+and byte-compare the pristine tree (when vendored) and the patched overlay.

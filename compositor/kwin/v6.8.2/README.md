@@ -1,7 +1,7 @@
 # Linux Interactive Latency
 
 An experimental KWin build that wakes the compositor later and more precisely,
-so a frame carries fresher input. KWin package 6.8.2-1.1, experiment revision
+so a frame carries fresher input. KWin package 6.8.2-2.1, experiment revision
 26, Arch Linux.
 
 Warning: This replaces a core desktop component. Do not install it without a rollback
@@ -358,9 +358,14 @@ bsdtar -xf artifacts/sources/kwin-6.8.2.tar.xz -C reference/upstream/
 
 ## Source provenance
 
-The series applies with no fuzz to the pristine KWin 6.8.2 release tarball;
-Arch and CachyOS 6.8.2-1 carry no distribution patches. The two upstream
-commits that earlier revisions backported are part of KWin 6.8:
+The series applies with no fuzz to the KWin 6.8.2 release tarball, both
+pristine and with the one distribution patch Arch and CachyOS 6.8.2-2 carry,
+which the package applies first:
+
+- [`c9d72079`](https://invent.kde.org/plasma/kwin/-/commit/c9d720793bbcef9483ab290673032d39441c0e6f): handle a scanout device with no render device (crash fix).
+
+The two upstream commits that earlier revisions backported are part of KWin
+6.8:
 
 - [`797d0820`](https://invent.kde.org/plasma/kwin/-/commit/797d0820e692de0907cbd00872abd8b3c016ce69): add `PreciseTimer`.
 - [`cd46f9c9`](https://invent.kde.org/plasma/kwin/-/commit/cd46f9c9c34910a95b5ba8c83d8daffc248f4bb4): use it for compositor wakeups.

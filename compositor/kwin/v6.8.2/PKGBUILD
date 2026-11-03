@@ -1,7 +1,7 @@
 # Standalone bundle adaptation, 2026-10-08: strict application.
 pkgname=kwin
 pkgver=6.8.2
-pkgrel=1.1
+pkgrel=2.1
 _kwin_latency_revision=28
 pkgdesc="KWin 6.8.2 latency experiment revision $_kwin_latency_revision"
 xdata=("kwin-latency-revision=$_kwin_latency_revision"
@@ -83,6 +83,7 @@ makedepends=(extra-cmake-modules
 optdepends=('plasma-keyboard: virtual keyboard')
 groups=(plasma)
 source=(https://download.kde.org/stable/plasma/$pkgver/$pkgname-$pkgver.tar.xz
+        https://invent.kde.org/plasma/kwin/-/commit/c9d720793bbcef9483ab290673032d39441c0e6f.patch
         file://$startdir/patches/0003-wakeup-instrumentation.patch
         file://$startdir/patches/0004-adaptive-wakeup-margin.patch
         file://$startdir/patches/0005-kernel-release-gate.patch
@@ -110,6 +111,7 @@ source=(https://download.kde.org/stable/plasma/$pkgver/$pkgname-$pkgver.tar.xz
         file://$startdir/packaging/kwin-latency-kernel-gate.hook
         file://$startdir/packaging/kwin-latency-kwin-replaced.hook)
 sha256sums=('ea5e68d957c7d70abed97222a592d4445fda29129e20942658badd224ee138b4'
+            '667d62447fdbc9fe0a760efee7c44e96c988384a5ad86fac49be7576d52010c2'
             'fa4260966ec9d2a18dfaf6e5ca14b34b485b0cfd714a846be289b89dc7fdedfb'
             '7bef529e8813e4432f090398906eafdae06a63e2bc862a8ba5bcacf248e6ac03'
             '6ebcba0f228a3e1bdfccce5c454eb593766bdc50c70914cebaccc3528c96aa2c'
@@ -138,10 +140,12 @@ sha256sums=('ea5e68d957c7d70abed97222a592d4445fda29129e20942658badd224ee138b4'
             '4c87be7ec67b8773123290207d4750c8abf633fe34e4b1bc4f6e121061e3f430')
 
 prepare() {
-  # Arch and CachyOS 6.8.2-1 build the pristine tarball with no distribution
-  # patches, so the series starts on it. The PreciseTimer timerfd wakeup
-  # (former 0001/0002) is part of 6.8. Patch numbers are stable IDs: 0013
-  # became obsolete in 6.8 and 0015 waits for a 6.8 benchmark.
+  # Arch and CachyOS 6.8.2-2 carry one distribution patch, the upstream crash
+  # fix for a scanout device with no render device (c9d7207). It goes first,
+  # exactly as in their prepare(), and the series follows. The PreciseTimer
+  # timerfd wakeup (former 0001/0002) is part of 6.8. Patch numbers are stable
+  # IDs: 0013 became obsolete in 6.8 and 0015 waits for a 6.8 benchmark.
+  patch -d "$pkgname-$pkgver" -Np1 --batch --forward --fuzz=0 --no-backup-if-mismatch -i "$srcdir/c9d720793bbcef9483ab290673032d39441c0e6f.patch"
   patch -d "$pkgname-$pkgver" -Np1 --batch --forward --fuzz=0 --no-backup-if-mismatch -i "$srcdir/0003-wakeup-instrumentation.patch"
   patch -d "$pkgname-$pkgver" -Np1 --batch --forward --fuzz=0 --no-backup-if-mismatch -i "$srcdir/0004-adaptive-wakeup-margin.patch"
   patch -d "$pkgname-$pkgver" -Np1 --batch --forward --fuzz=0 --no-backup-if-mismatch -i "$srcdir/0005-kernel-release-gate.patch"
