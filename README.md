@@ -58,6 +58,7 @@ Before you test, make sure that:
 | Scheduler | [scx_cake nightly identity](scheduler/scx-cake/nightly/) | public scx_cake-nightly ff4212ae14a3, Cake 1.3.0 | uses kernel patches 1, 2 and 4; falls back on a stock kernel | applies and builds |
 | Compositor | [kwin](compositor/kwin/) | KWin 6.8.2 | the compositor wakes later and more precisely | 22 patches with installer, opt-in, capture and rollback tools; no input-to-photon gain shown |
 | Audio | [goxlr-utility](audio/goxlr-utility/v1.2.4/) | v1.2.4 | no buffer allocation per sampler read | builds; not tested live |
+| Wine | [wine](wine/cachyos-11.0-20261015/) | CachyOS Proton 11.0-20261015 | in-process raw mouse input; render audio paced by the PipeWire graph | measured with synthetic harnesses; not packaged or played |
 | Tools | [mangohud](tools/mangohud/v0.8.4/) | v0.8.4 | control socket fixes | in daily use on the author's machine |
 
 Status words: measured means numbers exist; shown means shown by reading

@@ -31,6 +31,7 @@ for the stock version. Check it after every install, update and reboot:
 | scx_cake experimental nightly | same checks | `scx_cake 1.3.0-exp...`, `cake_1.3.0_exp...` | no `exp` |
 | KWin | `pacman -Qi kwin`, `./bin/kwin-latencyctl status` | Description `KWin 6.8.2 latency experiment revision 28` | Description `An easy to use, but flexible, Wayland compositor` |
 | GoXLR Utility | `goxlr-daemon --version`, daemon log | `goxlr-daemon 1.2.4-exp` | `goxlr-daemon 1.2.4` |
+| Wine (CachyOS Proton) | `wine --version` with the Proton `files/bin/wine` | ends in `-exp (CachyOS)` | ends in ` (CachyOS)` without `-exp` |
 | MangoHud | `mangohud --version`, overlay version line | `v0.8.4-exp` (`v0.8.4+-exp` from a patched git checkout) | `v0.8.4` |
 
 KWin keeps the stock pacman version on purpose, so the next distribution

@@ -15,6 +15,7 @@ here.
 | `scx-cake-nightly` | Public nightly `ff4212ae14a3`, Cake `1.3.0` | [Nightly identity](../scheduler/scx-cake/nightly/) | Public pin refreshed; applies and builds |
 | `kwin` | `6.8.2-2.1` | [v6.8.2](../compositor/kwin/v6.8.2/) | Strict apply; patched KWin compiles and its patched-path tests pass; not packaged or run |
 | `goxlr` | Package `1.2.4-3`, source `v1.2.4` | [v1.2.4](../audio/goxlr-utility/v1.2.4/) | Current source; complete series applies |
+| `wine-cachyos` | Package `proton-cachyos-slr 1:11.0.20261015-1`, source `cd14106e4fc0` | [11.0-20261015](../wine/cachyos-11.0-20261015/) | Strict apply on fresh source; patches 1-5 built and measured |
 | `mangohud` | Package `0.8.4-1.1`, source `v0.8.4` | [v0.8.4](../tools/mangohud/v0.8.4/) | Current source; complete series applies |
 
 There is no published CachyOS 7.4 tag in this pass. TJ's `for-7.4` is an explicit
@@ -69,6 +70,7 @@ configs and build receipts under gitignored `artifacts/check-compatibility/`.
 - TJ: [canonical source](https://git.kernel.org/pub/scm/linux/kernel/git/tj/sched_ext.git/) and [kernel.googlesource mirror](https://kernel.googlesource.com/pub/scm/linux/kernel/git/tj/sched_ext/). Branches and commits are explicit; default `master` is not substituted.
 - KWin/MangoHud: [optimized packages](https://mirror.cachyos.org/repo/x86_64_v4/cachyos-extra-znver4/), [KWin release](https://download.kde.org/stable/plasma/6.8.2/), [MangoHud v0.8.4](https://github.com/flightlessmango/MangoHud/tree/v0.8.4).
 - GoXLR: [CachyOS packages](https://mirror.cachyos.org/repo/x86_64/cachyos/) and [v1.2.4](https://github.com/GoXLR-on-Linux/goxlr-utility/tree/v1.2.4).
+- Wine: [CachyOS packages](https://mirror.cachyos.org/repo/x86_64/cachyos/) and [cachyos-11.0-20261015-proton](https://github.com/CachyOS/wine-cachyos/tree/cachyos-11.0-20261015-proton).
 - Scheduler: [CachyOS recipe](https://github.com/CachyOS/CachyOS-PKGBUILDS/blob/master/scx/scx-scheds/scx-scheds/PKGBUILD), [scx v1.1.4](https://github.com/sched-ext/scx/tree/v1.1.4), [public nightly](https://github.com/RitzDaCat/scx/tree/RitzDaCat/scx_cake-nightly).
 
 On 2026-11-02 the znver4 mirror ships `linux-cachyos 7.3.1-1`, which matches
