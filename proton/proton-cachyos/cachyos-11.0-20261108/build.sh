@@ -22,7 +22,8 @@ usage() {
 	cat <<EOF
 usage: $0 [options] WORKDIR
 
-Builds into WORKDIR/proton-cachyos/build (about 25 GB free space needed).
+Builds into WORKDIR/proton-cachyos/build (about 40 GB free space needed,
+including the SDK container image).
 
   --build-name NAME        name shown in Steam (default: $build_name)
   --container-engine NAME  podman or docker (default: $engine)
@@ -66,16 +67,43 @@ if [ ! -d "$src/.git" ]; then
 fi
 git -C "$src" fetch origin "$proton_commit"
 git -C "$src" checkout -q --detach "$proton_commit"
-git -C "$src" submodule update --init --recursive
+# An interrupted clone leaves untracked files that block the next checkout;
+# a forced update replaces them.  It also reverts the Wine set, which the
+# stamp check below then applies again.
+if ! git -C "$src" submodule update --init --recursive; then
+	echo "build.sh: submodule update failed, retrying with --force" >&2
+	git -C "$src" submodule update --init --recursive --force
+fi
 
 pinned=$(git -C "$src" rev-parse "HEAD:wine")
 [ "$pinned" = "$wine_commit" ] ||
 	die "proton-cachyos pins wine $pinned, the Wine set needs $wine_commit"
 
-# A second run finds the series already applied; start from clean sources.
-git -C "$src/wine" diff --quiet ||
-	die "$src/wine has local changes; reset it with: git -C $src/wine checkout -- ."
-bash "$root/scripts/apply.sh" "$wine_set" "$src/wine"
+# The stamp records the series and the diff it produced, so a run that was
+# interrupted resumes and a tree holding an older version of the set is
+# reverted and patched again; any other change to the wine tree stops the
+# build.
+stamp="$src/.experimental-patches-wine"
+series_id=$(cd "$wine_set" && cat series $(cat series) | sha256sum | cut -d' ' -f1)
+wine_diff_id() { git -C "$src/wine" diff | sha256sum | cut -d' ' -f1; }
+stamp_series= stamp_diff= applied=0
+[ -f "$stamp" ] && read -r stamp_series stamp_diff < "$stamp"
+if [ -n "$stamp_diff" ] && [ "$stamp_diff" = "$(wine_diff_id)" ]; then
+	if [ "$stamp_series" = "$series_id" ]; then
+		applied=1
+	else
+		echo "Reverting an older version of the Wine set"
+		git -C "$src/wine" checkout -- .
+	fi
+fi
+if [ "$applied" = 1 ]; then
+	echo "Wine set already applied"
+elif git -C "$src/wine" diff --quiet; then
+	bash "$root/scripts/apply.sh" "$wine_set" "$src/wine"
+	echo "$series_id $(wine_diff_id)" > "$stamp"
+else
+	die "$src/wine has other local changes; reset it with: git -C $src/wine checkout -- ."
+fi
 
 # The flags of CachyOS's x86_64 release build (.github/workflows/release.yml
 # and _job_build.yml at the pinned commit); set them in the environment to

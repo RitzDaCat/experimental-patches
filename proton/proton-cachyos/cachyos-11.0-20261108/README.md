@@ -14,8 +14,9 @@ Steam. The Wine set's README describes each patch and its evidence.
   Wine set's base.
 - Needs: Git, Bash, Python 3, Podman or Docker (Proton builds inside the
   Steam Runtime SDK container), network access for the clone and the
-  container image, and about 25 GB of free space (measured: 3.3 GB Git
-  data, 6.8 GB sources, 15 GB build tree).
+  container image, and about 40 GB of free space (measured: 12 GB Git
+  data, 6.7 GB sources, 14 GB build tree in WORKDIR, 7 GB for the SDK
+  container image, 1.2 GB for ccache).
 - Build flags: those of CachyOS's x86_64 release build
   (`-O3 -march=nocona -mtune=core-avx2`, no LTO). Set `CFLAGS`, `RUSTFLAGS`
   or `USE_LTO` to build another variant.
@@ -30,7 +31,7 @@ tar -xJf ~/src/proton-exp/proton-cachyos/build/proton-cachyos-ritzcustom-11.0-20
 ```
 
 `--build-name` changes the name Steam shows. A second run reuses the clone
-and needs the wine tree reset first; the script prints the command.
+and resumes where the last run stopped.
 
 Restart Steam, then pick the build under the game's Properties,
 Compatibility.
@@ -72,4 +73,5 @@ Newest first.
 
 | Date | Base | How far | Machine | Result |
 | --- | --- | --- | --- | --- |
-| 2026-11-08 | 0dc50634 | Built and installed | Ryzen 7 9800X3D, RTX 4090, CachyOS 7.3.3, KWin 6.8.2 Wayland | Built by hand with the steps build.sh runs; `wine --version` reads `wine-11.0-exp (CachyOS)`. build.sh itself not yet run end to end; not yet played |
+| 2026-11-08 | 0dc50634 | Built | Ryzen 7 9800X3D, RTX 4090, CachyOS 7.3.3, XFS | build.sh run end to end from an empty WORKDIR, interrupted and resumed several times, with `--ccache`. Stopped in the i386 Wine fonts until Wine patch 6 was added; then built. `wine --version` reads `wine-11.0-exp (CachyOS)`; the fonts match the hand build. Not yet installed or played |
+| 2026-11-08 | 0dc50634 | Built and installed | Ryzen 7 9800X3D, RTX 4090, CachyOS 7.3.3, KWin 6.8.2 Wayland | Built by hand with the steps build.sh runs, with Wine patches 1-5 and the identity patch; `wine --version` reads `wine-11.0-exp (CachyOS)`. Not yet played |

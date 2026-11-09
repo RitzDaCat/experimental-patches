@@ -59,7 +59,7 @@ Before you test, make sure that:
 | Compositor | [kwin](compositor/kwin/) | KWin 6.8.2 | the compositor wakes later and more precisely | 22 patches with installer, opt-in, capture and rollback tools; no input-to-photon gain shown |
 | Audio | [goxlr-utility](audio/goxlr-utility/v1.2.4/) | v1.2.4 | no buffer allocation per sampler read | builds; not tested live |
 | Wine | [wine](wine/cachyos-11.0-20261108/) | CachyOS Proton 11.0 dev 2026-11-08 | in-process raw mouse input; render audio paced by the PipeWire graph | measured with synthetic harnesses on the 20261015 base; applies to the dev base |
-| Proton | [proton-cachyos build](proton/proton-cachyos/cachyos-11.0-20261108/) | proton-cachyos dev 0dc50634 | builds a Steam Proton package with the Wine set | built and installed by hand; build.sh not yet run end to end |
+| Proton | [proton-cachyos build](proton/proton-cachyos/cachyos-11.0-20261108/) | proton-cachyos dev 0dc50634 | builds a Steam Proton package with the Wine set | build.sh builds the package end to end; not yet played |
 | Tools | [mangohud](tools/mangohud/v0.8.4/) | v0.8.4 | control socket fixes | in daily use on the author's machine |
 
 Status words: measured means numbers exist; shown means shown by reading
