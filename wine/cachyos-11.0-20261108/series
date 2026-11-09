@@ -1,0 +1,6 @@
+0001-server-Regenerate-protocol-files.patch
+0002-winewayland-Send-raw-mouse-motion-before-the-legacy-.patch
+0003-server-Publish-the-number-of-background-raw-mouse-re.patch
+0004-win32u-Deliver-raw-mouse-input-in-process-when-the-f.patch
+0005-winepipewire.drv-Pace-render-streams-by-the-graph.patch
+0006-identify-experimental-build.patch

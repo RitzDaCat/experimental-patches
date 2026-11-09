@@ -1,0 +1,110 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
+Date: Sun, 8 Nov 2026 11:27:38 -0600
+Subject: [PATCH 1/6] server: Regenerate protocol files.
+
+---
+ include/wine/server_protocol.h | 45 ++++++++++++++++++++--------------
+ server/request_trace.h         |  1 -
+ 2 files changed, 26 insertions(+), 20 deletions(-)
+
+diff --git a/include/wine/server_protocol.h b/include/wine/server_protocol.h
+index b98f9c82ba57..1c851e53096e 100644
+--- a/include/wine/server_protocol.h
++++ b/include/wine/server_protocol.h
+@@ -139,7 +139,7 @@ struct context_data
+         struct { unsigned __int64 rax, rbx, rcx, rdx, rbp, rsi, rdi,
+                                   r8, r9, r10, r11, r12, r13, r14, r15; } x86_64_regs;
+         struct { unsigned int r[13]; } arm_regs;
+-        struct { unsigned __int64 x[31]; } arm64_regs;
++        struct { unsigned __int64 x0[18], x19[12]; } arm64_regs;
+     } integer;
+     union
+     {
+@@ -173,16 +173,21 @@ struct context_data
+     {
+         struct { struct { unsigned __int64 low, high; } ymm_high[16]; } regs;
+     } ymm;
++    union
++    {
++        unsigned __int64 arm64_x18;
++    } tls;
+ };
+ 
+-#define SERVER_CTX_CONTROL            0x01
+-#define SERVER_CTX_INTEGER            0x02
+-#define SERVER_CTX_SEGMENTS           0x04
+-#define SERVER_CTX_FLOATING_POINT     0x08
+-#define SERVER_CTX_DEBUG_REGISTERS    0x10
+-#define SERVER_CTX_EXTENDED_REGISTERS 0x20
+-#define SERVER_CTX_YMM_REGISTERS      0x40
+-#define SERVER_CTX_EXEC_SPACE         0x80
++#define SERVER_CTX_CONTROL            0x0001
++#define SERVER_CTX_INTEGER            0x0002
++#define SERVER_CTX_SEGMENTS           0x0004
++#define SERVER_CTX_FLOATING_POINT     0x0008
++#define SERVER_CTX_DEBUG_REGISTERS    0x0010
++#define SERVER_CTX_EXTENDED_REGISTERS 0x0020
++#define SERVER_CTX_YMM_REGISTERS      0x0040
++#define SERVER_CTX_EXEC_SPACE         0x0080
++#define SERVER_CTX_TLS                0x0100
+ 
+ 
+ struct send_fd
+@@ -1406,25 +1411,27 @@ struct set_thread_info_request
+     int          priority;
+     int          base_priority;
+     affinity_t   affinity;
++    affinity_t   system_affinity;
+     client_ptr_t entry_point;
+     obj_handle_t token;
+     int          disable_boost;
+     unsigned int mask;
+     /* VARARG(desc,unicode_str); */
+-    char __pad_52[4];
++    char __pad_60[4];
+ };
+ struct set_thread_info_reply
+ {
+     struct reply_header __header;
+ };
+-#define SET_THREAD_INFO_PRIORITY        0x01
+-#define SET_THREAD_INFO_BASE_PRIORITY   0x02
+-#define SET_THREAD_INFO_AFFINITY        0x04
+-#define SET_THREAD_INFO_TOKEN           0x08
+-#define SET_THREAD_INFO_ENTRYPOINT      0x10
+-#define SET_THREAD_INFO_DESCRIPTION     0x20
+-#define SET_THREAD_INFO_DBG_HIDDEN      0x40
+-#define SET_THREAD_INFO_DISABLE_BOOST   0x80
++#define SET_THREAD_INFO_PRIORITY        0x001
++#define SET_THREAD_INFO_BASE_PRIORITY   0x002
++#define SET_THREAD_INFO_AFFINITY        0x004
++#define SET_THREAD_INFO_GROUP_AFFINITY  0x008
++#define SET_THREAD_INFO_TOKEN           0x010
++#define SET_THREAD_INFO_ENTRYPOINT      0x020
++#define SET_THREAD_INFO_DESCRIPTION     0x040
++#define SET_THREAD_INFO_DBG_HIDDEN      0x080
++#define SET_THREAD_INFO_DISABLE_BOOST   0x100
+ 
+ 
+ 
+@@ -7239,6 +7246,6 @@ union generic_reply
+     struct fsync_free_shm_idx_reply fsync_free_shm_idx_reply;
+ };
+ 
+-#define SERVER_PROTOCOL_VERSION 932
++#define SERVER_PROTOCOL_VERSION 933
+ 
+ #endif /* __WINE_WINE_SERVER_PROTOCOL_H */
+diff --git a/server/request_trace.h b/server/request_trace.h
+index 4d9084d35636..853b1fe1f7a7 100644
+--- a/server/request_trace.h
++++ b/server/request_trace.h
+@@ -4612,7 +4612,6 @@ static const struct
+     { "INVALID_PIPE_STATE",          STATUS_INVALID_PIPE_STATE },
+     { "INVALID_READ_MODE",           STATUS_INVALID_READ_MODE },
+     { "INVALID_SECURITY_DESCR",      STATUS_INVALID_SECURITY_DESCR },
+-    { "INVALID_STATE_TRANSITION",    STATUS_INVALID_STATE_TRANSITION },
+     { "INVALID_USER_BUFFER",         STATUS_INVALID_USER_BUFFER },
+     { "IO_REPARSE_DATA_INVALID",     STATUS_IO_REPARSE_DATA_INVALID },
+     { "IO_REPARSE_TAG_INVALID",      STATUS_IO_REPARSE_TAG_INVALID },

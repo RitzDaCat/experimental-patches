@@ -1,0 +1,478 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
+Date: Sun, 8 Nov 2026 14:08:05 -0600
+Subject: [PATCH 5/6] winepipewire.drv: Pace render streams by the graph.
+
+The period timer lowered the render padding by one period per tick while
+the process callback drained the ring on the graph clock.  The phase between
+the two was random per stream start, so a shared-mode stream at the default
+10 ms period carried 0 to 12 ms of extra latency, fixed for the life of the
+stream.
+
+Make the ring's own count the padding.  The process callback now counts the
+frames the graph requests and, once per period, wakes the timer thread
+through an eventfd; the timer thread sets the stream event, since the
+PipeWire data thread cannot call into ntdll.  The period grid still drives
+capture and wakes a render stream whose graph went a whole period without
+a cycle.  The writer can no longer overrun the reader, so the overflow
+resync path goes away.
+
+Impulse to sink monitor, 48 kHz, 1440 frame buffer, 20 ms queued, three
+interleaved stream starts each:
+  before: 29.91, 37.06, 30.36 ms (p50 per start)
+  after:  29.99, 30.00, 29.99 ms
+mmdevapi render and capture tests pass with no failures.
+---
+ dlls/winepipewire.drv/pipewire.c | 222 ++++++++++++++++++++-----------
+ 1 file changed, 144 insertions(+), 78 deletions(-)
+
+diff --git a/dlls/winepipewire.drv/pipewire.c b/dlls/winepipewire.drv/pipewire.c
+index bebb5c6a8561..a7619875b243 100644
+--- a/dlls/winepipewire.drv/pipewire.c
++++ b/dlls/winepipewire.drv/pipewire.c
+@@ -58,6 +58,8 @@
+ #include <fcntl.h>
+ #include <errno.h>
+ #include <sys/random.h>
++#include <sys/eventfd.h>
++#include <poll.h>
+ #include <sys/resource.h>
+ 
+ #include <pipewire/pipewire.h>
+@@ -177,11 +179,23 @@ struct pipewire_stream
+     INT32 locked;
+     BOOL started; /* atomic: control release-stores, process callback load-acquires */
+     SIZE_T bufsize_frames, real_bufsize_bytes, period_bytes;
+-    /* lcl_* is the application side and pa_* the process-callback reader
+-     * (pulse.c names).  pa_held_bytes is shared through atomics; control
+-     * paths reach the callback's pa_offs_bytes only through the data loop. */
++    /* lcl_offs_bytes is the application's write cursor and pa_* the
++     * process-callback reader (pulse.c names).  For render, pa_held_bytes is
++     * the padding: the graph consumes it, so the application's clock is the
++     * graph's.  It is shared through atomics; control paths reach the
++     * callback's pa_offs_bytes only through the data loop.  held_bytes is
++     * capture-only. */
+     SIZE_T lcl_offs_bytes, pa_offs_bytes;
+     SIZE_T tmp_buffer_bytes, held_bytes, pa_held_bytes;
++    /* Render wakeups: the callback counts requested frames in sig_frames
++     * (callback-private) and, once per period, raises signal_pending and
++     * writes wake_fd, the period's eventfd (-1 before the stream joins a
++     * period).  signal_seq counts those wakeups; grid_seen_seq is the timer's
++     * copy from its last grid tick. */
++    UINT32 sig_frames;
++    int wake_fd;
++    LONG signal_pending;
++    UINT32 signal_seq, grid_seen_seq;
+     BYTE *local_buffer, *tmp_buffer;
+     void *locked_ptr;
+     UINT64 mmdev_period_usec;
+@@ -270,6 +284,7 @@ struct pipewire_period
+     struct list streams;
+     HANDLE timer_thread;
+     LONG please_quit; /* atomic: release_stream store-release, timer load-acquire */
++    int wake_fd;      /* eventfd: render callbacks and release_stream wake the timer */
+     struct pipewire_stream *timer_stream;
+     UINT64 last_time;
+     BOOL grid_valid;
+@@ -305,6 +320,22 @@ static char g_default_source[256];
+ 
+ static struct list active_periods = LIST_INIT(active_periods); /* loop-lock protected */
+ 
++/* Each period's fd outlives its writers: release_stream destroys the
++ * PipeWire stream and joins the timer thread before closing it, and the
++ * counter cannot saturate, so the write cannot fail. */
++static void wake_fd_signal(int fd)
++{
++    uint64_t one = 1;
++    ssize_t ret = write(fd, &one, sizeof(one));
++
++    (void)ret;
++}
++
++static void period_wake(struct pipewire_period *period)
++{
++    wake_fd_signal(period->wake_fd);
++}
++
+ /* Safe for TEB-less PW callback threads (no ntdll). */
+ static void copy_cstr(char *dst, size_t dst_size, const char *src)
+ {
+@@ -2843,6 +2874,26 @@ static void on_stream_state_changed(void *data, enum pw_stream_state old,
+         pw_thread_loop_signal(pw_loop_global, false);
+ }
+ 
++/* Process callback: once per period of graph time, hand the timer thread an
++ * event to set.  The wakeup follows the frames requested, not the frames
++ * held, so an underrunning application is still woken to refill. */
++static void render_cycle_wake(struct pipewire_stream *stream, UINT32 frames)
++{
++    UINT32 period_frames = __atomic_load_n(&stream->period_bytes, __ATOMIC_RELAXED) /
++                           stream->frame_size;
++    int fd;
++
++    stream->sig_frames += frames;
++    if (!period_frames || stream->sig_frames < period_frames)
++        return;
++    stream->sig_frames %= period_frames;
++    if ((fd = __atomic_load_n(&stream->wake_fd, __ATOMIC_ACQUIRE)) < 0)
++        return;
++    __atomic_store_n(&stream->signal_pending, 1, __ATOMIC_RELEASE);
++    __atomic_add_fetch(&stream->signal_seq, 1, __ATOMIC_RELAXED);
++    wake_fd_signal(fd);
++}
++
+ static void on_stream_process(void *data)
+ {
+     struct pipewire_stream *stream = data;
+@@ -2900,6 +2951,7 @@ static void on_stream_process(void *data)
+             }
+             stream->pa_offs_bytes = (stream->pa_offs_bytes + n) % stream->real_bufsize_bytes;
+             __atomic_sub_fetch(&stream->pa_held_bytes, n, __ATOMIC_RELEASE);
++            render_cycle_wake(stream, req_frames);
+         }
+         else
+             silence_buffer(stream->info.format, d->data, need_bytes);
+@@ -3379,6 +3431,7 @@ static NTSTATUS pipewire_create_stream(void *args)
+     }
+ 
+     stream->dataflow = params->flow;
++    stream->wake_fd = -1;
+     for (i = 0; i < ARRAY_SIZE(stream->vol); ++i)
+         stream->vol[i] = 1.f;
+ 
+@@ -3617,6 +3670,7 @@ static NTSTATUS pipewire_release_stream(void *args)
+         {
+             list_remove(&period->entry);
+             __atomic_store_n(&period->please_quit, 1, __ATOMIC_RELEASE);
++            period_wake(period);
+             dead_period = period;
+         }
+     }
+@@ -3633,6 +3687,7 @@ static NTSTATUS pipewire_release_stream(void *args)
+     {
+         NtWaitForSingleObject(dead_period->timer_thread, FALSE, NULL);
+         NtClose(dead_period->timer_thread);
++        close(dead_period->wake_fd);
+         free(dead_period->device);
+         free(dead_period);
+     }
+@@ -3729,22 +3784,59 @@ static void pipewire_read(struct pipewire_stream *stream)
+     }
+ }
+ 
++/* Sleeps until deadline_ns or a render wakeup.  Returns TRUE for a wakeup,
++ * with the eventfd drained. */
++static BOOL period_wait(struct pipewire_period *period, UINT64 deadline_ns)
++{
++    struct pollfd pfd = { .fd = period->wake_fd, .events = POLLIN };
++    UINT64 now = monotonic_ns(), left = deadline_ns > now ? deadline_ns - now : 0;
++    struct timespec timeout = { .tv_sec = left / 1000000000, .tv_nsec = left % 1000000000 };
++    uint64_t count;
++
++    if (ppoll(&pfd, 1, &timeout, NULL) <= 0)
++        return FALSE;
++    return read(period->wake_fd, &count, sizeof(count)) == sizeof(count);
++}
++
++/* Loop lock held: set the events of render streams the graph has pulled a
++ * period from since the last wakeup. */
++static void period_signal_render(struct pipewire_period *period)
++{
++    struct pipewire_stream *stream;
++
++    LIST_FOR_EACH_ENTRY(stream, &period->streams, struct pipewire_stream, period_entry)
++    {
++        if (stream->dataflow == eRender && stream->event &&
++            __atomic_exchange_n(&stream->signal_pending, 0, __ATOMIC_ACQUIRE))
++            NtSetEvent(stream->event, NULL);
++    }
++}
++
++/* Render streams are paced by the graph: the process callback consumes the
++ * padding and wakes this thread once per period of requested frames.  The
++ * period grid below still drives capture and wakes render streams whose
++ * graph went a whole period without a cycle, so a stalled graph cannot leave
++ * an application waiting forever. */
+ static void pipewire_period_timer_loop(void *args)
+ {
+     struct pipewire_period *period = args;
+     struct pipewire_stream *stream;
+-    LARGE_INTEGER delay;
++    UINT64 deadline = monotonic_ns() + period->period_usec * 1000;
+     struct pw_time pwt;
+     UINT64 now = 0;
+ 
+-    delay.QuadPart = -(INT64)period->period_usec * 10;
+-
+     while (!__atomic_load_n(&period->please_quit, __ATOMIC_ACQUIRE))
+     {
+         INT64 adjust = 0;
+         int have_now = 0;
+ 
+-        NtDelayExecution(FALSE, &delay);
++        if (period_wait(period, deadline))
++        {
++            pw_thread_loop_lock(pw_loop_global);
++            period_signal_render(period);
++            pw_thread_loop_unlock(pw_loop_global);
++            continue;
++        }
+ 
+         pw_thread_loop_lock(pw_loop_global);
+ 
+@@ -3771,11 +3863,7 @@ static void pipewire_period_timer_loop(void *args)
+             pw_stream_get_time_n(period->timer_stream->pw, &pwt, sizeof(pwt)) == 0 &&
+             pwt.now && pwt.rate.denom)
+         {
+-            struct timespec ts;
+-            UINT64 mono_ns;
+-
+-            clock_gettime(CLOCK_MONOTONIC, &ts);
+-            mono_ns = (UINT64)ts.tv_sec * 1000000000 + ts.tv_nsec;
++            UINT64 mono_ns = monotonic_ns();
+ 
+             /* pwt only advances once per graph cycle, so a period grid steered
+              * by it directly jitters whenever the quantum does not divide the
+@@ -3790,9 +3878,7 @@ static void pipewire_period_timer_loop(void *args)
+             }
+         }
+ 
+-        /* The clock only steers the wakeup.  Audio advances every tick
+-         * regardless, like winepulse, so a stalled graph cannot pin
+-         * held_bytes and leave the buffer reporting full. */
++        /* The clock only steers the grid; capture advances every tick. */
+         if (!have_now)
+             period->grid_valid = FALSE;
+         else if (!period->grid_valid)
+@@ -3820,21 +3906,11 @@ static void pipewire_period_timer_loop(void *args)
+                 period->last_time += period->period_usec;
+             }
+         }
+-        delay.QuadPart = -((INT64)period->period_usec + adjust) * 10;
++        deadline = monotonic_ns() + ((INT64)period->period_usec + adjust) * 1000;
+ 
+         LIST_FOR_EACH_ENTRY(stream, &period->streams, struct pipewire_stream, period_entry)
+         {
+-            if (!stream->started)
+-                continue;
+-            if (stream->dataflow == eRender)
+-            {
+-                UINT32 adv = min(stream->period_bytes, stream->held_bytes);
+-
+-                stream->lcl_offs_bytes += adv;
+-                stream->lcl_offs_bytes %= stream->real_bufsize_bytes;
+-                stream->held_bytes -= adv;
+-            }
+-            else
++            if (stream->started && stream->dataflow == eCapture)
+                 pipewire_read(stream);
+         }
+ 
+@@ -3864,8 +3940,19 @@ static void pipewire_period_timer_loop(void *args)
+                 WARN("stream %p first bad process buffer (count %u).\n", stream, n);
+                 stream->bad_buffer_logged = TRUE;
+             }
+-            if (stream->event)
+-                NtSetEvent(stream->event, NULL);
++            if (!stream->event)
++                continue;
++            if (stream->dataflow == eRender && stream->started)
++            {
++                UINT32 seq = __atomic_load_n(&stream->signal_seq, __ATOMIC_RELAXED);
++
++                if (seq != stream->grid_seen_seq)
++                {
++                    stream->grid_seen_seq = seq;
++                    continue;
++                }
++            }
++            NtSetEvent(stream->event, NULL);
+         }
+ 
+         pw_thread_loop_unlock(pw_loop_global);
+@@ -3890,6 +3977,7 @@ static HRESULT pipewire_add_stream_to_period(struct pipewire_stream *stream)
+         {
+             stream->period = period;
+             list_add_tail(&period->streams, &stream->period_entry);
++            __atomic_store_n(&stream->wake_fd, period->wake_fd, __ATOMIC_RELEASE);
+             TRACE("stream %p joins period %p (%llu us, dev %s).\n", stream, period,
+                   (unsigned long long)period->period_usec, debugstr_a(period->device));
+             return S_OK;
+@@ -3903,6 +3991,14 @@ static HRESULT pipewire_add_stream_to_period(struct pipewire_stream *stream)
+         free(period);
+         return E_OUTOFMEMORY;
+     }
++    if ((period->wake_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK)) < 0)
++    {
++        ERR("eventfd failed for period %llu us: %d.\n",
++            (unsigned long long)stream->mmdev_period_usec, errno);
++        free(period->device);
++        free(period);
++        return E_FAIL;
++    }
+     period->period_usec = stream->mmdev_period_usec;
+     list_init(&period->streams);
+     stream->period = period;
+@@ -3916,10 +4012,12 @@ static HRESULT pipewire_add_stream_to_period(struct pipewire_stream *stream)
+         list_remove(&stream->period_entry);
+         list_remove(&period->entry);
+         stream->period = NULL;
++        close(period->wake_fd);
+         free(period->device);
+         free(period);
+         return E_FAIL;
+     }
++    __atomic_store_n(&stream->wake_fd, period->wake_fd, __ATOMIC_RELEASE);
+     TRACE("stream %p created period %p (%llu us, dev %s).\n", stream, period,
+           (unsigned long long)period->period_usec, debugstr_a(period->device));
+     return S_OK;
+@@ -4043,8 +4141,7 @@ static HRESULT ring_op_hresult(int res)
+ 
+ /* ring_warned bits: a failed marshal is reported once per stream and operation. */
+ #define RING_OP_RESET   0
+-#define RING_OP_RESYNC  1
+-#define RING_OP_RATE    2
++#define RING_OP_RATE    1
+ 
+ /* Runs on a Wine control thread under the loop lock, so logging is legal. */
+ static void ring_op_failed(struct pipewire_stream *stream, unsigned int op,
+@@ -4069,18 +4166,6 @@ static int do_reset_ring(struct spa_loop *loop, bool async, uint32_t seq,
+     return 0;
+ }
+ 
+-/* Republish the writer's cursor after an overflow.  Reads the Wine-side
+- * fields, which the caller holds the thread loop lock over. */
+-static int do_resync_ring(struct spa_loop *loop, bool async, uint32_t seq,
+-                          const void *data, size_t size, void *user_data)
+-{
+-    struct pipewire_stream *stream = user_data;
+-
+-    stream->pa_offs_bytes = stream->lcl_offs_bytes;
+-    __atomic_store_n(&stream->pa_held_bytes, stream->held_bytes, __ATOMIC_RELEASE);
+-    return 0;
+-}
+-
+ static NTSTATUS pipewire_reset(void *args)
+ {
+     struct reset_params *params = args;
+@@ -4127,7 +4212,6 @@ static NTSTATUS pipewire_reset(void *args)
+         }
+         stream->clock_lastpos = stream->clock_written = 0;
+         stream->lcl_offs_bytes = 0;
+-        stream->held_bytes = 0;
+     }
+     else
+     {
+@@ -4187,7 +4271,7 @@ static BOOL alloc_tmp_buffer(struct pipewire_stream *stream, SIZE_T bytes)
+ 
+ static UINT32 pipewire_render_padding(struct pipewire_stream *stream)
+ {
+-    return stream->held_bytes / stream->frame_size;
++    return __atomic_load_n(&stream->pa_held_bytes, __ATOMIC_ACQUIRE) / stream->frame_size;
+ }
+ 
+ static UINT32 pipewire_capture_padding(struct pipewire_stream *stream)
+@@ -4234,7 +4318,7 @@ static NTSTATUS pipewire_get_render_buffer(void *args)
+ 
+     /* UINT64: SIZE_T is 32 bits on the i386 unixlib, where this sum wraps and
+      * lets an oversized frame count past the guard. */
+-    if ((UINT64)(stream->held_bytes / stream->frame_size) + params->frames > stream->bufsize_frames)
++    if ((UINT64)pipewire_render_padding(stream) + params->frames > stream->bufsize_frames)
+     {
+         pw_thread_loop_unlock(pw_loop_global);
+         params->result = AUDCLNT_E_BUFFER_TOO_LARGE;
+@@ -4242,7 +4326,7 @@ static NTSTATUS pipewire_get_render_buffer(void *args)
+     }
+ 
+     bytes = params->frames * stream->frame_size;
+-    wri_offs_bytes = (stream->lcl_offs_bytes + stream->held_bytes) % stream->real_bufsize_bytes;
++    wri_offs_bytes = stream->lcl_offs_bytes;
+     if (wri_offs_bytes + bytes > stream->real_bufsize_bytes)
+     {
+         if (!alloc_tmp_buffer(stream, bytes))
+@@ -4270,8 +4354,7 @@ static NTSTATUS pipewire_get_render_buffer(void *args)
+ 
+ static void pipewire_wrap_buffer(struct pipewire_stream *stream, BYTE *buffer, UINT32 written_bytes)
+ {
+-    UINT32 wri_offs_bytes = (stream->lcl_offs_bytes + stream->held_bytes) %
+-                            stream->real_bufsize_bytes;
++    UINT32 wri_offs_bytes = stream->lcl_offs_bytes;
+     UINT32 chunk_bytes = stream->real_bufsize_bytes - wri_offs_bytes;
+ 
+     if (written_bytes <= chunk_bytes)
+@@ -4312,8 +4395,7 @@ static NTSTATUS pipewire_release_render_buffer(void *args)
+     }
+ 
+     if (stream->locked >= 0)
+-        buffer = stream->local_buffer +
+-                 (stream->lcl_offs_bytes + stream->held_bytes) % stream->real_bufsize_bytes;
++        buffer = stream->local_buffer + stream->lcl_offs_bytes;
+     else
+         buffer = stream->tmp_buffer;
+ 
+@@ -4324,30 +4406,11 @@ static NTSTATUS pipewire_release_render_buffer(void *args)
+     if (stream->locked < 0)
+         pipewire_wrap_buffer(stream, buffer, written_bytes);
+ 
+-    stream->held_bytes += written_bytes;
+-    /* Resync before publishing: adding first would let the callback consume
+-     * an overfull count against a stale pa_offs_bytes. */
+-    if (__atomic_load_n(&stream->pa_held_bytes, __ATOMIC_RELAXED) + written_bytes >
+-        stream->real_bufsize_bytes)
+-    {
+-        int res;
+-
+-        WARN("%p PipeWire buffer overflow.\n", stream);
+-        if ((res = stream_loop_locked(stream, do_resync_ring)) < 0)
+-        {
+-            /* The read cursor does not describe the ring, so publishing would
+-             * desync the callback.  Leave these bytes unpublished and every
+-             * cursor as on entry. */
+-            stream->held_bytes -= written_bytes;
+-            ring_op_failed(stream, RING_OP_RESYNC, "the render ring overflow repair", res);
+-            stream->locked = 0;
+-            pw_thread_loop_unlock(pw_loop_global);
+-            params->result = ring_op_hresult(res);
+-            return STATUS_SUCCESS;
+-        }
+-    }
+-    else
+-        __atomic_add_fetch(&stream->pa_held_bytes, written_bytes, __ATOMIC_RELEASE);
++    /* get_render_buffer bounded padding plus these frames by bufsize_frames,
++     * the callback only lowers the padding, and the ring holds twice that, so
++     * the write cannot overrun the reader. */
++    stream->lcl_offs_bytes = (stream->lcl_offs_bytes + written_bytes) % stream->real_bufsize_bytes;
++    __atomic_add_fetch(&stream->pa_held_bytes, written_bytes, __ATOMIC_RELEASE);
+     stream->clock_written += written_bytes;
+     stream->locked = 0;
+ 
+@@ -4553,7 +4616,10 @@ static NTSTATUS pipewire_get_position(void *args)
+         return STATUS_SUCCESS;
+     }
+ 
+-    *params->pos = stream->clock_written - stream->held_bytes;
++    if (stream->dataflow == eRender)
++        *params->pos = stream->clock_written - __atomic_load_n(&stream->pa_held_bytes, __ATOMIC_ACQUIRE);
++    else
++        *params->pos = stream->clock_written - stream->held_bytes;
+ 
+     if (stream->share == AUDCLNT_SHAREMODE_EXCLUSIVE || params->device)
+         *params->pos /= stream->frame_size;
+@@ -4672,7 +4738,6 @@ static NTSTATUS pipewire_set_sample_rate(void *args)
+     }
+     stream->clock_lastpos = stream->clock_written = 0;
+     stream->lcl_offs_bytes = 0;
+-    stream->held_bytes = 0;
+ 
+     ratio = params->rate / (float)stream->rate_connected;
+     if (pw_stream_set_control(stream->pw, SPA_PROP_rate, 1, &ratio, 0) < 0)
+@@ -4687,7 +4752,8 @@ static NTSTATUS pipewire_set_sample_rate(void *args)
+     if (pw_stream_flush(stream->pw, false) < 0)
+         WARN("pw_stream_flush failed for stream %p.\n", stream);
+ 
+-    stream->period_bytes = period_bytes;
++    /* The process callback paces render wakeups by this. */
++    __atomic_store_n(&stream->period_bytes, period_bytes, __ATOMIC_RELAXED);
+     stream->info.rate = params->rate;
+ 
+ exit:

@@ -1,0 +1,197 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
+Date: Sun, 8 Nov 2026 11:45:21 -0600
+Subject: [PATCH 3/6] server: Publish the number of background raw mouse
+ receivers.
+
+Raw mouse input reaches a process that is not in the foreground only
+through a RIDEV_INPUTSINK registration.  Publish the number of such
+registrations in the input desktop shared memory, so that a foreground
+client can tell when it is the only receiver of its raw mouse input.
+
+Desktops that are not the input desktop of their winstation read
+RAWINPUT_NOT_INPUT_DESKTOP.  process_destroy now goes through
+set_rawinput_process, so the count drops with the process.
+---
+ include/wine/server_protocol.h |  6 +++++-
+ server/process.c               |  2 +-
+ server/protocol.def            |  4 ++++
+ server/queue.c                 | 25 +++++++++++++++++++++++++
+ server/user.h                  |  2 ++
+ server/winstation.c            | 26 ++++++++++++++++++++++++++
+ 6 files changed, 63 insertions(+), 2 deletions(-)
+
+diff --git a/include/wine/server_protocol.h b/include/wine/server_protocol.h
+index 1c851e53096e..f3ca55cac508 100644
+--- a/include/wine/server_protocol.h
++++ b/include/wine/server_protocol.h
+@@ -1003,8 +1003,12 @@ typedef volatile struct
+     unsigned char        keystate[256];
+     unsigned __int64     monitor_serial;
+     unsigned __int64     keystate_serial;
++    unsigned int         rawinput_mouse_sinks;
+ } desktop_shm_t;
+ 
++
++#define RAWINPUT_NOT_INPUT_DESKTOP (~0u)
++
+ typedef volatile struct
+ {
+     timeout_t            access_time;
+@@ -7246,6 +7250,6 @@ union generic_reply
+     struct fsync_free_shm_idx_reply fsync_free_shm_idx_reply;
+ };
+ 
+-#define SERVER_PROTOCOL_VERSION 933
++#define SERVER_PROTOCOL_VERSION 934
+ 
+ #endif /* __WINE_WINE_SERVER_PROTOCOL_H */
+diff --git a/server/process.c b/server/process.c
+index 20718ec0ae6e..933b0d9c855d 100644
+--- a/server/process.c
++++ b/server/process.c
+@@ -825,7 +825,7 @@ static void process_destroy( struct object *obj )
+     if (process->token) release_object( process->token );
+     if (process->sync) release_object( process->sync );
+     if (do_fsync()) fsync_cleanup_process_shm_indices( process->id );
+-    list_remove( &process->rawinput_entry );
++    set_rawinput_process( process, 0 );
+     free( process->rawinput_devices );
+     free( process->dir_cache );
+     free( process->image );
+diff --git a/server/protocol.def b/server/protocol.def
+index 496f34c4ff47..49bb9bd02af0 100644
+--- a/server/protocol.def
++++ b/server/protocol.def
+@@ -1019,8 +1019,12 @@ typedef volatile struct
+     unsigned char        keystate[256];    /* asynchronous key state */
+     unsigned __int64     monitor_serial;   /* winstation monitor update counter */
+     unsigned __int64     keystate_serial;  /* keystate update counter */
++    unsigned int         rawinput_mouse_sinks; /* processes with a RIDEV_INPUTSINK mouse registration */
+ } desktop_shm_t;
+ 
++/* rawinput_mouse_sinks of a desktop that is not its winstation input desktop */
++#define RAWINPUT_NOT_INPUT_DESKTOP (~0u)
++
+ typedef volatile struct
+ {
+     timeout_t            access_time;      /* last time the queue was accessed */
+diff --git a/server/queue.c b/server/queue.c
+index 924923628252..48149d99787a 100644
+--- a/server/queue.c
++++ b/server/queue.c
+@@ -3155,11 +3155,34 @@ static struct desktop *get_hardware_input_desktop( user_handle_t win )
+ }
+ 
+ /* enable or disable rawinput for a given process */
++/* number of rawinput processes with a RIDEV_INPUTSINK mouse registration */
++static unsigned int rawinput_mouse_sinks;
++
++unsigned int get_rawinput_mouse_sinks(void)
++{
++    return rawinput_mouse_sinks;
++}
++
++/* clients deliver raw mouse input in-process only while no other process may
++ * receive it in the background, see win32u/rawinput.c */
++static void update_rawinput_mouse_sinks(void)
++{
++    struct process *entry;
++    unsigned int sinks = 0;
++
++    LIST_FOR_EACH_ENTRY( entry, &rawinput_processes, struct process, rawinput_entry )
++        if (entry->rawinput_mouse && (entry->rawinput_mouse->flags & RIDEV_INPUTSINK)) sinks++;
++    if (sinks == rawinput_mouse_sinks) return;
++    rawinput_mouse_sinks = sinks;
++    publish_rawinput_mouse_sinks();
++}
++
+ void set_rawinput_process( struct process *process, int enable )
+ {
+     list_remove( &process->rawinput_entry ); /* remove it first, it might already be in the list */
+     if (!process->rawinput_device_count || !enable) list_init( &process->rawinput_entry );
+     else list_add_tail( &rawinput_processes, &process->rawinput_entry );
++    update_rawinput_mouse_sinks();
+ }
+ 
+ 
+@@ -4324,6 +4347,8 @@ DECL_HANDLER(update_rawinput_devices)
+ 
+         release_object( desktop );
+     }
++    /* the flags of a listed process without a thread on the input desktop may have changed */
++    update_rawinput_mouse_sinks();
+ }
+ 
+ DECL_HANDLER(set_keyboard_repeat)
+diff --git a/server/user.h b/server/user.h
+index 98410d68b524..024ed79644ce 100644
+--- a/server/user.h
++++ b/server/user.h
+@@ -138,6 +138,7 @@ extern void post_win_event( struct thread *thread, unsigned int event,
+ extern void free_hotkeys( struct desktop *desktop, user_handle_t window );
+ extern void free_pointers( struct desktop *desktop );
+ extern void set_rawinput_process( struct process *process, int enable );
++extern unsigned int get_rawinput_mouse_sinks(void);
+ 
+ /* region functions */
+ 
+@@ -204,6 +205,7 @@ extern client_ptr_t get_class_client_ptr( struct window_class *class );
+ extern struct winstation *get_visible_winstation(void);
+ extern struct desktop *get_input_desktop( struct winstation *winstation );
+ extern int set_input_desktop( struct winstation *winstation, struct desktop *new_desktop );
++extern void publish_rawinput_mouse_sinks(void);
+ extern struct desktop *get_desktop_obj( struct process *process, obj_handle_t handle, unsigned int access );
+ extern struct winstation *get_process_winstation( struct process *process, unsigned int access );
+ extern struct desktop *get_thread_desktop( struct thread *thread, unsigned int access );
+diff --git a/server/winstation.c b/server/winstation.c
+index d4d0e4a6745b..2ea9d3ce6466 100644
+--- a/server/winstation.c
++++ b/server/winstation.c
+@@ -235,6 +235,29 @@ struct desktop *get_input_desktop( struct winstation *winstation )
+     return (struct desktop *)grab_object( desktop );
+ }
+ 
++/* publish the raw mouse sink count to a desktop, if it is its winstation input desktop */
++static void update_desktop_rawinput_sinks( struct desktop *desktop )
++{
++    unsigned int sinks = RAWINPUT_NOT_INPUT_DESKTOP;
++
++    if (desktop == desktop->winstation->input_desktop) sinks = get_rawinput_mouse_sinks();
++
++    SHARED_WRITE_BEGIN( desktop->shared, desktop_shm_t )
++    {
++        shared->rawinput_mouse_sinks = sinks;
++    }
++    SHARED_WRITE_END;
++}
++
++/* publish a changed raw mouse sink count to every input desktop */
++void publish_rawinput_mouse_sinks(void)
++{
++    struct winstation *winstation;
++
++    LIST_FOR_EACH_ENTRY( winstation, &winstation_list, struct winstation, entry )
++        if (winstation->input_desktop) update_desktop_rawinput_sinks( winstation->input_desktop );
++}
++
+ /* changes the winstation current input desktop and update its input time */
+ int set_input_desktop( struct winstation *winstation, struct desktop *new_desktop )
+ {
+@@ -259,6 +282,8 @@ int set_input_desktop( struct winstation *winstation, struct desktop *new_deskto
+             set_rawinput_process( thread->process, 1 );
+     }
+ 
++    if (old_desktop) update_desktop_rawinput_sinks( old_desktop );
++    if (new_desktop) update_desktop_rawinput_sinks( new_desktop );
+     return 1;
+ }
+ 
+@@ -329,6 +354,7 @@ static struct desktop *create_desktop( const struct unicode_str *name, unsigned
+                 memset( (void *)shared->keystate, 0, sizeof(shared->keystate) );
+                 shared->keystate_serial = 1;
+                 shared->monitor_serial = winstation->monitor_serial;
++                shared->rawinput_mouse_sinks = RAWINPUT_NOT_INPUT_DESKTOP;
+             }
+             SHARED_WRITE_END;
+         }

@@ -1,0 +1,5 @@
+{
+  "repository": "https://github.com/CachyOS/wine-cachyos",
+  "commit": "a872ee855be147e3f5ecf71a56ef8c97da6fafaf",
+  "scope": "SHA-256 of pristine touched files, not the entire source tree"
+}
