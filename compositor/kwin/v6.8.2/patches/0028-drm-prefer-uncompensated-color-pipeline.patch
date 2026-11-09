@@ -1,0 +1,215 @@
+From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
+Date: Mon, 9 Nov 2026 01:36:29 -0600
+Subject: [PATCH] backends/drm: prefer plane pipelines that need no
+ compensation
+
+A plane can offer several color pipelines. NVIDIA lists Full first,
+where mandatory PQ inverse and PQ curves surround the single channel tone
+mapping LUT, and then Lite, which has programmable stages only. Both the
+direct scanout check and the commit took the first pipeline that
+matched, so a transform Lite implements exactly went through Full, with
+its mandatory curves compensated around the tone mapping stage. Those are
+the stages that were in use when Helldivers 2 showed a purple tint.
+
+Remember whether a match needed compensation, and in both places pick a
+pipeline that needs none when there is one. Full stays available for the
+transforms only it can do.
+---
+ autotests/drm/mockDrmTest.cpp      | 33 ++++++++++++++++++++++++++++++
+ src/backends/drm/drm_colorop.cpp   |  6 ++++++
+ src/backends/drm/drm_colorop.h     |  6 ++++++
+ src/backends/drm/drm_egl_layer.cpp |  6 +-----
+ src/backends/drm/drm_pipeline.cpp  |  9 +++-----
+ src/backends/drm/drm_plane.cpp     | 21 +++++++++++++++++++
+ src/backends/drm/drm_plane.h       |  4 ++++
+ 7 files changed, 74 insertions(+), 11 deletions(-)
+
+diff --git a/autotests/drm/mockDrmTest.cpp b/autotests/drm/mockDrmTest.cpp
+index 1231a15..9190f03 100644
+--- a/autotests/drm/mockDrmTest.cpp
++++ b/autotests/drm/mockDrmTest.cpp
+@@ -95,6 +95,7 @@ private Q_SLOTS:
+     void testNonBypassableNamedTransferFunctions();
+     void testNvidiaOutputLutReplacesGammaLut();
+     void testNvidiaOutputLutEncodesPq();
++    void testCompensationIsReported();
+ };
+ 
+ class TestColorOp : public DrmAbstractColorOp
+@@ -1003,5 +1004,37 @@ void DrmTest::testNvidiaOutputLutEncodesPq()
+     }
+ }
+ 
++void DrmTest::testCompensationIsReported()
++{
++    // catches the plane pipeline choice losing track of which match needed a
++    // mandatory stage compensated, which would let NVIDIA Full win over Lite
++    const auto mockGpu = findPrimaryDevice(0);
++    QVERIFY(mockGpu);
++    const auto session = Session::create(Session::Type::Noop);
++    const auto backend = std::make_unique<DrmBackend>(session.get());
++    auto gpu = std::make_unique<DrmGpu>(backend.get(), mockGpu->fd, DrmDevice::open(mockGpu->devNode));
++
++    using Feature = DrmAbstractColorOp::Feature;
++    const auto features = DrmAbstractColorOp::Features{Feature::Bypass} | Feature::MultipleOps;
++    ColorPipeline requested(ValueRange{.min = 0, .max = 1}, ColorspaceType::LinearRGB);
++    requested.addInverseTransferFunction(TransferFunction(TransferFunction::gamma22, 0, 1), ColorspaceType::NonLinearRGB);
++
++    auto lut = std::make_unique<TestColorOp>(nullptr, TestColorOp::Kind::Lut, features);
++    QVERIFY(lut->matchPipeline(gpu.get(), requested));
++    QVERIFY(!lut->compensatesNonBypassable(requested));
++
++    // the center of NVIDIA Full, as in testNonBypassableNamedTransferFunctions
++    auto tailMatrix = std::make_unique<TestColorOp>(nullptr, TestColorOp::Kind::Matrix, features);
++    auto pqEotf = std::make_unique<TestColorOp>(tailMatrix.get(), TestColorOp::Kind::PqEotf, DrmAbstractColorOp::Features{});
++    auto fullLut = std::make_unique<TestColorOp>(pqEotf.get(), TestColorOp::Kind::Lut, features);
++    auto pqInverseEotf = std::make_unique<TestColorOp>(fullLut.get(), TestColorOp::Kind::PqInverseEotf, DrmAbstractColorOp::Features{});
++    auto headMatrix = std::make_unique<TestColorOp>(pqInverseEotf.get(), TestColorOp::Kind::Matrix, features);
++    QVERIFY(headMatrix->matchPipeline(gpu.get(), requested));
++    QVERIFY(headMatrix->compensatesNonBypassable(requested));
++
++    gpu.reset();
++    verifyCleanup(mockGpu.get());
++}
++
+ QTEST_GUILESS_MAIN(DrmTest)
+ #include "mockDrmTest.moc"
+diff --git a/src/backends/drm/drm_colorop.cpp b/src/backends/drm/drm_colorop.cpp
+index 5354d23..c07c815 100644
+--- a/src/backends/drm/drm_colorop.cpp
++++ b/src/backends/drm/drm_colorop.cpp
+@@ -398,9 +398,15 @@ bool DrmAbstractColorOp::matchPipeline(DrmGpu *gpu, const ColorPipeline &pipelin
+         currentOp = currentOp->next();
+     }
+     m_cachedPipeline = pipeline;
++    m_cachedPipelineCompensated = ret->compensatedNonBypassable;
+     return true;
+ }
+ 
++bool DrmAbstractColorOp::compensatesNonBypassable(const ColorPipeline &pipeline) const
++{
++    return m_cachedPipeline && m_cachedPipelineCompensated && *m_cachedPipeline == pipeline;
++}
++
+ std::optional<DrmAbstractColorOp::Scaling> DrmAbstractColorOp::inputScaling(const ColorOp &op) const
+ {
+     return std::nullopt;
+diff --git a/src/backends/drm/drm_colorop.h b/src/backends/drm/drm_colorop.h
+index ad35be2..84aeeb3 100644
+--- a/src/backends/drm/drm_colorop.h
++++ b/src/backends/drm/drm_colorop.h
+@@ -46,6 +46,11 @@ public:
+      */
+     bool matchPipeline(DrmAtomicCommit *commit, const ColorPipeline &pipeline);
+     bool matchPipeline(DrmGpu *gpu, const ColorPipeline &pipeline);
++    /**
++     * @returns whether matching @p pipeline needed the inverse of a non-bypassable
++     *          hardware operation to be programmed elsewhere in the chain
++     */
++    bool compensatesNonBypassable(const ColorPipeline &pipeline) const;
+ 
+     virtual std::optional<Priority> colorOpPreference(const ColorOp::Operation &op) = 0;
+     /**
+@@ -111,6 +116,7 @@ protected:
+     const QString m_name;
+ 
+     std::optional<ColorPipeline> m_cachedPipeline;
++    bool m_cachedPipelineCompensated = false;
+     std::optional<ColorPipeline> m_cachedPipelineFail;
+     std::unique_ptr<DrmAtomicCommit> m_cache;
+ };
+diff --git a/src/backends/drm/drm_egl_layer.cpp b/src/backends/drm/drm_egl_layer.cpp
+index 454cc73..833aa3e 100644
+--- a/src/backends/drm/drm_egl_layer.cpp
++++ b/src/backends/drm/drm_egl_layer.cpp
+@@ -113,11 +113,7 @@ DirectScanoutCheckResult EglGbmLayer::earlyScanoutCheckResult()
+         if (!m_plane || drmOutput()->colorPowerTradeoff() == BackendOutput::ColorPowerTradeoff::PreferAccuracy) {
+             return DirectScanoutCheckResult::ColorPipelineUnsupported;
+         }
+-        const auto pipelines = m_plane->colorPipelines();
+-        const bool match = std::ranges::any_of(pipelines, [this](DrmColorOp *colorop) {
+-            return colorop->colorOp()->matchPipeline(gpu(), m_colorPipeline);
+-        });
+-        if (!match) {
++        if (!m_plane->findColorPipeline(m_colorPipeline)) {
+             return DirectScanoutCheckResult::ColorPipelineUnsupported;
+         }
+     }
+diff --git a/src/backends/drm/drm_pipeline.cpp b/src/backends/drm/drm_pipeline.cpp
+index 3a69f8d..a714899 100644
+--- a/src/backends/drm/drm_pipeline.cpp
++++ b/src/backends/drm/drm_pipeline.cpp
+@@ -295,23 +295,20 @@ std::expected<void, OutputError> DrmPipeline::prepareAtomicPlane(DrmAtomicCommit
+         commit->addProperty(plane->fbDamage, 0);
+     }
+ 
+-    const auto colorPipelines = plane->colorPipelines();
+     if (layer->colorPipeline().isIdentity()) {
+         if (plane->colorPipeline.isValid()) {
+             commit->addProperty(plane->colorPipeline, 0);
+         }
+     } else {
+-        const auto it = std::ranges::find_if(colorPipelines, [&](DrmColorOp *pipeline) {
+-            return pipeline->colorOp()->matchPipeline(commit, layer->colorPipeline());
+-        });
+-        if (it == colorPipelines.end()) {
++        DrmColorOp *const colorPipeline = plane->findColorPipeline(layer->colorPipeline());
++        if (!colorPipeline || !colorPipeline->colorOp()->matchPipeline(commit, layer->colorPipeline())) {
+             // TODO re-allow merging with post-blending pipeline
+             return std::unexpected(OutputError{
+                 .code = OutputErrorCode::ColorPipeline,
+                 .message = QStringLiteral("Failed to match per-plane color pipeline"),
+             });
+         }
+-        commit->addProperty(plane->colorPipeline, (*it)->id());
++        commit->addProperty(plane->colorPipeline, colorPipeline->id());
+     }
+ 
+     if (plane->colorPipeline.isValid()) {
+diff --git a/src/backends/drm/drm_plane.cpp b/src/backends/drm/drm_plane.cpp
+index ca2104a..5aa905b 100644
+--- a/src/backends/drm/drm_plane.cpp
++++ b/src/backends/drm/drm_plane.cpp
+@@ -309,6 +309,27 @@ QList<DrmColorOp *> DrmPlane::colorPipelines() const
+     return m_colorPipelines;
+ }
+ 
++DrmColorOp *DrmPlane::findColorPipeline(const ColorPipeline &pipeline) const
++{
++    // Prefer a pipeline that implements the transform with programmable stages only.
++    // Compensating a mandatory stage sends the values through extra fixed function
++    // hardware, which on NVIDIA sits around the single channel tone mapping LUT
++    DrmColorOp *compensated = nullptr;
++    for (DrmColorOp *colorPipeline : m_colorPipelines) {
++        DrmAbstractColorOp *const op = colorPipeline->colorOp();
++        if (!op->matchPipeline(gpu(), pipeline)) {
++            continue;
++        }
++        if (!op->compensatesNonBypassable(pipeline)) {
++            return colorPipeline;
++        }
++        if (!compensated) {
++            compensated = colorPipeline;
++        }
++    }
++    return compensated;
++}
++
+ }
+ 
+ #include "moc_drm_plane.cpp"
+diff --git a/src/backends/drm/drm_plane.h b/src/backends/drm/drm_plane.h
+index 80f5602..d771b0b 100644
+--- a/src/backends/drm/drm_plane.h
++++ b/src/backends/drm/drm_plane.h
+@@ -54,6 +54,10 @@ public:
+ 
+     QList<QSize> recommendedSizes() const;
+     QList<DrmColorOp *> colorPipelines() const;
++    /**
++     * @returns the color pipeline that should implement @p pipeline, or nullptr if none can
++     */
++    DrmColorOp *findColorPipeline(const ColorPipeline &pipeline) const;
+ 
+     enum class TypeIndex : uint64_t {
+         Overlay = 0,

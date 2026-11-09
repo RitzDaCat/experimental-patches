@@ -46,6 +46,11 @@ public:
      */
     bool matchPipeline(DrmAtomicCommit *commit, const ColorPipeline &pipeline);
     bool matchPipeline(DrmGpu *gpu, const ColorPipeline &pipeline);
+    /**
+     * @returns whether matching @p pipeline needed the inverse of a non-bypassable
+     *          hardware operation to be programmed elsewhere in the chain
+     */
+    bool compensatesNonBypassable(const ColorPipeline &pipeline) const;
 
     virtual std::optional<Priority> colorOpPreference(const ColorOp::Operation &op) = 0;
     /**
@@ -111,6 +116,7 @@ protected:
     const QString m_name;
 
     std::optional<ColorPipeline> m_cachedPipeline;
+    bool m_cachedPipelineCompensated = false;
     std::optional<ColorPipeline> m_cachedPipelineFail;
     std::unique_ptr<DrmAtomicCommit> m_cache;
 };
@@ -130,12 +136,78 @@ public:
     std::optional<Scaling> inputScaling(const ColorOp &op) const override;
     std::optional<Scaling> outputScaling(const ColorOp &op) const override;
 
+protected:
+    /**
+     * @returns the input value the hardware feeds into entry @p index
+     */
+    virtual double sampleInput(uint32_t index) const;
+
+    const uint32_t m_maxSize;
+
 private:
     DrmProperty *const m_prop;
     DrmProperty *const m_bypass;
     DrmEnumProperty<Lut1DInterpolation> *const m_interpolationMode;
-    const uint32_t m_maxSize;
     QList<drm_color_lut> m_components;
+};
+
+/**
+ * The values of the NV_CRTC_REGAMMA_TF property, in its enum order
+ */
+enum class NvidiaRegammaTransferFunction : uint64_t {
+    Linear,
+    PQ,
+    Default,
+};
+
+struct NvidiaOutputLutConfig
+{
+    NvidiaRegammaTransferFunction transferFunction;
+    /**
+     * the hardware divides its input by this value before the transfer function
+     */
+    double divisor;
+};
+
+/**
+ * @returns how the NVIDIA output LUT should be set up for @p operations.
+ *          When they scale linear light and then encode it with PQ, the
+ *          hardware PQ curve is used and the divisor absorbs the scaling, so
+ *          that the LUT after the curve stays close to identity.
+ */
+NvidiaOutputLutConfig nvidiaOutputLutConfig(const std::deque<ColorOp::Operation> &operations);
+
+/**
+ * @returns the input value of blending that the NVIDIA hardware maps onto
+ *          LUT entry @p index, out of @p size entries, for @p config
+ */
+double nvidiaOutputLutSample(const NvidiaOutputLutConfig &config, uint32_t index, uint32_t size);
+
+/**
+ * The NVIDIA output LUT, programmed with the vendor CRTC properties: the
+ * input is divided by NV_CRTC_REGAMMA_DIVISOR, encoded with the curve
+ * selected by NV_CRTC_REGAMMA_TF, and then looked up in NV_CRTC_REGAMMA_LUT.
+ * The PQ curve is a logarithmically spaced table, so it encodes linear light
+ * precisely even near black, where a uniformly spaced LUT can't. The legacy
+ * GAMMA_LUT feeds the same hardware and is ignored by the driver whenever a
+ * transfer function or divisor is set, so it must not be used alongside.
+ */
+class NvidiaOutputLutColorOp : public DrmLutColorOp16
+{
+public:
+    explicit NvidiaOutputLutColorOp(DrmAbstractColorOp *next, DrmEnumProperty<NvidiaRegammaTransferFunction> *transferFunction, DrmProperty *divisor, DrmProperty *lut, uint32_t lutSize);
+
+    std::optional<Priority> colorOpPreference(const ColorOp::Operation &op) override;
+    void program(DrmAtomicCommit *commit, const std::deque<ColorOp::Operation> &operations) override;
+    void bypass(DrmAtomicCommit *commit) override;
+
+protected:
+    double sampleInput(uint32_t index) const override;
+
+private:
+    DrmEnumProperty<NvidiaRegammaTransferFunction> *const m_transferFunction;
+    DrmProperty *const m_divisor;
+    NvidiaOutputLutConfig m_config;
 };
 
 // TODO replace with drm_color_lut_32 once we can rely on it

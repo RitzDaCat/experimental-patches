@@ -150,7 +150,7 @@ Run it from the repository root, or prefix the path with wherever you cloned the
 
 ## What this project changes
 
-Nineteen behaviours across twenty-two patches, in `patches/` order. Patch
+Twenty-one behaviours across twenty-four patches, in `patches/` order. Patch
 numbers are stable IDs: 0001/0002 (the timerfd wakeup) are part of KWin 6.8,
 0013 is obsolete in 6.8, and 0015 waits for a benchmark on 6.8. 0025 moves the
 kernel gate and the runtime policy into one module and changes no behaviour.
@@ -221,6 +221,13 @@ Colour pipeline and direct scanout
     because the fixed hardware stages are unprogrammable and their
     convention is unverifiable from the DRM UAPI alone. See
     [DIRECT_SCANOUT_NVIDIA_INVESTIGATION](docs/DIRECT_SCANOUT_NVIDIA_INVESTIGATION_2026-08-23.md).
+24. On NVIDIA, programs the head output LUT (`NV_CRTC_REGAMMA_TF`,
+    `_DIVISOR` and `_LUT`) in place of `GAMMA_LUT` (revision 29). After a
+    linear blend the head does the PQ encode itself, exact near black, where
+    the 1024-entry gamma LUT was off by up to 188 codes at 12 bits.
+25. Prefers a plane colour pipeline that needs no compensation for fixed
+    stages over one that does (revision 29), so NVIDIA Lite is chosen ahead
+    of Full and its tone-map LUT is never used for RGB work.
 
 Observation
 

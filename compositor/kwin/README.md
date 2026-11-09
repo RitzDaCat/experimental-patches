@@ -2,10 +2,10 @@
 
 Current target: KWin 6.8.2-2.1. The series applies with no fuzz and the
 patched KWin compiles and passes its patched-path tests; no package has been
-built, installed or run yet (revision 28). See the
+built, installed or run yet (revision 29). See the
 [compatibility matrix](../../compatibility/).
 
-The complete [KWin 6.8.2 bundle](v6.8.2/) is included here: all 22 patches,
+The complete [KWin 6.8.2 bundle](v6.8.2/) is included here: all 24 patches,
 the Arch package recipe, installer, opt-in and per-game wrappers, capture tools,
 tests and source references. No private repository is needed.
 
@@ -96,3 +96,5 @@ timer) are part of KWin 6.8, 13 is obsolete in 6.8, and 15 is not ported yet.
 | 24 | `0024-renderloop-margin-stock-start` | The wake margin starts at stock's 1 ms instead of a quarter of the refresh period |
 | 25 | `0025-latency-experiment-shared-gate` | The kernel gate and the runtime policy live in one module; no behaviour change |
 | 26 | `0026-drm-learned-commit-allowance` | The DRM commit allowance is learned from page flips instead of a fixed 1 ms, starting at stock and backing off on a late flip |
+| 27 | `0027-drm-nvidia-output-lut` | On NVIDIA the display head does the exact PQ encode through its own output LUT instead of the 1024-entry gamma LUT |
+| 28 | `0028-drm-prefer-uncompensated-color-pipeline` | Picks the plane colour pipeline that needs no compensation for fixed stages first, so NVIDIA Lite is used ahead of Full |

@@ -113,11 +113,7 @@ DirectScanoutCheckResult EglGbmLayer::earlyScanoutCheckResult()
         if (!m_plane || drmOutput()->colorPowerTradeoff() == BackendOutput::ColorPowerTradeoff::PreferAccuracy) {
             return DirectScanoutCheckResult::ColorPipelineUnsupported;
         }
-        const auto pipelines = m_plane->colorPipelines();
-        const bool match = std::ranges::any_of(pipelines, [this](DrmColorOp *colorop) {
-            return colorop->colorOp()->matchPipeline(gpu(), m_colorPipeline);
-        });
-        if (!match) {
+        if (!m_plane->findColorPipeline(m_colorPipeline)) {
             return DirectScanoutCheckResult::ColorPipelineUnsupported;
         }
     }

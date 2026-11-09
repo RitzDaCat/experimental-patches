@@ -93,6 +93,9 @@ private Q_SLOTS:
     void testLeaseDisconnectReconnect();
     void testLeaseAvailableWhenClientExitsBeforeQueuedReoffer();
     void testNonBypassableNamedTransferFunctions();
+    void testNvidiaOutputLutReplacesGammaLut();
+    void testNvidiaOutputLutEncodesPq();
+    void testCompensationIsReported();
 };
 
 class TestColorOp : public DrmAbstractColorOp
@@ -931,6 +934,103 @@ void DrmTest::testNonBypassableNamedTransferFunctions()
                                 .arg(actual.x(), 0, 'f', 9)
                                 .arg(expected.x(), 0, 'f', 9)));
     }
+
+    gpu.reset();
+    verifyCleanup(mockGpu.get());
+}
+
+void DrmTest::testNvidiaOutputLutReplacesGammaLut()
+{
+    // catches a misspelled vendor property or enum name, which would silently
+    // leave HDR on the uniformly spaced GAMMA_LUT
+    const auto mockGpu = findPrimaryDevice(1);
+    QVERIFY(mockGpu);
+    MockCrtc *const mockCrtc = mockGpu->crtcs.front().get();
+    mockCrtc->props << MockProperty(mockCrtc, QStringLiteral("NV_CRTC_REGAMMA_TF"), 0, DRM_MODE_PROP_ATOMIC | DRM_MODE_PROP_ENUM,
+                                    {QByteArrayLiteral("Default"), QByteArrayLiteral("Linear"), QByteArrayLiteral("PQ (Perceptual Quantizer)")});
+    mockCrtc->props << MockProperty(mockCrtc, QStringLiteral("NV_CRTC_REGAMMA_DIVISOR"), uint64_t(1) << 32, DRM_MODE_PROP_ATOMIC | DRM_MODE_PROP_RANGE);
+    mockCrtc->props << MockProperty(mockCrtc, QStringLiteral("NV_CRTC_REGAMMA_LUT"), 0, DRM_MODE_PROP_ATOMIC | DRM_MODE_PROP_BLOB);
+    mockCrtc->props << MockProperty(mockCrtc, QStringLiteral("NV_CRTC_REGAMMA_LUT_SIZE"), 1024, DRM_MODE_PROP_IMMUTABLE | DRM_MODE_PROP_RANGE);
+
+    const auto session = Session::create(Session::Type::Noop);
+    const auto backend = std::make_unique<DrmBackend>(session.get());
+    auto gpu = std::make_unique<DrmGpu>(backend.get(), mockGpu->fd, DrmDevice::open(mockGpu->devNode));
+    {
+        DrmCrtc crtc(gpu.get(), mockCrtc->id, 0, nullptr);
+        QVERIFY(crtc.init());
+        QVERIFY(dynamic_cast<NvidiaOutputLutColorOp *>(crtc.postBlendingPipeline));
+        QCOMPARE(crtc.postBlendingPipeline->next(), nullptr);
+    }
+
+    gpu.reset();
+    verifyCleanup(mockGpu.get());
+}
+
+void DrmTest::testNvidiaOutputLutEncodesPq()
+{
+    // catches a wrong divisor or a LUT sampled at other positions than the
+    // ones the driver looks up, by modelling the hardware the way nvidia-drm
+    // programs it: divide, exact PQ, then the LUT indexed by the PQ code
+    const auto encoding = ColorDescription::BT2020PQ;
+    const auto linearBlend = encoding->withTransferFunction(TransferFunction(TransferFunction::linear, 0, 1000));
+    const ColorPipeline requested = ColorPipeline::create(linearBlend, encoding, RenderingIntent::AbsoluteColorimetricNoAdaptation, ColorPipeline::InputType::FixedPoint);
+
+    std::deque<ColorOp::Operation> operations;
+    for (const ColorOp &op : requested.ops) {
+        operations.push_back(op.operation);
+    }
+    const NvidiaOutputLutConfig config = nvidiaOutputLutConfig(operations);
+    QCOMPARE(config.transferFunction, NvidiaRegammaTransferFunction::PQ);
+    QVERIFY(std::abs(config.divisor - (10'000 - 0.005) / 1000) < 1e-6);
+
+    constexpr uint32_t size = 1024;
+    std::array<QVector3D, size> lut;
+    for (uint32_t i = 0; i < size; i++) {
+        const double input = nvidiaOutputLutSample(config, i, size);
+        lut[i] = requested.evaluate(QVector3D(input, input, input));
+    }
+    const TransferFunction standardPq(TransferFunction::PerceptualQuantizer, 0, 1);
+    // black, 0.01 nits, 0.1 nits, 1 nit, 100 nits and the peak
+    for (const double sample : {0.0, 0.00001, 0.0001, 0.001, 0.1, 1.0}) {
+        const double code = standardPq.pqInverseEOTF(std::min(sample / config.divisor, 1.0));
+        const double position = code * 65535.0 / 64.0;
+        const uint32_t index = std::min(uint32_t(position), size - 1);
+        const double fraction = index + 1 < size ? position - index : 0.0;
+        const double hardware = lut[index].y() + (index + 1 < size ? (lut[index + 1].y() - lut[index].y()) * fraction : 0.0);
+        const double expected = requested.evaluate(QVector3D(sample, sample, sample)).y();
+        // well below one 12 bit code
+        QVERIFY2(std::abs(hardware - expected) < 0.25 / 4095,
+                 qPrintable(QStringLiteral("sample %1: hardware %2, expected %3").arg(sample).arg(hardware, 0, 'f', 7).arg(expected, 0, 'f', 7)));
+    }
+}
+
+void DrmTest::testCompensationIsReported()
+{
+    // catches the plane pipeline choice losing track of which match needed a
+    // mandatory stage compensated, which would let NVIDIA Full win over Lite
+    const auto mockGpu = findPrimaryDevice(0);
+    QVERIFY(mockGpu);
+    const auto session = Session::create(Session::Type::Noop);
+    const auto backend = std::make_unique<DrmBackend>(session.get());
+    auto gpu = std::make_unique<DrmGpu>(backend.get(), mockGpu->fd, DrmDevice::open(mockGpu->devNode));
+
+    using Feature = DrmAbstractColorOp::Feature;
+    const auto features = DrmAbstractColorOp::Features{Feature::Bypass} | Feature::MultipleOps;
+    ColorPipeline requested(ValueRange{.min = 0, .max = 1}, ColorspaceType::LinearRGB);
+    requested.addInverseTransferFunction(TransferFunction(TransferFunction::gamma22, 0, 1), ColorspaceType::NonLinearRGB);
+
+    auto lut = std::make_unique<TestColorOp>(nullptr, TestColorOp::Kind::Lut, features);
+    QVERIFY(lut->matchPipeline(gpu.get(), requested));
+    QVERIFY(!lut->compensatesNonBypassable(requested));
+
+    // the center of NVIDIA Full, as in testNonBypassableNamedTransferFunctions
+    auto tailMatrix = std::make_unique<TestColorOp>(nullptr, TestColorOp::Kind::Matrix, features);
+    auto pqEotf = std::make_unique<TestColorOp>(tailMatrix.get(), TestColorOp::Kind::PqEotf, DrmAbstractColorOp::Features{});
+    auto fullLut = std::make_unique<TestColorOp>(pqEotf.get(), TestColorOp::Kind::Lut, features);
+    auto pqInverseEotf = std::make_unique<TestColorOp>(fullLut.get(), TestColorOp::Kind::PqInverseEotf, DrmAbstractColorOp::Features{});
+    auto headMatrix = std::make_unique<TestColorOp>(pqInverseEotf.get(), TestColorOp::Kind::Matrix, features);
+    QVERIFY(headMatrix->matchPipeline(gpu.get(), requested));
+    QVERIFY(headMatrix->compensatesNonBypassable(requested));
 
     gpu.reset();
     verifyCleanup(mockGpu.get());

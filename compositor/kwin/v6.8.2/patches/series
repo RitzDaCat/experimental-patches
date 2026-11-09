@@ -20,3 +20,5 @@
 0024-renderloop-margin-stock-start.patch
 0025-latency-experiment-shared-gate.patch
 0026-drm-learned-commit-allowance.patch
+0027-drm-nvidia-output-lut.patch
+0028-drm-prefer-uncompensated-color-pipeline.patch

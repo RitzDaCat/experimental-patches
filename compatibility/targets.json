@@ -267,8 +267,13 @@
         "src/backends/drm/drm_colorop.h": "4a4f1cc371c275068b3bc36cf0f3d4da2c720440f2dbddb96213f8b8c609a044",
         "src/backends/drm/drm_commit_thread.cpp": "b1dbb14c135287475a9732d5696fc1b7351a2bfb10b82c649391fd3f8a40e725",
         "src/backends/drm/drm_commit_thread.h": "3b11fc51d145155533125fd0a58f9a78cf183de4b07ef80560793120bec1077b",
+        "src/backends/drm/drm_crtc.cpp": "88abc0f7bf139ed5e6f125278b7dbd5a976b24a54ca6c812621b5832813a33de",
+        "src/backends/drm/drm_crtc.h": "4e4e60aa76c987252ae35e12c8874ce502c5967191dbbed08cd56e677a98296a",
         "src/backends/drm/drm_egl_layer.cpp": "9b105d4b1ce2d8515f1d0809c9e919f792f9794f2d2f70e9d03e6a14506dc4c6",
         "src/backends/drm/drm_egl_layer.h": "aa26a30dfbaafb3e0a16848d46dee6927ba3717d49c03bb1b6f2fde1c3256bc0",
+        "src/backends/drm/drm_pipeline.cpp": "58849f005db67360a94215ac3a78435f4f6e359373d3c31c2ae5afa975729b40",
+        "src/backends/drm/drm_plane.cpp": "54604ed30d79365d3c34ea26509dfab299c40278364dbd679a45e2bb08449f0b",
+        "src/backends/drm/drm_plane.h": "a1cca9f1ebb23459efcc4de1c5f56c9710608876d3cc64fe37abfe7ed189bd4e",
         "src/backends/libinput/connection.cpp": "a761fe069027ebc7d3f15148207326ee9610b8107db1648c04d0d0b1791d2b8a",
         "src/backends/libinput/connection.h": "d1ccf9f5ec26086a8e84a9e961328ed7bb5c210483ecfb2e28bb2a5b051c6522",
         "src/backends/libinput/events.h": "ea264682c44cb82bba301804062aa4117cbfda0603120b814be0b29d961d04e1",
@@ -311,7 +316,9 @@
         "0023-precisetimer-skip-idle-syscalls.patch": "9cfad6d33b51357bf609d143a195ce4f3c8e3e9c2cf959c804778e55ca9ddedb",
         "0024-renderloop-margin-stock-start.patch": "98ad65e05086e9f8079443a69ccfac7953b940b9a4d089c0327a46f3486035e8",
         "0025-latency-experiment-shared-gate.patch": "1a65c319720387719847f4ab8f7105f650225c5dc0c9d558d3865e958ca8d7ed",
-        "0026-drm-learned-commit-allowance.patch": "e88407204abaa5ff60e20d4c1c6243de040c1517a07e246894c23e273bc15cc2"
+        "0026-drm-learned-commit-allowance.patch": "e88407204abaa5ff60e20d4c1c6243de040c1517a07e246894c23e273bc15cc2",
+        "0027-drm-nvidia-output-lut.patch": "e4b6600957eb7a57e4879a7fcc5cee6ef10d33754509b3450de357db1b6d8123",
+        "0028-drm-prefer-uncompensated-color-pipeline.patch": "7c9a0a9e7fb6804fec3d868b8cd1b6c6e9170fb4aec1642bec8fb6591713e795"
       }
     },
     {

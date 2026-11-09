@@ -16,6 +16,7 @@
 #include "utils/envvar.h"
 
 #include <QDebug>
+#include <cmath>
 #include <fstream>
 #include <optional>
 #include <ranges>
@@ -397,7 +398,13 @@ bool DrmAbstractColorOp::matchPipeline(DrmGpu *gpu, const ColorPipeline &pipelin
         currentOp = currentOp->next();
     }
     m_cachedPipeline = pipeline;
+    m_cachedPipelineCompensated = ret->compensatedNonBypassable;
     return true;
+}
+
+bool DrmAbstractColorOp::compensatesNonBypassable(const ColorPipeline &pipeline) const
+{
+    return m_cachedPipeline && m_cachedPipelineCompensated && *m_cachedPipeline == pipeline;
 }
 
 std::optional<DrmAbstractColorOp::Scaling> DrmAbstractColorOp::inputScaling(const ColorOp &op) const
@@ -427,10 +434,10 @@ bool DrmAbstractColorOp::canBeInputOrOutput(ColorspaceType type) const
 
 DrmLutColorOp16::DrmLutColorOp16(DrmAbstractColorOp *next, DrmProperty *prop, DrmEnumProperty<Lut1DInterpolation> *interpolation, uint32_t maxSize, DrmProperty *bypass)
     : DrmAbstractColorOp(next, Features{Feature::MultipleOps} | Feature::Bypass, QStringLiteral("1D LUT"))
+    , m_maxSize(maxSize)
     , m_prop(prop)
     , m_bypass(bypass)
     , m_interpolationMode(interpolation)
-    , m_maxSize(maxSize)
     , m_components(m_maxSize)
 {
 }
@@ -458,7 +465,7 @@ std::optional<DrmAbstractColorOp::Priority> DrmLutColorOp16::colorOpPreference(c
 void DrmLutColorOp16::program(DrmAtomicCommit *commit, const std::deque<ColorOp::Operation> &operations)
 {
     for (uint32_t i = 0; i < m_maxSize; i++) {
-        const double input = i / double(m_maxSize - 1);
+        const double input = sampleInput(i);
         QVector3D output(input, input, input);
         for (const auto &op : operations) {
             output = ColorOp::applyOperation(op, output);
@@ -561,6 +568,142 @@ std::optional<DrmAbstractColorOp::Scaling> DrmLutColorOp16::outputScaling(const 
             .outputSpace = op.outputSpace,
         },
     };
+}
+
+double DrmLutColorOp16::sampleInput(uint32_t index) const
+{
+    return index / double(m_maxSize - 1);
+}
+
+/*
+ * A matrix that scales and offsets each channel on its own, which a 1D LUT
+ * can represent exactly.
+ */
+static bool isPerChannelAffine(const QMatrix4x4 &mat)
+{
+    for (int row = 0; row < 4; row++) {
+        for (int column = 0; column < 3; column++) {
+            if (row != column && !qFuzzyIsNull(mat(row, column))) {
+                return false;
+            }
+        }
+    }
+    return qFuzzyCompare(mat(3, 3), 1.0f);
+}
+
+static bool isPerChannelAffine(const ColorOp::Operation &op)
+{
+    if (std::holds_alternative<ColorMultiplier>(op)) {
+        return true;
+    }
+    const auto mat = std::get_if<ColorMatrix>(&op);
+    return mat && isPerChannelAffine(mat->mat);
+}
+
+/*
+ * NV_CRTC_REGAMMA_DIVISOR is an unsigned S31.32 fixed point value in
+ * [1.0, 2^31), see its range property in nvidia-drm-drv.c.
+ */
+static constexpr double s_nvidiaDivisorOne = 4294967296.0;
+static constexpr double s_nvidiaDivisorLimit = 2147483648.0;
+
+NvidiaOutputLutConfig nvidiaOutputLutConfig(const std::deque<ColorOp::Operation> &operations)
+{
+    constexpr NvidiaOutputLutConfig lutOnly{
+        .transferFunction = NvidiaRegammaTransferFunction::Default,
+        .divisor = 1.0,
+    };
+    // track where the affine prefix maps 0 and 1, to find its scale
+    QVector3D zero(0, 0, 0);
+    QVector3D one(1, 1, 1);
+    for (const auto &op : operations) {
+        const auto inverseTf = std::get_if<InverseColorTransferFunction>(&op);
+        if (inverseTf && inverseTf->tf.type == TransferFunction::PerceptualQuantizer) {
+            const QVector3D slope = one - zero;
+            const double scale = std::max({slope.x(), slope.y(), slope.z()});
+            if (!std::isfinite(scale) || scale <= 0) {
+                return lutOnly;
+            }
+            // the PQ curve takes luminance normalized to its range; the LUT
+            // after it corrects the remaining offset and per-channel scale
+            const double divisor = (inverseTf->tf.maxLuminance - inverseTf->tf.minLuminance) / scale;
+            if (!std::isfinite(divisor) || divisor >= s_nvidiaDivisorLimit) {
+                return lutOnly;
+            }
+            return NvidiaOutputLutConfig{
+                .transferFunction = NvidiaRegammaTransferFunction::PQ,
+                .divisor = std::max(divisor, 1.0),
+            };
+        }
+        if (!isPerChannelAffine(op)) {
+            // the input isn't linear light, a uniformly spaced LUT fits it better
+            return lutOnly;
+        }
+        zero = ColorOp::applyOperation(op, zero);
+        one = ColorOp::applyOperation(op, one);
+    }
+    return lutOnly;
+}
+
+double nvidiaOutputLutSample(const NvidiaOutputLutConfig &config, uint32_t index, uint32_t size)
+{
+    // The driver builds a table of size + 1 entries over [0, 1] and repeats
+    // the last entry, so entry i is hit at i / size (create_drm_olut_surface_vss()).
+    const double position = index / double(size);
+    if (config.transferFunction != NvidiaRegammaTransferFunction::PQ) {
+        return config.divisor * position;
+    }
+    // With PQ, the LUT is indexed by the upper bits of the UNORM16 output of
+    // the PQ table, and entry i is hit where the PQ code is i * 65536 / size
+    const double code = position * 65536.0 / 65535.0;
+    return config.divisor * TransferFunction(TransferFunction::PerceptualQuantizer, 0, 1).pqEOTF(code);
+}
+
+NvidiaOutputLutColorOp::NvidiaOutputLutColorOp(DrmAbstractColorOp *next, DrmEnumProperty<NvidiaRegammaTransferFunction> *transferFunction, DrmProperty *divisor, DrmProperty *lut, uint32_t lutSize)
+    : DrmLutColorOp16(next, lut, nullptr, lutSize, nullptr)
+    , m_transferFunction(transferFunction)
+    , m_divisor(divisor)
+    , m_config{
+          .transferFunction = NvidiaRegammaTransferFunction::Default,
+          .divisor = 1.0,
+      }
+{
+}
+
+std::optional<DrmAbstractColorOp::Priority> NvidiaOutputLutColorOp::colorOpPreference(const ColorOp::Operation &op)
+{
+    if (const auto inverseTf = std::get_if<InverseColorTransferFunction>(&op)) {
+        if (inverseTf->tf.type == TransferFunction::PerceptualQuantizer) {
+            return Priority::High;
+        }
+    }
+    if (std::holds_alternative<ColorMatrix>(op)) {
+        if (isPerChannelAffine(op)) {
+            return Priority::Normal;
+        }
+        return std::nullopt;
+    }
+    return DrmLutColorOp16::colorOpPreference(op);
+}
+
+void NvidiaOutputLutColorOp::program(DrmAtomicCommit *commit, const std::deque<ColorOp::Operation> &operations)
+{
+    m_config = nvidiaOutputLutConfig(operations);
+    DrmLutColorOp16::program(commit, operations);
+    commit->addEnum(*m_transferFunction, m_config.transferFunction);
+    commit->addProperty(*m_divisor, uint64_t(std::llround(m_config.divisor * s_nvidiaDivisorOne)));
+}
+
+void NvidiaOutputLutColorOp::bypass(DrmAtomicCommit *commit)
+{
+    DrmLutColorOp16::bypass(commit);
+    commit->addEnum(*m_transferFunction, NvidiaRegammaTransferFunction::Default);
+    commit->addProperty(*m_divisor, uint64_t(s_nvidiaDivisorOne));
+}
+
+double NvidiaOutputLutColorOp::sampleInput(uint32_t index) const
+{
+    return nvidiaOutputLutSample(m_config, index, m_maxSize);
 }
 
 DrmLutColorOp32::DrmLutColorOp32(DrmAbstractColorOp *next, DrmProperty *prop, DrmEnumProperty<Lut1DInterpolation> *interpolation, uint32_t maxSize, DrmProperty *bypass)

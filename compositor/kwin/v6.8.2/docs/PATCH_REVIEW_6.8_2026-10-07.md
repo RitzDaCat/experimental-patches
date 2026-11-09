@@ -212,3 +212,8 @@ Revision 28 adds 0025, which moves the kernel gate and the runtime policy
 into one module (src/core/latencyexperiment.cpp) with no behaviour change,
 and 0026, which learns the DRM commit allowance from page-flip outcomes in
 place of the fixed `vblankTime + 1000 us` base.
+Revision 29 adds 0027, which drives the NVIDIA head output LUT
+(NV_CRTC_REGAMMA_TF, _DIVISOR and _LUT) in place of GAMMA_LUT so the head
+does the exact PQ encode after a linear blend, and 0028, which picks a plane
+color pipeline that needs no compensation for fixed stages before one that
+does, so the NVIDIA Lite pipeline is used ahead of Full and its tone-map LUT.
