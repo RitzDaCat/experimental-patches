@@ -206,17 +206,25 @@ build() {
 }
 
 check() {
-  # Only the tests that cover the patched colour paths run here. 0014 adds
-  # testSrgbLinearSegmentRoundtrip to kwin-testColorspaces and 0016 adds
-  # testNonBypassableNamedTransferFunctions to kwin-testMockDrm. Both are
-  # pure-computation tests, so they run without a display. The rest of the KWin
-  # suite needs a live Wayland/X session and cannot run inside a package build.
-  ctest --test-dir build --output-on-failure -R '^kwin-testColorspaces$'
-  # testMockDrm is run for the one patched function only. Its upstream cases
-  # open the real /dev/dri node, and testModeGeneration(1440p) hung for the
-  # full 300 s QtTest limit under a live compositor on the 6.7.5-3.1 build.
-  # Same working directory as the ctest entry (ecm_add_test sets it).
-  (cd build/autotests/drm && ../../bin/testMockDrm testNonBypassableNamedTransferFunctions)
+  # Only the test functions that cover the patched colour paths run here:
+  # 0014 adds testSrgbLinearSegmentRoundtrip to testColorspaces, 0016 adds
+  # testNonBypassableNamedTransferFunctions to testMockDrm, 0027 adds
+  # testNvidiaOutputLutReplacesGammaLut and testNvidiaOutputLutEncodesPq, and
+  # 0028 adds testCompensationIsReported. All are pure computation. The other
+  # functions in these files are stock and depend on the machine: the
+  # testColorspaces OpenGL shader cases compare against the installed GPU
+  # driver, and the upstream testMockDrm cases open the real /dev/dri node
+  # (testModeGeneration(1440p) hung for the full 300 s QtTest limit under a
+  # live compositor on the 6.7.5-3.1 build). The offscreen platform lets the
+  # QGuiApplication tests start without a Wayland or X session. Working
+  # directories match the ctest entries (ecm_add_test sets them).
+  export QT_QPA_PLATFORM=offscreen
+  (cd build/autotests && ../bin/testColorspaces testSrgbLinearSegmentRoundtrip)
+  (cd build/autotests/drm && ../../bin/testMockDrm \
+    testNonBypassableNamedTransferFunctions \
+    testNvidiaOutputLutReplacesGammaLut \
+    testNvidiaOutputLutEncodesPq \
+    testCompensationIsReported)
 }
 
 package() {
