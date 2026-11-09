@@ -34,10 +34,10 @@ class ApplyTests(unittest.TestCase):
         ))
         (self.patch_set / name).write_text(header + diff)
 
-    def run_helper(self, *args, expected=0):
+    def run_helper(self, *args, expected=0, cwd=None):
         result = subprocess.run(
             [str(APPLY), str(self.patch_set), str(self.source), *args],
-            cwd=self.root, capture_output=True, text=True, timeout=10,
+            cwd=cwd or self.root, capture_output=True, text=True, timeout=10,
         )
         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
         self.assertFalse(list(self.source.rglob("*.rej")))
@@ -55,6 +55,16 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual((self.source / "value.txt").read_text(), "original\n")
         self.run_helper()
         self.assertEqual((self.source / "value.txt").read_text(), "second\n")
+
+    def test_check_works_from_a_subdirectory_of_another_repository(self):
+        # git apply ignores paths outside the current directory when it runs
+        # inside a work tree, which made every patch look empty.
+        caller = self.root / "caller" / "sub"
+        caller.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(caller.parent)], check=True, timeout=10)
+        self.patch("0001.patch", "original\n", "updated\n")
+        self.series("0001.patch\n")
+        self.run_helper("--check", cwd=caller)
 
     def test_later_failure_preserves_original_tree(self):
         self.patch("0001.patch", "original\n", "first\n")

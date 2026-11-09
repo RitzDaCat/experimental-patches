@@ -51,7 +51,9 @@ while IFS= read -r p || [[ -n $p ]]; do
     [[ $p != */* && $p == *.patch && -f $set_dir/$p && ! -L $set_dir/$p ]] \
         || die "invalid or missing patch: $p"
     patches+=("$p")
-    stats=$(git apply --numstat -- "$set_dir/$p") || die "invalid patch: $p"
+    # Inside a work tree git apply skips paths outside the current
+    # directory, so read the patch from outside any repository.
+    stats=$(cd / && git apply --numstat -- "$set_dir/$p") || die "invalid patch: $p"
     [[ -n $stats ]] || die "empty patch: $p"
     while IFS=$'\t' read -r added removed relative; do
         safe_path "$relative" || die "unsupported patch path: $relative"
