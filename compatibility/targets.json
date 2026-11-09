@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "checked_on": "2026-11-02",
+  "checked_on": "2026-11-08",
   "scope": "Exact touched-file source preimages and upstream/package tracking; application is separate from build, boot and measurement.",
   "targets": [
     {
@@ -354,35 +354,30 @@
     {
       "id": "wine-cachyos",
       "component": "wine",
-      "version": "1:11.0.20261015-1",
-      "patch_set": "wine/cachyos-11.0-20261015",
+      "version": "11.0-dev-20261108",
+      "patch_set": "wine/cachyos-11.0-20261108",
       "status": "applies",
       "base": {
         "repository": "https://github.com/CachyOS/wine-cachyos",
-        "commit": "cd14106e4fc0f96006005b07985e49cc1517e9c0"
+        "commit": "a872ee855be147e3f5ecf71a56ef8c97da6fafaf",
+        "branch": "cachyos_11.0_release/dev"
       },
       "tracking": [
         {
-          "kind": "package",
-          "url": "https://mirror.cachyos.org/repo/x86_64/cachyos/",
-          "name": "proton-cachyos-slr",
-          "version": "1:11.0.20261015-1"
-        },
-        {
           "kind": "git",
           "repository": "https://github.com/CachyOS/wine-cachyos",
-          "ref": "refs/tags/cachyos-11.0-20261015-proton",
-          "commit": "cd14106e4fc0f96006005b07985e49cc1517e9c0"
+          "ref": "refs/heads/cachyos_11.0_release/dev",
+          "commit": "a872ee855be147e3f5ecf71a56ef8c97da6fafaf"
         }
       ],
       "files": {
-        "configure.ac": "a04426f2d9f7e798009d96e8e53e383234f0bfcb747fa888dc0b2fb07edcf46b",
+        "configure.ac": "e42f75114069f44fcb6f1beb0d974487e698f6840f2d41d01534b501f40854a2",
         "dlls/win32u/input.c": "1fc0aca427399dcda007060a899bbb26b3e0a1f9ca27f7c1ace60dc1c2e0e3b9",
         "dlls/win32u/message.c": "add3efda48b0f59985bcee534f9675f67d7301d36f82a055d09e4eafe538d23c",
-        "dlls/win32u/rawinput.c": "211a495d82bcf61d6ff8952f6e7d8b7abd7f9753175f6b8acf50ab0f371100ef",
-        "dlls/win32u/sysparams.c": "f7fdb0bc6bc571a7b88f42fc64fd6b733d92d2b6372a856da607918b7415e4d0",
+        "dlls/win32u/rawinput.c": "fa1e66b5696a4681b38b574b88d012ac24dea42b8df757795beb5200f0f17c44",
+        "dlls/win32u/sysparams.c": "f0ee46f5740623989769349e5982d2c47461e7b8f72f99f6b584144adc493e5e",
         "dlls/win32u/win32u_private.h": "f4c0c22219052636fca5b62e9855827e055e996ae588ffad4a02d99332af21dc",
-        "dlls/winepipewire.drv/pipewire.c": "f0a59e7819935d131d579182c43343675b42ee0b9f7bf877b1210f75c4d9287f",
+        "dlls/winepipewire.drv/pipewire.c": "5aa60a27cbf5996a4af5f613e0760f9fc63a5c31bffb5115e350033a930fc0f1",
         "dlls/winewayland.drv/wayland_pointer.c": "11565213aa1f8d06348d0027f7ded52fb76814858f5a90a2547a2d50756e2898",
         "include/wine/server_protocol.h": "09e9ed05281725fa3190a7367df26df257339cff45898f11f8e28c03e06de3c4",
         "server/process.c": "4db3fd1dae5f0d9d6851f3737f4ed8352dd79263c340c6668b37c96817bc75cb",
@@ -394,12 +389,12 @@
       },
       "absent_files": [],
       "patches": {
-        "0001-server-Regenerate-protocol-files.patch": "48f0030f5b3d5b21c3d1ceb6b2bb49ce46da4f68fa98b1fc5d8e550cabdd60ef",
-        "0002-winewayland-Send-raw-mouse-motion-before-the-legacy-.patch": "067ad71a6a274a59bad47f61f15b5c377866ccff68a29ada9f326d22333bab66",
-        "0003-server-Publish-the-number-of-background-raw-mouse-re.patch": "662dc100e628a59178c6ee031d8712d3ad6327f4943b4a9e6319c8df817a0924",
-        "0004-win32u-Deliver-raw-mouse-input-in-process-when-the-f.patch": "4e91b6a1e2ebe768cfe021874dded2da8af7c571f56469cd88f3ae94b9a557f8",
-        "0005-winepipewire.drv-Pace-render-streams-by-the-graph.patch": "d912f608cbbf989c06ad6490d5d80fc32926d17fbeb01af93d3fed0706ad3579",
-        "0006-identify-experimental-build.patch": "8e5ccab7db5baac23c05326856d1c2f3a7712c5cc42565f9dbe3688b8354edc5"
+        "0001-server-Regenerate-protocol-files.patch": "8d02ab86e544156a76fbbecc3f60460afcab90cd5cba17ad72b63ac51378073c",
+        "0002-winewayland-Send-raw-mouse-motion-before-the-legacy-.patch": "86cb1ecc9ab14be7bfbb01e3f289cf7bfbe5dbf588e747de675c72ea02ce227f",
+        "0003-server-Publish-the-number-of-background-raw-mouse-re.patch": "1a67abe657aeccfe13fc5ec0972747d3680ca75a8b9da0567300774fb81d8941",
+        "0004-win32u-Deliver-raw-mouse-input-in-process-when-the-f.patch": "318d2dd7ec4178d4b13cdd153e38ceafd70ccb93879f5b265e4fbd62c2933c05",
+        "0005-winepipewire.drv-Pace-render-streams-by-the-graph.patch": "b5e178ace1fb757b879e4b68f1f2d542e946aee3d7686bd10826e22ac4b82d49",
+        "0006-identify-experimental-build.patch": "0b3ccea339fb12c359495de004c22bdae705affcbd5467149ff40b47f62aaaef"
       }
     },
     {

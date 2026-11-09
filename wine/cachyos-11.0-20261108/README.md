@@ -11,18 +11,22 @@ PipeWire graph.
 | 3 | [server-Publish-the-number-of-background-raw-mouse-re](0003-server-Publish-the-number-of-background-raw-mouse-re.patch) | wineserver shares how many processes take background raw mouse input | Part of the measured ring |
 | 4 | [win32u-Deliver-raw-mouse-input-in-process-when-the-f](0004-win32u-Deliver-raw-mouse-input-in-process-when-the-f.patch) | Raw mouse input goes through an in-process ring | Measured: p50 14.0-17.4 to 7.3-7.6 us |
 | 5 | [winepipewire.drv-Pace-render-streams-by-the-graph](0005-winepipewire.drv-Pace-render-streams-by-the-graph.patch) | Render padding follows the PipeWire graph clock | Measured: 29.9-37.1 ms to 30.0 ms |
-| 6 | [identify-experimental-build](0006-identify-experimental-build.patch) | Build string ends in `-exp` | Rule output checked; not built |
+| 6 | [identify-experimental-build](0006-identify-experimental-build.patch) | Build string ends in `-exp` | Built: `wine --version` reads `wine-11.0-exp (CachyOS)` |
 
 ## Before you start
 
 - Base: `CachyOS/wine-cachyos` branch `cachyos_11.0_release/dev` at
   `a872ee855be147e3f5ecf71a56ef8c97da6fafaf`, the Wine pinned by
   `CachyOS/proton-cachyos` `cachyos_11.0_release/dev` at `0dc50634`.
-  Not a release; for the released base use `wine/cachyos-11.0-20261015`.
+  Not a release. The set for the 20261015 release is in this collection's
+  Git history.
 - License: LGPL-2.1-or-later, with the [Wine notice](LICENSE) and
   [license text](COPYING.LIB) retained.
-- Apply: `scripts/apply.sh wine/cachyos-11.0-20261108 /path/to/wine-cachyos`
-- Patch 6 changes `configure.ac`: run `autoreconf -f` before `configure`.
+- Build a Steam Proton package with the set: the
+  [proton-cachyos build recipe](../../proton/proton-cachyos/cachyos-11.0-20261108/).
+- Apply to a Wine tree only: `scripts/apply.sh wine/cachyos-11.0-20261108 /path/to/wine-cachyos`
+- Patch 6 changes `configure.ac`: run `autoreconf -f` before `configure`
+  (Proton's build does this itself).
 - Verify: `wine --version` ends in `-exp (CachyOS)`.
 - Keep the stock Proton install so you can switch back per game.
 
@@ -32,7 +36,8 @@ Newest first. Tester results get a row here too.
 
 | Date | Base | How far | Machine | Result |
 | --- | --- | --- | --- | --- |
-| 2026-11-08 | a872ee855b | Applies | Ryzen 7 9800X3D, CachyOS 7.3.3 | All six apply with `scripts/apply.sh --check` |
+| 2026-11-08 | a872ee855b | Built and installed | Ryzen 7 9800X3D, RTX 4090, CachyOS 7.3.3 | All six apply with `scripts/apply.sh --check`; built into proton-cachyos 0dc50634 as ritzcustom r2; `wine --version` reads `wine-11.0-exp (CachyOS)`. Not yet played |
+| 2026-11-08 | cd14106e4f | Played | Ryzen 7 9800X3D, RTX 4090, CachyOS 7.3.3, KWin 6.8.2 Wayland | Packaged as Proton ritzcustom r1; World of Warcraft ran on it with the Wayland driver (`winewayland.so` mapped). Not measured in game |
 | 2026-11-08 | cd14106e4f | Measured | Ryzen 7 9800X3D, CachyOS 7.3.3, KWin 6.8.2 Wayland, PipeWire | Patches 1-5 built from a Wine build tree and measured with synthetic harnesses; mmdevapi tests pass; user32:input and user32:msg show the same failures as stock. Not packaged as Proton or played |
 
 ## 1-4. In-process raw mouse input
