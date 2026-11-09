@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
 Date: Sun, 8 Nov 2026 11:45:21 -0600
-Subject: [PATCH 3/6] server: Publish the number of background raw mouse
+Subject: [PATCH 3/7] server: Publish the number of background raw mouse
  receivers.
 
 Raw mouse input reaches a process that is not in the foreground only

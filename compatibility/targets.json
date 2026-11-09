@@ -385,16 +385,18 @@
         "server/queue.c": "f1778783fdb501c7d1c86d5a95f8305eb861900cd8f7920ef8815d6f8d2812cd",
         "server/request_trace.h": "39e0757ac6483664ce15f45b348638b21c179abb3b824b8d869de22461d6167f",
         "server/user.h": "93950ab3f7aa12c05fbaea3b550149379670fdc60e0aff96c18daf1c5af1b338",
-        "server/winstation.c": "1cb416ef45d81bde5491a2f83053d7ae6254c80b5d43a31448ab9cfac094a411"
+        "server/winstation.c": "1cb416ef45d81bde5491a2f83053d7ae6254c80b5d43a31448ab9cfac094a411",
+        "tools/sfnt2fon/sfnt2fon.c": "38c423017a5eb4dd03353c7bad8d32794dc399a5d983163ab02b2947a9616dc0"
       },
       "absent_files": [],
       "patches": {
-        "0001-server-Regenerate-protocol-files.patch": "8d02ab86e544156a76fbbecc3f60460afcab90cd5cba17ad72b63ac51378073c",
-        "0002-winewayland-Send-raw-mouse-motion-before-the-legacy-.patch": "86cb1ecc9ab14be7bfbb01e3f289cf7bfbe5dbf588e747de675c72ea02ce227f",
-        "0003-server-Publish-the-number-of-background-raw-mouse-re.patch": "1a67abe657aeccfe13fc5ec0972747d3680ca75a8b9da0567300774fb81d8941",
-        "0004-win32u-Deliver-raw-mouse-input-in-process-when-the-f.patch": "318d2dd7ec4178d4b13cdd153e38ceafd70ccb93879f5b265e4fbd62c2933c05",
-        "0005-winepipewire.drv-Pace-render-streams-by-the-graph.patch": "b5e178ace1fb757b879e4b68f1f2d542e946aee3d7686bd10826e22ac4b82d49",
-        "0006-identify-experimental-build.patch": "0b3ccea339fb12c359495de004c22bdae705affcbd5467149ff40b47f62aaaef"
+        "0001-server-Regenerate-protocol-files.patch": "aecf49c8b9c96526999b4af8b50d72ce45aba5ba07ea2d79363472ab5e173c34",
+        "0002-winewayland-Send-raw-mouse-motion-before-the-legacy-.patch": "269ec958f3665626889f808b21197f9e83e46756f884304947085e10ce0b4c9a",
+        "0003-server-Publish-the-number-of-background-raw-mouse-re.patch": "e108c0fadff74a4a642e77ee19efc282a957ce6f3bfcffb551be1fc0ea797141",
+        "0004-win32u-Deliver-raw-mouse-input-in-process-when-the-f.patch": "32a57f5fcb8c0eb46ea18053d03399b691636f284084ad0c3d1fea8c69c1937f",
+        "0005-winepipewire.drv-Pace-render-streams-by-the-graph.patch": "4fbea2e48c305a3500d561105c238e21539d197e07e6bf786e802c05f0432248",
+        "0006-sfnt2fon-Read-the-font-file-before-passing-it-to-Fre.patch": "9ad91f9530bd58049aab57923be76daf7af455683e99cfce47aad5f0a01332c0",
+        "0007-identify-experimental-build.patch": "8d254e612e807b358feb584c9da0a922804ac4b61a9ac8d3fb361e308a89ee44"
       }
     },
     {

@@ -1,8 +1,8 @@
 # wine: CachyOS Proton 11.0 dev 2026-11-08
 
 Patches for the Wine in [CachyOS Proton](https://github.com/CachyOS/wine-cachyos):
-a raw mouse input path that skips wineserver, and render audio paced by the
-PipeWire graph.
+a raw mouse input path that skips wineserver, render audio paced by the
+PipeWire graph, and a build fix for large XFS filesystems.
 
 | # | Patch | In short | Status |
 | --- | --- | --- | --- |
@@ -11,7 +11,8 @@ PipeWire graph.
 | 3 | [server-Publish-the-number-of-background-raw-mouse-re](0003-server-Publish-the-number-of-background-raw-mouse-re.patch) | wineserver shares how many processes take background raw mouse input | Part of the measured ring |
 | 4 | [win32u-Deliver-raw-mouse-input-in-process-when-the-f](0004-win32u-Deliver-raw-mouse-input-in-process-when-the-f.patch) | Raw mouse input goes through an in-process ring | Measured: p50 14.0-17.4 to 7.3-7.6 us |
 | 5 | [winepipewire.drv-Pace-render-streams-by-the-graph](0005-winepipewire.drv-Pace-render-streams-by-the-graph.patch) | Render padding follows the PipeWire graph clock | Measured: 29.9-37.1 ms to 30.0 ms |
-| 6 | [identify-experimental-build](0006-identify-experimental-build.patch) | Build string ends in `-exp` | Built: `wine --version` reads `wine-11.0-exp (CachyOS)` |
+| 6 | [sfnt2fon-Read-the-font-file-before-passing-it-to-Fre](0006-sfnt2fon-Read-the-font-file-before-passing-it-to-Fre.patch) | The i386 build can read fonts whose inode number needs 64 bits | Run in the SDK container: same output as stock |
+| 7 | [identify-experimental-build](0007-identify-experimental-build.patch) | Build string ends in `-exp` | Built: `wine --version` reads `wine-11.0-exp (CachyOS)` |
 
 ## Before you start
 
@@ -25,7 +26,7 @@ PipeWire graph.
 - Build a Steam Proton package with the set: the
   [proton-cachyos build recipe](../../proton/proton-cachyos/cachyos-11.0-20261108/).
 - Apply to a Wine tree only: `scripts/apply.sh wine/cachyos-11.0-20261108 /path/to/wine-cachyos`
-- Patch 6 changes `configure.ac`: run `autoreconf -f` before `configure`
+- Patch 7 changes `configure.ac`: run `autoreconf -f` before `configure`
   (Proton's build does this itself).
 - Verify: `wine --version` ends in `-exp (CachyOS)`.
 - Keep the stock Proton install so you can switch back per game.
@@ -36,6 +37,7 @@ Newest first. Tester results get a row here too.
 
 | Date | Base | How far | Machine | Result |
 | --- | --- | --- | --- | --- |
+| 2026-11-08 | a872ee855b | Built | Ryzen 7 9800X3D, RTX 4090, CachyOS 7.3.3, XFS | All seven apply with `scripts/apply.sh --check`; built into proton-cachyos 0dc50634 by the build recipe; `wine --version` reads `wine-11.0-exp (CachyOS)`. Not yet played |
 | 2026-11-08 | a872ee855b | Built and installed | Ryzen 7 9800X3D, RTX 4090, CachyOS 7.3.3 | All six apply with `scripts/apply.sh --check`; built into proton-cachyos 0dc50634 as ritzcustom r2; `wine --version` reads `wine-11.0-exp (CachyOS)`. Not yet played |
 | 2026-11-08 | cd14106e4f | Played | Ryzen 7 9800X3D, RTX 4090, CachyOS 7.3.3, KWin 6.8.2 Wayland | Packaged as Proton ritzcustom r1; World of Warcraft ran on it with the Wayland driver (`winewayland.so` mapped). Not measured in game |
 | 2026-11-08 | cd14106e4f | Measured | Ryzen 7 9800X3D, CachyOS 7.3.3, KWin 6.8.2 Wayland, PipeWire | Patches 1-5 built from a Wine build tree and measured with synthetic harnesses; mmdevapi tests pass; user32:input and user32:msg show the same failures as stock. Not packaged as Proton or played |
@@ -104,7 +106,28 @@ buffer holds at least three periods; this patch does not change that.
 How to test: listen for crackle or dropouts in games and video playback, and
 check that audio and video stay in sync.
 
-## 6. Experimental build identity
+## 6. Font tool on large XFS filesystems
+
+What it changes: `sfnt2fon` reads the font file itself and hands the data to
+FreeType with `FT_New_Memory_Face()`, instead of letting FreeType open the
+file.
+
+Why: The i386 FreeType in the Proton steamrt4 SDK (Debian 13
+`libfreetype6:i386` 2.13.3) is built without large file support. Its
+`fstat()` fails on a file whose inode number does not fit in 32 bits, which
+is most files on an XFS filesystem larger than 1 TiB. The i386 Wine build
+then stops with `Error: Cannot open face .../fonts/courier.ttf`. Wine's own
+tools are built with large file support.
+
+Shown: in the SDK container the stock tool failed on `courier.ttf` with inode
+7287330480 and the patched tool succeeded; its `coue1255.fon` and
+`coue1256.fon` match byte for byte the files the stock tool wrote from a copy
+with a 32-bit inode number. This changes a build tool only; nothing in the
+Proton package differs.
+
+How to test: build on an XFS filesystem larger than 1 TiB.
+
+## 7. Experimental build identity
 
 What it changes: Appends `-exp` to the build string, so `wine --version`
 reads like `wine-11.0-exp (CachyOS)` or `<git describe>-exp (CachyOS)`.

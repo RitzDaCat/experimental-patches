@@ -203,7 +203,8 @@
           "0003-server-Publish-the-number-of-background-raw-mouse-re.patch",
           "0004-win32u-Deliver-raw-mouse-input-in-process-when-the-f.patch",
           "0005-winepipewire.drv-Pace-render-streams-by-the-graph.patch",
-          "0006-identify-experimental-build.patch"
+          "0006-sfnt2fon-Read-the-font-file-before-passing-it-to-Fre.patch",
+          "0007-identify-experimental-build.patch"
         ]
       }
     }

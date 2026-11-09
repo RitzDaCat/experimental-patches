@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
+Date: Sun, 8 Nov 2026 21:51:37 -0600
+Subject: [PATCH 6/7] sfnt2fon: Read the font file before passing it to
+ FreeType.
+
+FT_New_Face() opens the file through FreeType's own stream code.  The
+i386 libfreetype6 of Debian 13, which the Proton steamrt4 SDK ships, is
+built without large file support, so its fstat() fails with EOVERFLOW
+on a file whose inode number does not fit in 32 bits.  On an XFS
+filesystem larger than 1 TiB most files have such inode numbers, and
+the i386 build stops at the first bitmap font:
+
+  Error: Cannot open face .../fonts/courier.ttf
+
+Read the file with read_file(), which the tools build with large file
+support, and open it with FT_New_Memory_Face().  The font data stays
+allocated until FT_Done_Face().  The output is unchanged: coue1255.fon
+and coue1256.fon match byte for byte the files the stock tool wrote
+from a file with a 32-bit inode number.
+---
+ tools/sfnt2fon/sfnt2fon.c | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/tools/sfnt2fon/sfnt2fon.c b/tools/sfnt2fon/sfnt2fon.c
+index 1d4eecea872c..9fec50ecfc65 100644
+--- a/tools/sfnt2fon/sfnt2fon.c
++++ b/tools/sfnt2fon/sfnt2fon.c
+@@ -495,10 +495,14 @@ static struct fontinfo *fill_fontinfo( const char *face_name, int ppem, int enc,
+     bitmapSizeTable_t *size_table;
+     int num_sizes;
+     struct fontinfo *info;
+-    size_t data_pos;
++    size_t data_pos, file_size;
+     WCHAR table[0x100];
++    void *file_data;
+ 
+-    if (FT_New_Face(ft_library, face_name, 0, &face)) error( "Cannot open face %s\n", face_name );
++    /* FreeType's own file access uses a stat() without large file support on
++     * some 32-bit hosts, which fails on files with 64-bit inode numbers. */
++    if (!(file_data = read_file( face_name, &file_size ))) error( "Cannot read %s\n", face_name );
++    if (FT_New_Memory_Face(ft_library, file_data, file_size, 0, &face)) error( "Cannot open face %s\n", face_name );
+     if (FT_Set_Pixel_Sizes(face, ppem, ppem)) error( "cannot set face size to %u\n", ppem );
+ 
+     assert( face->size->metrics.y_ppem == ppem );
+@@ -708,6 +712,7 @@ static struct fontinfo *fill_fontinfo( const char *face_name, int ppem, int enc,
+     assert( start + data_pos == info->hdr.dfSize );
+ 
+     FT_Done_Face( face );
++    free( file_data );
+     return info;
+ }
+ 
