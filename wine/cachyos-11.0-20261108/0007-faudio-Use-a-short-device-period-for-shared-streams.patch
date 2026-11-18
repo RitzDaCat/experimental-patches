@@ -1,0 +1,149 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
+Date: Tue, 17 Nov 2026 18:24:35 -0600
+Subject: [PATCH 7/8] faudio: Use a short device period for shared streams.
+
+IAudioClient::Initialize gives a shared stream the 10 ms default period and
+a buffer of three periods, and the engine keeps that buffer full, so newly
+mixed audio waits behind 20 to 30 ms of queue.
+
+Initialize through IAudioClient3 with the largest power of two that fits in
+the default period (256 frames at 48 kHz) and mix one period per update.
+The buffer is three such periods.  With winepipewire.drv the period then
+equals the PipeWire cycle a default stream already runs at.
+
+Drivers without short periods fail the call and get the stock stream.
+FAUDIO_SHORT_PERIOD=0 keeps the stock stream, for comparison.
+---
+ libs/faudio/src/FAudio_platform_win32.c | 95 ++++++++++++++++++++++---
+ 1 file changed, 84 insertions(+), 11 deletions(-)
+
+diff --git a/libs/faudio/src/FAudio_platform_win32.c b/libs/faudio/src/FAudio_platform_win32.c
+index bf020e442c39..b9dc2331081e 100644
+--- a/libs/faudio/src/FAudio_platform_win32.c
++++ b/libs/faudio/src/FAudio_platform_win32.c
+@@ -378,6 +378,65 @@ static HRESULT FAudio_OpenDevice(uint32_t deviceIndex, const uint16_t *deviceId,
+ 	return hr;
+ }
+ 
++/* Start a shared stream with a short device period, when the device has one.
++ *
++ * IAudioClient::Initialize always gets the 10 ms default period and a buffer
++ * of three of them, so freshly mixed audio waits behind 20 to 30 ms of queue.
++ * IAudioClient3 takes the period from the caller and sizes the buffer to
++ * three periods.  The period chosen is the largest power of two within the
++ * default period: PipeWire rounds its cycle down to a power of two, so that
++ * is the cycle a default stream already runs at, and with the period equal to
++ * the cycle each cycle wakes this thread for exactly one update.
++ *
++ * Returns the period in frames, or 0 if the stream was not initialized.
++ * FAUDIO_SHORT_PERIOD=0 keeps the default period, for comparison.
++ */
++static UINT FAudio_InitializeShortPeriod(
++	IAudioClient *client,
++	DWORD streamFlags,
++	const WAVEFORMATEX *format
++) {
++	UINT32 defaultPeriod, unitPeriod, minPeriod, maxPeriod, period;
++	IAudioClient3 *client3;
++	const char *env;
++	HRESULT hr;
++
++	env = FAudio_getenv("FAUDIO_SHORT_PERIOD");
++	if (env && *env == '0') return 0;
++
++	hr = IAudioClient_QueryInterface(
++		client,
++		&IID_IAudioClient3,
++		(void **)&client3
++	);
++	if (FAILED(hr)) return 0;
++
++	hr = IAudioClient3_GetSharedModeEnginePeriod(
++		client3,
++		format,
++		&defaultPeriod,
++		&unitPeriod,
++		&minPeriod,
++		&maxPeriod
++	);
++	if (SUCCEEDED(hr))
++	{
++		for (period = 1; period <= defaultPeriod / 2; period *= 2);
++
++		/* A period under the device minimum fails here. */
++		hr = IAudioClient3_InitializeSharedAudioStream(
++			client3,
++			streamFlags,
++			period,
++			format,
++			&GUID_NULL
++		);
++	}
++	IAudioClient3_Release(client3);
++
++	return SUCCEEDED(hr) ? period : 0;
++}
++
+ void FAudio_PlatformInit(
+ 	FAudio *audio,
+ 	uint32_t flags,
+@@ -389,7 +448,9 @@ void FAudio_PlatformInit(
+ ) {
+ 	struct FAudioAudioClientThreadArgs *args;
+ 	struct FAudioWin32PlatformData *data;
++	const DWORD streamFlags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM;
+ 	REFERENCE_TIME duration;
++	UINT shortPeriod = 0;
+ 	IMMDevice *device = NULL;
+ 	HRESULT hr;
+ 	HANDLE audioEvent = NULL;
+@@ -463,18 +524,29 @@ void FAudio_PlatformInit(
+ 	IMMDevice_Release(device);
+ 
+ 	if (flags & FAUDIO_1024_QUANTUM) duration = 213333;
+-	else duration = 100000;
++	else
++	{
++		duration = 100000;
++		shortPeriod = FAudio_InitializeShortPeriod(
++			data->client,
++			streamFlags,
++			&args->format.Format
++		);
++	}
+ 
+-	hr = IAudioClient_Initialize(
+-		data->client,
+-		AUDCLNT_SHAREMODE_SHARED,
+-		AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
+-		duration * 3,
+-		0,
+-		&args->format.Format,
+-		&GUID_NULL
+-	);
+-	FAudio_assert(!FAILED(hr) && "Failed to initialize audio client!");
++	if (!shortPeriod)
++	{
++		hr = IAudioClient_Initialize(
++			data->client,
++			AUDCLNT_SHAREMODE_SHARED,
++			streamFlags,
++			duration * 3,
++			0,
++			&args->format.Format,
++			&GUID_NULL
++		);
++		FAudio_assert(!FAILED(hr) && "Failed to initialize audio client!");
++	}
+ 
+ 	hr = IAudioClient_SetEventHandle(data->client, audioEvent);
+ 	FAudio_assert(!FAILED(hr) && "Failed to set audio client event!");
+@@ -507,6 +579,7 @@ void FAudio_PlatformInit(
+ 	args->events[1] = data->stopEvent;
+ 	args->audio = audio;
+ 	if (flags & FAUDIO_1024_QUANTUM) args->updateSize = (UINT)(args->format.Format.nSamplesPerSec / (1000.0 / (64.0 / 3.0)));
++	else if (shortPeriod) args->updateSize = shortPeriod;
+ 	else args->updateSize = args->format.Format.nSamplesPerSec / 100;
+ 
+ 	data->audioThread = CreateThread(NULL, 0, &FAudio_AudioClientThread, args, 0, NULL);

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
 Date: Sun, 8 Nov 2026 11:27:38 -0600
-Subject: [PATCH 1/7] server: Regenerate protocol files.
+Subject: [PATCH 1/8] server: Regenerate protocol files.
 
 ---
  include/wine/server_protocol.h | 45 ++++++++++++++++++++--------------

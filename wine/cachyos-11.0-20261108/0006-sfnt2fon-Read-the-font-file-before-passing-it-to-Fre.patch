@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
 Date: Sun, 8 Nov 2026 21:51:37 -0600
-Subject: [PATCH 6/7] sfnt2fon: Read the font file before passing it to
+Subject: [PATCH 6/8] sfnt2fon: Read the font file before passing it to
  FreeType.
 
 FT_New_Face() opens the file through FreeType's own stream code.  The

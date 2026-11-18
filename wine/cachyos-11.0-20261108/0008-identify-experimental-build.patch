@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
 Date: Sun, 8 Nov 2026 14:09:35 -0600
-Subject: [PATCH 7/7] configure: Tag experimental-patches builds with -exp.
+Subject: [PATCH 8/8] configure: Tag experimental-patches builds with -exp.
 
 Append -exp to the build string that wine --version and
 wine_get_build_id() report, so a build from this collection cannot be

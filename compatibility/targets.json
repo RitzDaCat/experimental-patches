@@ -387,6 +387,7 @@
         "dlls/winepipewire.drv/pipewire.c": "5aa60a27cbf5996a4af5f613e0760f9fc63a5c31bffb5115e350033a930fc0f1",
         "dlls/winewayland.drv/wayland_pointer.c": "11565213aa1f8d06348d0027f7ded52fb76814858f5a90a2547a2d50756e2898",
         "include/wine/server_protocol.h": "09e9ed05281725fa3190a7367df26df257339cff45898f11f8e28c03e06de3c4",
+        "libs/faudio/src/FAudio_platform_win32.c": "bb8a078f9923d08132c5d65ee0464f25ddfa3761d21559262c381d43773ff2d6",
         "server/process.c": "4db3fd1dae5f0d9d6851f3737f4ed8352dd79263c340c6668b37c96817bc75cb",
         "server/protocol.def": "f247294bb11beba8a6e60945a681c4c9fa3710ff10450844d350903c44633bec",
         "server/queue.c": "f1778783fdb501c7d1c86d5a95f8305eb861900cd8f7920ef8815d6f8d2812cd",
@@ -397,13 +398,14 @@
       },
       "absent_files": [],
       "patches": {
-        "0001-server-Regenerate-protocol-files.patch": "aecf49c8b9c96526999b4af8b50d72ce45aba5ba07ea2d79363472ab5e173c34",
-        "0002-winewayland-Send-raw-mouse-motion-before-the-legacy-.patch": "269ec958f3665626889f808b21197f9e83e46756f884304947085e10ce0b4c9a",
-        "0003-server-Publish-the-number-of-background-raw-mouse-re.patch": "e108c0fadff74a4a642e77ee19efc282a957ce6f3bfcffb551be1fc0ea797141",
-        "0004-win32u-Deliver-raw-mouse-input-in-process-when-the-f.patch": "32a57f5fcb8c0eb46ea18053d03399b691636f284084ad0c3d1fea8c69c1937f",
-        "0005-winepipewire.drv-Pace-render-streams-by-the-graph.patch": "4fbea2e48c305a3500d561105c238e21539d197e07e6bf786e802c05f0432248",
-        "0006-sfnt2fon-Read-the-font-file-before-passing-it-to-Fre.patch": "9ad91f9530bd58049aab57923be76daf7af455683e99cfce47aad5f0a01332c0",
-        "0007-identify-experimental-build.patch": "8d254e612e807b358feb584c9da0a922804ac4b61a9ac8d3fb361e308a89ee44"
+        "0001-server-Regenerate-protocol-files.patch": "baadd888278ac22222bb9b1a0e6f98616068ff57fc87657f227806451c0ea8ef",
+        "0002-winewayland-Send-raw-mouse-motion-before-the-legacy-.patch": "4c4902a25fea5cdcb077fd0fcff215c77c5c61bf25a8879a907c64039c08ca0b",
+        "0003-server-Publish-the-number-of-background-raw-mouse-re.patch": "90b6a96d04faa38d26dc2d193f887a4edf1c996f1c00d5fab2d6f756aefd9888",
+        "0004-win32u-Deliver-raw-mouse-input-in-process-when-the-f.patch": "6489047a6bc8b979374ae576340ac2a76fcf1ae5ca714c7612a62066270ac16a",
+        "0005-winepipewire.drv-Pace-render-streams-by-the-graph.patch": "d49819e55cb66d2912b1b85a44d5d07b1794b670f9366904c16a5f129d75c726",
+        "0006-sfnt2fon-Read-the-font-file-before-passing-it-to-Fre.patch": "23f3a4ff54e9980d77ff605751faaa2ce99331319f2cb914fb6ad1c498e4add3",
+        "0007-faudio-Use-a-short-device-period-for-shared-streams.patch": "a09a749fc4dc83a289dc157be2cb81880962143c20ba463f1796d0449b810c00",
+        "0008-identify-experimental-build.patch": "a698a285a007ee435a1f56e39c6970495f2d4acaa39c08bdb4aa6b5ad2de054f"
       }
     },
     {

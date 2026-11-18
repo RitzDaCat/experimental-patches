@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
 Date: Sun, 8 Nov 2026 14:08:05 -0600
-Subject: [PATCH 5/7] winepipewire.drv: Pace render streams by the graph.
+Subject: [PATCH 5/8] winepipewire.drv: Pace render streams by the graph.
 
 The period timer lowered the render padding by one period per tick while
 the process callback drained the ring on the graph clock.  The phase between

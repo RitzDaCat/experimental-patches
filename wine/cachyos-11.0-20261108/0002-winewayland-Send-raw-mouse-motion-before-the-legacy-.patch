@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
 Date: Sun, 8 Nov 2026 11:44:06 -0600
-Subject: [PATCH 2/7] winewayland: Send raw mouse motion before the legacy
+Subject: [PATCH 2/8] winewayland: Send raw mouse motion before the legacy
  move.
 
 Windows generates raw input before the legacy messages of the same

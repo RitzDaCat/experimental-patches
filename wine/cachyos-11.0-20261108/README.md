@@ -2,7 +2,8 @@
 
 Patches for the Wine in [CachyOS Proton](https://github.com/CachyOS/wine-cachyos):
 a raw mouse input path that skips wineserver, render audio paced by the
-PipeWire graph, and a build fix for large XFS filesystems.
+PipeWire graph, a shorter XAudio2 output queue, and a build fix for large XFS
+filesystems.
 
 | # | Patch | In short | Status |
 | --- | --- | --- | --- |
@@ -12,7 +13,8 @@ PipeWire graph, and a build fix for large XFS filesystems.
 | 4 | [win32u-Deliver-raw-mouse-input-in-process-when-the-f](0004-win32u-Deliver-raw-mouse-input-in-process-when-the-f.patch) | Raw mouse input goes through an in-process ring | Measured: p50 14.0-17.4 to 7.3-7.6 us |
 | 5 | [winepipewire.drv-Pace-render-streams-by-the-graph](0005-winepipewire.drv-Pace-render-streams-by-the-graph.patch) | Render padding follows the PipeWire graph clock | Measured: 29.9-37.1 ms to 30.0 ms |
 | 6 | [sfnt2fon-Read-the-font-file-before-passing-it-to-Fre](0006-sfnt2fon-Read-the-font-file-before-passing-it-to-Fre.patch) | The i386 build can read fonts whose inode number needs 64 bits | Run in the SDK container: same output as stock |
-| 7 | [identify-experimental-build](0007-identify-experimental-build.patch) | Build string ends in `-exp` | Built: `wine --version` reads `wine-11.0-exp (CachyOS)` |
+| 7 | [faudio-Use-a-short-device-period-for-shared-streams](0007-faudio-Use-a-short-device-period-for-shared-streams.patch) | XAudio2 mixes 256 frames per update and queues 768, not 480 and 1440 | Measured: p50 26.4-28.7 to 18.5-19.2 ms |
+| 8 | [identify-experimental-build](0008-identify-experimental-build.patch) | Build string ends in `-exp` | Built: `wine --version` reads `wine-11.0-exp (CachyOS)` |
 
 ## Before you start
 
@@ -26,7 +28,7 @@ PipeWire graph, and a build fix for large XFS filesystems.
 - Build a Steam Proton package with the set: the
   [proton-cachyos build recipe](../../proton/proton-cachyos/cachyos-11.0-20261108/).
 - Apply to a Wine tree only: `scripts/apply.sh wine/cachyos-11.0-20261108 /path/to/wine-cachyos`
-- Patch 7 changes `configure.ac`: run `autoreconf -f` before `configure`
+- Patch 8 changes `configure.ac`: run `autoreconf -f` before `configure`
   (Proton's build does this itself).
 - Verify: `wine --version` ends in `-exp (CachyOS)`.
 - Keep the stock Proton install so you can switch back per game.
@@ -37,6 +39,7 @@ Newest first. Tester results get a row here too.
 
 | Date | Base | How far | Machine | Result |
 | --- | --- | --- | --- | --- |
+| 2026-11-17 | a872ee855b | Measured | Ryzen 7 9800X3D, CachyOS 7.3.4, PipeWire 1.6.11 | All eight apply with `scripts/apply.sh --check`. Patch 7 built as `xaudio2_9.dll` only and loaded into the installed ritzcustom r2 build; measured with a synthetic harness while a game was running on the machine. Not built into a Proton package or played |
 | 2026-11-08 | a872ee855b | Built | Ryzen 7 9800X3D, RTX 4090, CachyOS 7.3.3, XFS | All seven apply with `scripts/apply.sh --check`; built into proton-cachyos 0dc50634 by the build recipe; `wine --version` reads `wine-11.0-exp (CachyOS)`. Not yet played |
 | 2026-11-08 | a872ee855b | Built and installed | Ryzen 7 9800X3D, RTX 4090, CachyOS 7.3.3 | All six apply with `scripts/apply.sh --check`; built into proton-cachyos 0dc50634 as ritzcustom r2; `wine --version` reads `wine-11.0-exp (CachyOS)`. Not yet played |
 | 2026-11-08 | cd14106e4f | Played | Ryzen 7 9800X3D, RTX 4090, CachyOS 7.3.3, KWin 6.8.2 Wayland | Packaged as Proton ritzcustom r1; World of Warcraft ran on it with the Wayland driver (`winewayland.so` mapped). Not measured in game |
@@ -127,7 +130,55 @@ Proton package differs.
 
 How to test: build on an XFS filesystem larger than 1 TiB.
 
-## 7. Experimental build identity
+## 7. Short XAudio2 device period
+
+What it changes: FAudio, which is Wine's XAudio2, starts its shared stream
+with `IAudioClient3::InitializeSharedAudioStream` and a period of the largest
+power of two that fits in the device's default period: 256 frames at 48 kHz.
+It mixes one period per update, and mmdevapi sizes the buffer to three
+periods, 768 frames. Stock uses `IAudioClient::Initialize`, which gives a
+480 frame period and a 1440 frame buffer. A stream created with
+`XAUDIO2_1024_QUANTUM` is unchanged. If the audio driver has no short
+periods (winepulse and winealsa do not), the call fails and the stock stream
+is used.
+
+Why: FAudio keeps the buffer full, so a new sound waits behind the whole
+queue. PipeWire already runs a 10 ms stream at a 256 frame cycle, so the
+period now matches the cycle and patch 5 wakes the engine once per cycle for
+one update.
+
+Measured: UDP marker sent just before `SubmitSourceBuffer` of an 8 frame
+click to the click's arrival at the monitor of a null sink, 48 kHz, PipeWire
+cycle 256 frames, 56 to 59 clicks per start, interleaved starts. The DLL was
+loaded into the installed build, which has patches 1-6. A game was running
+on the machine (load average 12 to 14):
+
+| Build | p50 per start | min | max |
+| --- | --- | --- | --- |
+| Stock DLL | 26.45, 27.34, 28.72 ms | 20.7-23.3 ms | 33.8-34.3 ms |
+| Patched, `FAUDIO_SHORT_PERIOD=0` | 28.34, 27.21, 27.78 ms | 21.6-22.3 ms | 33.5-34.5 ms |
+| Patched | 18.85, 18.87, 18.69, 18.46, 19.25, 19.13 ms | 16.0-16.2 ms | 21.3-21.4 ms |
+
+A 20 s 440 Hz tone reached the monitor with no break, twice for each
+setting. The device adds its own delay after the monitor; that part is the
+same for both.
+
+Compare: `FAUDIO_SHORT_PERIOD=0` in the game's environment keeps the stock
+stream.
+
+Limits: only games that use XAudio2 through Wine's builtin DLLs, with the
+PipeWire driver. The game sees a 5.33 ms XAudio2 update instead of 10 ms:
+`IXAudio2::GetPerformanceData` reports 512 frames of latency instead of 960,
+and voice callbacks run about twice as often. The queue holds two cycles of
+spare audio where stock holds about four, so a stall of the engine thread
+longer than about 10 ms can be heard. Not measured on an idle machine, under
+CPU stress, at other sample rates, or in a game.
+
+How to test: play a game that uses XAudio2 and listen for crackle, mostly
+during loading and heavy scenes. If it crackles, set `FAUDIO_SHORT_PERIOD=0`
+and compare.
+
+## 8. Experimental build identity
 
 What it changes: Appends `-exp` to the build string, so `wine --version`
 reads like `wine-11.0-exp (CachyOS)` or `<git describe>-exp (CachyOS)`.
