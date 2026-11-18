@@ -13,10 +13,10 @@ here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 root=$(cd -- "$here/../../.." && pwd)
 wine_set="$root/wine/cachyos-11.0-20261108"
 
-build_name=proton-cachyos-ritzcustom-11.0-20261108-r2
+build_name=proton-cachyos-ritzcustom-11.0-20261108-r3
 engine=podman
 jobs=$(nproc)
-ccache=()
+configure_options=()
 
 usage() {
 	cat <<EOF
@@ -29,6 +29,7 @@ including the SDK container image).
   --container-engine NAME  podman or docker (default: $engine)
   --jobs N                 parallel make jobs (default: $jobs)
   --ccache                 reuse ~/.ccache between builds
+  --without-tts            leave out the text-to-speech libraries
 EOF
 }
 
@@ -47,7 +48,8 @@ while [ $# -gt 0 ]; do
 	--build-name) build_name=${2:?}; shift 2 ;;
 	--container-engine) engine=${2:?}; shift 2 ;;
 	--jobs) jobs=${2:?}; shift 2 ;;
-	--ccache) ccache=(--enable-ccache); shift ;;
+	--ccache) configure_options+=(--enable-ccache); shift ;;
+	--without-tts) configure_options+=(--without-tts); shift ;;
 	-h|--help) usage; exit 0 ;;
 	-*) usage >&2; exit 2 ;;
 	*) [ -z "$workdir" ] || die "only one WORKDIR"; workdir=$1; shift ;;
@@ -114,7 +116,7 @@ export USE_LTO=${USE_LTO:-0}
 
 mkdir -p "$src/build"
 cd "$src/build"
-../configure.sh --build-name="$build_name" --container-engine="$engine" "${ccache[@]}"
+../configure.sh --build-name="$build_name" --container-engine="$engine" "${configure_options[@]}"
 
 # Proton's make rules do not regenerate compatibilitytool.vdf when the build
 # name changes, and "make redist" moves its output into an existing folder of

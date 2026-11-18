@@ -26,12 +26,14 @@ Steam. The Wine set's README describes each patch and its evidence.
 
 ```bash
 proton/proton-cachyos/cachyos-11.0-20261108/build.sh --ccache ~/src/proton-exp
-tar -xJf ~/src/proton-exp/proton-cachyos/build/proton-cachyos-ritzcustom-11.0-20261108-r2.tar.xz \
+tar -xJf ~/src/proton-exp/proton-cachyos/build/proton-cachyos-ritzcustom-11.0-20261108-r3.tar.xz \
     -C ~/.local/share/Steam/compatibilitytools.d/
 ```
 
 `--build-name` changes the name Steam shows. A second run reuses the clone
-and resumes where the last run stopped.
+and resumes where the last run stopped. `--without-tts` leaves out the
+text-to-speech libraries (OpenFST, VOSK, Kaldi and Piper); a game that asks
+Windows for a voice then gets none.
 
 Restart Steam, then pick the build under the game's Properties,
 Compatibility.
@@ -49,7 +51,7 @@ Compatibility.
 ## Verify
 
 ```bash
-~/.local/share/Steam/compatibilitytools.d/proton-cachyos-ritzcustom-11.0-20261108-r2/files/bin/wine --version
+~/.local/share/Steam/compatibilitytools.d/proton-cachyos-ritzcustom-11.0-20261108-r3/files/bin/wine --version
 ```
 
 The result ends in `-exp (CachyOS)`. While a game runs,
@@ -73,5 +75,6 @@ Newest first.
 
 | Date | Base | How far | Machine | Result |
 | --- | --- | --- | --- | --- |
+| 2026-11-17 | 0dc50634 | Built and installed | Ryzen 7 9800X3D, RTX 4090, CachyOS 7.3.4, XFS | build.sh run from an empty WORKDIR as ritzcustom r3 with the eight Wine patches, `CFLAGS="-O3 -march=znver5"`, `RUSTFLAGS="-Copt-level=3 -Ctarget-cpu=znver3"` (the SDK's rustc 1.68 has no znver5), `--ccache --without-tts --jobs 16`. Two earlier runs stopped: three `extras` submodules had empty work trees after an interrupted clone, and Piper's download of `onnxruntime-linux-x64-1.14.1.tgz` from GitHub returned 404, which is why text-to-speech is left out. `wine --version` reads `wine-11.0-exp (CachyOS)`; both `xaudio2_9.dll` files hold `FAUDIO_SHORT_PERIOD`. Not yet played |
 | 2026-11-08 | 0dc50634 | Built | Ryzen 7 9800X3D, RTX 4090, CachyOS 7.3.3, XFS | build.sh run end to end from an empty WORKDIR, interrupted and resumed several times, with `--ccache`. Stopped in the i386 Wine fonts until Wine patch 6 was added; then built. `wine --version` reads `wine-11.0-exp (CachyOS)`; the fonts match the hand build. Not yet installed or played |
 | 2026-11-08 | 0dc50634 | Built and installed | Ryzen 7 9800X3D, RTX 4090, CachyOS 7.3.3, KWin 6.8.2 Wayland | Built by hand with the steps build.sh runs, with Wine patches 1-5 and the identity patch; `wine --version` reads `wine-11.0-exp (CachyOS)`. Not yet played |
