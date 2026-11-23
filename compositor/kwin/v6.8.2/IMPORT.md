@@ -14,7 +14,10 @@ margin at the stock 1 ms allowance. Synced to revision 28
 the kernel gate and the runtime policy into one module, and 0026 learns
 the DRM commit allowance from page-flip outcomes. Moved to the 6.8.2-2.1
 base (`583da7132fe2d1ec067beb783d48d6c03af81108`) on 2026-11-03: the package
-applies the upstream crash fix c9d72079 first, as Arch and CachyOS do. Synced to revision 29
+applies the upstream crash fix c9d72079 first, as Arch and CachyOS do. Synced
+`install.sh` (`eb59a228d2b1d015d57b861b636416049d815f6c`) on 2026-11-07:
+`--kernel REL` now reaches the install step, which writes the profile for
+REL instead of removing it. Synced to revision 29
 (`ea2e8d0a3ec13b7a1ac24c6d235c339aa70c1f8d`) on 2026-11-09: 0027 programs the
 NVIDIA head output LUT so the head does the exact PQ encode, and 0028
 prefers a plane colour pipeline that needs no compensation, so NVIDIA Lite

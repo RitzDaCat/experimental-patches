@@ -18,10 +18,13 @@ CTL=./bin/kwin-latencyctl
 PROFILE="${XDG_CONFIG_HOME:-$HOME/.config}/environment.d/90-kwin-latency.conf"
 GLOBAL=()
 target=$(uname -r)
+# Set only by --kernel. A plain install relies on the gate baked into the
+# package and removes the profile; a named kernel also writes the profile.
+INSTALL_KERNEL=()
 while (( $# )); do
     case $1 in
         --yes) GLOBAL=(--yes); shift ;;
-        --kernel) [[ $# -ge 2 ]] || { echo "--kernel needs a release" >&2; exit 1; }; target=$2; shift 2 ;;
+        --kernel) [[ $# -ge 2 ]] || { echo "--kernel needs a release" >&2; exit 1; }; target=$2; INSTALL_KERNEL=(--kernel "$2"); shift 2 ;;
         *) echo "unknown option: $1 (usage: ./install.sh [--yes] [--kernel REL])" >&2; exit 1 ;;
     esac
 done
@@ -177,7 +180,7 @@ else
 fi
 
 echo "==> Installing $(basename "$package")"
-"$CTL" "${GLOBAL[@]}" install --package "$package"
+"$CTL" "${GLOBAL[@]}" install --package "$package" "${INSTALL_KERNEL[@]}"
 
 cat <<'EOF'
 

@@ -271,6 +271,13 @@ class LatencyControlTest(unittest.TestCase):
         self.assertIn("./bin/kwin-latencyctl enable", installer)
         self.assertIn("kwin-latency-game -- %command%", installer)
 
+    def test_install_step_receives_the_named_kernel(self):
+        # Without it the install step printed the running kernel as the
+        # "Safety gate target" while the package was baked for --kernel.
+        installer = (ROOT / "install.sh").read_text()
+        self.assertIn('INSTALL_KERNEL=(--kernel "$2")', installer)
+        self.assertIn('install --package "$package" "${INSTALL_KERNEL[@]}"', installer)
+
     def test_snapshot_covers_every_interactive_pipeline_domain(self):
         script = CTL.read_text()
         for artifact in (
