@@ -19,12 +19,16 @@
     },
     {
       "component": "compositor/kwin",
-      "version": "v6.8.2",
-      "path": "compositor/kwin/v6.8.2/patches",
+      "version": "v6.8.3",
+      "path": "compositor/kwin/v6.8.3/patches",
       "current": true,
       "base": {
-        "archive": "https://download.kde.org/stable/plasma/6.8.2/kwin-6.8.2.tar.xz",
-        "archive_sha256": "ea5e68d957c7d70abed97222a592d4445fda29129e20942658badd224ee138b4"
+        "archive": "https://download.kde.org/stable/plasma/6.8.3/kwin-6.8.3.tar.xz",
+        "archive_sha256": "fd5cb783f220ea4526a9afee2f72b582c3e87ef7f91b19bc5c7a6662ffe7fbdc",
+        "distribution_patches": [
+          "https://invent.kde.org/plasma/kwin/-/commit/19404161bc367b87b794361915b85a14c034ec63.patch",
+          "https://invent.kde.org/plasma/kwin/-/commit/47f038220448a57e3b071b9d1d70c835e7387128.patch"
+        ]
       },
       "series": {
         "default": [
@@ -39,19 +43,18 @@
           "0011-bounded-latency-capture.patch",
           "0012-reason-coded-capture.patch",
           "0014-fix-inverse-srgb-linear-segment.patch",
-          "0016-compensate-mandatory-color-pipeline-curves.patch",
           "0017-exact-frame-and-color-capture.patch",
           "0018-guard-wake-sample-consumption.patch",
           "0019-default-low-latency-policy.patch",
           "0020-runtime-optin-latency-policy.patch",
-          "0021-selectable-mandatory-csc-pq-scale.patch",
           "0022-precisetimer-clamp-nonpositive-deadline.patch",
           "0023-precisetimer-skip-idle-syscalls.patch",
           "0024-renderloop-margin-stock-start.patch",
           "0025-latency-experiment-shared-gate.patch",
           "0026-drm-learned-commit-allowance.patch",
           "0027-drm-nvidia-output-lut.patch",
-          "0028-drm-prefer-uncompensated-color-pipeline.patch"
+          "0029-keep-linear-offload-with-cursor.patch",
+          "0030-drm-tearing-with-other-planes.patch"
         ]
       }
     },

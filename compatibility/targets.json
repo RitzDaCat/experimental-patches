@@ -242,19 +242,23 @@
     {
       "id": "kwin",
       "component": "compositor/kwin",
-      "version": "6.8.2-2.1",
-      "patch_set": "compositor/kwin/v6.8.2/patches",
+      "version": "6.8.3-2.1",
+      "patch_set": "compositor/kwin/v6.8.3/patches",
       "status": "applies",
       "base": {
-        "archive": "https://download.kde.org/stable/plasma/6.8.2/kwin-6.8.2.tar.xz",
-        "archive_sha256": "ea5e68d957c7d70abed97222a592d4445fda29129e20942658badd224ee138b4"
+        "archive": "https://download.kde.org/stable/plasma/6.8.3/kwin-6.8.3.tar.xz",
+        "archive_sha256": "fd5cb783f220ea4526a9afee2f72b582c3e87ef7f91b19bc5c7a6662ffe7fbdc",
+        "distribution_patches": [
+          "https://invent.kde.org/plasma/kwin/-/commit/19404161bc367b87b794361915b85a14c034ec63.patch",
+          "https://invent.kde.org/plasma/kwin/-/commit/47f038220448a57e3b071b9d1d70c835e7387128.patch"
+        ]
       },
       "tracking": [
         {
           "kind": "package",
           "url": "https://mirror.cachyos.org/repo/x86_64_v4/cachyos-extra-znver4/",
           "name": "kwin",
-          "version": "6.8.2-2.1"
+          "version": "6.8.3-2.1"
         }
       ],
       "files": {
@@ -265,24 +269,30 @@
         "src/backends/drm/CMakeLists.txt": "eed55e2ecd3cd2491e52deeaec0dd8bb4b1bb10734d2e11cf0502c77965548a6",
         "src/backends/drm/drm_colorop.cpp": "cca26b96793ccee757f2d76fbaa8da71008e5334e31a350db970aafb4c2f0658",
         "src/backends/drm/drm_colorop.h": "4a4f1cc371c275068b3bc36cf0f3d4da2c720440f2dbddb96213f8b8c609a044",
+        "src/backends/drm/drm_commit.cpp": "5a628db2fa91abfdcb92878ea13ba6a9f3cd7944cf058665ac2bfc1cf9394869",
+        "src/backends/drm/drm_commit.h": "2e916ec011c9f4e53e79c9fca87bfb5e5f9d3e9518087cfde523e35d641e18e5",
         "src/backends/drm/drm_commit_thread.cpp": "b1dbb14c135287475a9732d5696fc1b7351a2bfb10b82c649391fd3f8a40e725",
         "src/backends/drm/drm_commit_thread.h": "3b11fc51d145155533125fd0a58f9a78cf183de4b07ef80560793120bec1077b",
         "src/backends/drm/drm_crtc.cpp": "88abc0f7bf139ed5e6f125278b7dbd5a976b24a54ca6c812621b5832813a33de",
         "src/backends/drm/drm_crtc.h": "4e4e60aa76c987252ae35e12c8874ce502c5967191dbbed08cd56e677a98296a",
         "src/backends/drm/drm_egl_layer.cpp": "9b105d4b1ce2d8515f1d0809c9e919f792f9794f2d2f70e9d03e6a14506dc4c6",
         "src/backends/drm/drm_egl_layer.h": "aa26a30dfbaafb3e0a16848d46dee6927ba3717d49c03bb1b6f2fde1c3256bc0",
+        "src/backends/drm/drm_egl_layer_surface.cpp": "82b8c87c9425e9b70afeacd5e6a8a71cc09bf217c5b3540dc88e6580864be737",
+        "src/backends/drm/drm_egl_layer_surface.h": "44c0c5ca0b4d106516a9d4166d9e69332c3b42610e1eb6403058eefa7f0a33e3",
+        "src/backends/drm/drm_output.cpp": "77cb7d33844c6a44b9c52876212770a17d24dabbd92ca856d33c96da9d1a509c",
         "src/backends/drm/drm_pipeline.cpp": "58849f005db67360a94215ac3a78435f4f6e359373d3c31c2ae5afa975729b40",
+        "src/backends/drm/drm_pipeline.h": "dec216be683bd9b4a5c1d67b52ca477bdfaf73556537603822a725e8be5de560",
         "src/backends/drm/drm_plane.cpp": "54604ed30d79365d3c34ea26509dfab299c40278364dbd679a45e2bb08449f0b",
         "src/backends/drm/drm_plane.h": "a1cca9f1ebb23459efcc4de1c5f56c9710608876d3cc64fe37abfe7ed189bd4e",
-        "src/backends/libinput/connection.cpp": "a761fe069027ebc7d3f15148207326ee9610b8107db1648c04d0d0b1791d2b8a",
-        "src/backends/libinput/connection.h": "d1ccf9f5ec26086a8e84a9e961328ed7bb5c210483ecfb2e28bb2a5b051c6522",
+        "src/backends/libinput/connection.cpp": "cba19cec18e6572368bbf27c56e8a2b52d5ed622fbba9cb46ffd07454e85a8be",
+        "src/backends/libinput/connection.h": "13ba1f73eec1c43d53fbcea09e375733de1bfb78e42ce526108cdf3a4d7cedfe",
         "src/backends/libinput/events.h": "ea264682c44cb82bba301804062aa4117cbfda0603120b814be0b29d961d04e1",
-        "src/compositor.cpp": "511851d1797a4eed15397a42405ea3dd9664e06cce97d53275c4ea06ba5a37ed",
-        "src/core/colorspace.cpp": "37548ddf0ecc10bcdc586f059b0c98dcd780684911ca92ec42d20d2a7b809de5",
+        "src/compositor.cpp": "21d69e6e4f8fdce3aa70ae29a445df1cc00ad8fc876376159a8708f833fa16cf",
+        "src/core/outputlayer.cpp": "8cc82963ccfff31b5d2dcab36147ba5894e1bafccefd1f1f14153376ac6251eb",
         "src/core/outputlayer.h": "fd9827134ff4ed2c10776167afc2c08848c172a4f0e7f849c96f9d5906d56cd5",
         "src/core/renderbackend.cpp": "86eb79c7369d9a4d38167230ea2757234fc1162fe89dfc2952c1c96a44504cdd",
         "src/core/renderbackend.h": "75ac9497337e10db0a0547ef357005bf820e48cc27e7b053c09fdbc58fef8097",
-        "src/core/renderloop.cpp": "8d768ace200d5725f5e5b1affeaf9ddc1ff5c79c563a4e5d72e26fdc9f1abef1",
+        "src/core/renderloop.cpp": "8ae68a9176c3782b6722bfa392c7983f89e5644e02136b74ccb790eb6c135c8b",
         "src/core/renderloop.h": "5395d1b4f11fff598cb8d3feb481b0c11c2dccb883a9864b4e7bd5a2338c44c6",
         "src/core/renderloop_p.h": "ee2c8bef2446c95239da276aa8b30cfcd15e9eef57a5c02227e06854532cef0e",
         "src/utils/precisetimer.cpp": "5f4cf7d32904b9c947951912f943da3cdde3815e48663ee51d02a0f8f1da0f1f"
@@ -295,30 +305,29 @@
         "src/core/latencyexperiment.h"
       ],
       "patches": {
-        "0003-wakeup-instrumentation.patch": "fa4260966ec9d2a18dfaf6e5ca14b34b485b0cfd714a846be289b89dc7fdedfb",
-        "0004-adaptive-wakeup-margin.patch": "7bef529e8813e4432f090398906eafdae06a63e2bc862a8ba5bcacf248e6ac03",
-        "0005-kernel-release-gate.patch": "6ebcba0f228a3e1bdfccce5c454eb593766bdc50c70914cebaccc3528c96aa2c",
-        "0006-adaptive-margin-v2.patch": "8dd6b9c4a3121f02fe7d054c79052973e46c5a578657141b0c915b4608ca36e1",
-        "0007-backends-libinput-add-gated-input-queue-telemetry.patch": "5bc4d63162c30086c2d13db3b9d11a2f316b257626270e7486be1a05ef1f90e4",
-        "0008-telemetry-sample-observers-outside-nanosecond-hot-paths.patch": "f05e02e9dfd9be4467be68aea3cdc7dbfe426b5a92c383c36734108a2fce7a0e",
-        "0009-adaptive-render-budget.patch": "0625d5ef8cd4b554b8f2a3924cb6c4f6601dead7b5ab210cd1c86eb945124036",
-        "0010-vrr-cadence-repaint-coalescing.patch": "458f1b06c0f035b67d00c0cb1a78ffc2d22d54347072e7633203fac892ce5366",
-        "0011-bounded-latency-capture.patch": "36f8ea749bffe48d1b4b41c860e166c274580f852fa29f42a57ba03dfecbb851",
-        "0012-reason-coded-capture.patch": "76db2d9b233a2d1f1490eef0c5352a4214597ce7b2544946490a34a9ba5e346f",
-        "0014-fix-inverse-srgb-linear-segment.patch": "12c7630a7c375c07f998897ad4c33a91cba09f09cd4522e5d20abcb448502a69",
-        "0016-compensate-mandatory-color-pipeline-curves.patch": "4ceec51b138ba1268f5c4e2d51a98d7b9175043a3e753fd22f9b7babadf413f5",
-        "0017-exact-frame-and-color-capture.patch": "a526b85cd7a4ef5020bda30f7e48f2636134dce63f51a9a83388acfcc4ee57cb",
+        "0003-wakeup-instrumentation.patch": "a25444925fb6e53652e601b55947d38b7b11725eae1d18633e958e7e8f0acf6f",
+        "0004-adaptive-wakeup-margin.patch": "6813f4fcd0b6e83fca11a5194b9b9dd548971b6584c62e78e507ca67d540ac83",
+        "0005-kernel-release-gate.patch": "02ae34151d4318b0c5308731ff96a58bd0d17db5a5bb2e9a85d280486dcd5429",
+        "0006-adaptive-margin-v2.patch": "4c1a1717ebb97147d4de1c8534ecb9fd9eaf91880910ff0fbbabf0a8682a0ad4",
+        "0007-backends-libinput-add-gated-input-queue-telemetry.patch": "6b4f2d7a4c39a5ec7aaf824d75ed32d896f649f08dc402d61aca12ac8dd0d7c8",
+        "0008-telemetry-sample-observers-outside-nanosecond-hot-paths.patch": "f4dda77a394e4beac85ce7f9afcd00ed4c0a3322349c2daf53679ec4077549f9",
+        "0009-adaptive-render-budget.patch": "3721e7b962a3ee034611d8d1fb8a8291f3f658fe3d069d2b72620f3b125f37e4",
+        "0010-vrr-cadence-repaint-coalescing.patch": "0175da0b303db031dde07bc2cb234dc87efae37760f30e036d6b484fd5707fd8",
+        "0011-bounded-latency-capture.patch": "a0d284e97e6e20f555b4446dbd36e3f7792d62c68cbec57b746b150094a91e9f",
+        "0012-reason-coded-capture.patch": "605db1332f04bba799904569493e02b533b094eee99a98bbe2783fe4f5e6ce5c",
+        "0014-fix-inverse-srgb-linear-segment.patch": "727770ac87013d7a7d93d618cd28db8a3fe1ceb6dd143ad77f3ed34550d05727",
+        "0017-exact-frame-and-color-capture.patch": "447c3e6dfb1e046038da80cd13d7013f94a332c44eacc721fad6f98454602be1",
         "0018-guard-wake-sample-consumption.patch": "c5d739a163353b7c51bc2e5428188fdb86e79b585838140d33529a8bc488701d",
         "0019-default-low-latency-policy.patch": "90b2a19a6e312ecb70919d469af228a0460955b4b404dd96a30d445659f99d41",
-        "0020-runtime-optin-latency-policy.patch": "47f7730386d2bf85acf495dd07c633af907437d12ca42dc8253cc41928103ca3",
-        "0021-selectable-mandatory-csc-pq-scale.patch": "2496ca72593ecf3e3ab287b73b1330da20b9744f5be403f605a54fdd3fa64188",
+        "0020-runtime-optin-latency-policy.patch": "feac7bf8d4064c5ec5558c5834a8fb768a91920df62653f26ec1632707fc0fb0",
         "0022-precisetimer-clamp-nonpositive-deadline.patch": "c0629db297888923c198194eec7208e92e695dfc42d6355b2aac5fc045efd349",
         "0023-precisetimer-skip-idle-syscalls.patch": "9cfad6d33b51357bf609d143a195ce4f3c8e3e9c2cf959c804778e55ca9ddedb",
         "0024-renderloop-margin-stock-start.patch": "98ad65e05086e9f8079443a69ccfac7953b940b9a4d089c0327a46f3486035e8",
-        "0025-latency-experiment-shared-gate.patch": "1a65c319720387719847f4ab8f7105f650225c5dc0c9d558d3865e958ca8d7ed",
+        "0025-latency-experiment-shared-gate.patch": "46df7b2ce08bbcc5bed53c032a841f0442296be7c7588c4bd812cf6500ee5c55",
         "0026-drm-learned-commit-allowance.patch": "e88407204abaa5ff60e20d4c1c6243de040c1517a07e246894c23e273bc15cc2",
-        "0027-drm-nvidia-output-lut.patch": "e4b6600957eb7a57e4879a7fcc5cee6ef10d33754509b3450de357db1b6d8123",
-        "0028-drm-prefer-uncompensated-color-pipeline.patch": "7c9a0a9e7fb6804fec3d868b8cd1b6c6e9170fb4aec1642bec8fb6591713e795"
+        "0027-drm-nvidia-output-lut.patch": "751ef1eb3c52b2578d3f4dfc83e2c97178ebb694f2277ac1abe8dd9bb3ec9473",
+        "0029-keep-linear-offload-with-cursor.patch": "7eff746a3505090b9417234ffc692486b91fb547f8ea8ecf012a3b539c9d8023",
+        "0030-drm-tearing-with-other-planes.patch": "6244572bbd4816c977b30c381b8dd2e3f5894553309c7aecf428a8a74b211aa9"
       }
     },
     {

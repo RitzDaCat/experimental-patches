@@ -1,0 +1,573 @@
+From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
+Date: Mon, 9 Nov 2026 19:22:56 -0600
+Subject: [PATCH] backends/drm: tear with the cursor plane enabled
+
+The kernel rejects async commits that change anything but the primary
+plane FB_ID. KWin therefore disabled every other plane while a window
+tears, which puts the cursor back into the scene and takes a fullscreen
+game off direct scanout for as long as the pointer shows.
+
+Keep the other planes instead, and decide for each commit whether it may
+tear:
+
+- DrmPipeline::present takes the tearing away from a commit that updates
+  another plane or holds modeset properties. Disabling a plane changes
+  nothing, and is allowed, when the plane is off and no queued commit
+  enables it; DrmPlane tracks what the queued commits leave it at.
+- DrmPipeline::testPresent tests the full state without tearing, and then
+  what a tearing commit contains. With only the primary plane enabled it
+  is still a single test.
+- Tests of the full state outside of testPresent (color offloading, cursor
+  moves) never tear, as they hold changes an async commit can't.
+- DrmCommitThread merges queued commits with DrmAtomicCommit::mergeQueued:
+  the latest presentation mode wins, and the result only tears if both
+  commits do. A commit that presents no frame, like a cursor move, has no
+  presentation mode, and doesn't change whether the thread schedules for
+  tearing.
+
+A frame that also moves the cursor is presented without tearing; with
+adaptive sync it still flips as soon as the display allows.
+
+This is behind the LatencyExperiment policy: kwinrc key
+TearingWithOtherPlanes, boot-time default KWIN_TEARING_WITH_OTHER_PLANES=1.
+With the policy off, or without atomic modesetting, the planes are
+disabled as before.
+---
+ autotests/drm/mockDrmTest.cpp          | 41 ++++++++++++++++++
+ src/backends/drm/drm_commit.cpp        | 28 +++++++++++-
+ src/backends/drm/drm_commit.h          | 18 +++++++-
+ src/backends/drm/drm_commit_thread.cpp | 24 ++++++++---
+ src/backends/drm/drm_output.cpp        |  8 ++--
+ src/backends/drm/drm_pipeline.cpp      | 59 +++++++++++++++++++++++++-
+ src/backends/drm/drm_pipeline.h        |  6 +++
+ src/backends/drm/drm_plane.cpp         | 12 ++++++
+ src/backends/drm/drm_plane.h           | 12 ++++++
+ src/core/latencyexperiment.cpp         | 14 +++---
+ src/core/latencyexperiment.h           |  8 ++++
+ 11 files changed, 213 insertions(+), 17 deletions(-)
+
+diff --git a/autotests/drm/mockDrmTest.cpp b/autotests/drm/mockDrmTest.cpp
+index 580422e137941470e1ee8fa216ed36a74976af30..d0f6594e0c40c47e844e54c5f0f21c4f3da6973d 100644
+--- a/autotests/drm/mockDrmTest.cpp
++++ b/autotests/drm/mockDrmTest.cpp
+@@ -18,6 +18,7 @@
+ #include "core/session.h"
+ #include "drm_backend.h"
+ #include "drm_colorop.h"
++#include "drm_commit.h"
+ #include "drm_connector.h"
+ #include "drm_crtc.h"
+ #include "drm_egl_backend.h"
+@@ -93,6 +94,7 @@ private Q_SLOTS:
+     void testLeaseAvailableWhenClientExitsBeforeQueuedReoffer();
+     void testNvidiaOutputLutReplacesGammaLut();
+     void testNvidiaOutputLutEncodesPq();
++    void testQueuedMergeTearing();
+ };
+ 
+ static void verifyCleanup(MockGpu *mockGpu)
+@@ -779,5 +781,44 @@ void DrmTest::testNvidiaOutputLutEncodesPq()
+     }
+ }
+ 
++void DrmTest::testQueuedMergeTearing()
++{
++    // catches a queued cursor update keeping the async flag of the frame it is
++    // merged with: the kernel rejects such a commit, and the frame is lost
++    const auto mockGpu = findPrimaryDevice(0);
++    QVERIFY(mockGpu);
++    const auto session = Session::create(Session::Type::Noop);
++    const auto backend = std::make_unique<DrmBackend>(session.get());
++    auto gpu = std::make_unique<DrmGpu>(backend.get(), mockGpu->fd, DrmDevice::open(mockGpu->devNode));
++
++    const auto frame = [&gpu](PresentationMode mode) {
++        auto commit = std::make_unique<DrmAtomicCommit>(gpu.get());
++        commit->setPresentationMode(mode);
++        return commit;
++    };
++    const auto cursorMove = [&gpu]() {
++        return std::make_unique<DrmAtomicCommit>(gpu.get());
++    };
++
++    auto commit = frame(PresentationMode::AdaptiveAsync);
++    commit->mergeQueued(frame(PresentationMode::AdaptiveAsync).get());
++    QVERIFY(commit->isTearing());
++
++    commit->mergeQueued(cursorMove().get());
++    QCOMPARE(commit->presentationMode(), PresentationMode::AdaptiveSync);
++
++    commit = cursorMove();
++    commit->mergeQueued(frame(PresentationMode::Async).get());
++    QVERIFY(!commit->isTearing());
++
++    commit = frame(PresentationMode::AdaptiveAsync);
++    commit->mergeQueued(frame(PresentationMode::AdaptiveSync).get());
++    QVERIFY(!commit->isTearing());
++
++    commit.reset();
++    gpu.reset();
++    verifyCleanup(mockGpu.get());
++}
++
+ QTEST_GUILESS_MAIN(DrmTest)
+ #include "mockDrmTest.moc"
+diff --git a/src/backends/drm/drm_commit.cpp b/src/backends/drm/drm_commit.cpp
+index f3df10adb9203e900aa9d47301cdafddd5923337..faedca010ab9911c41b4447e8acc2bd6584c3ba5 100644
+--- a/src/backends/drm/drm_commit.cpp
++++ b/src/backends/drm/drm_commit.cpp
+@@ -150,6 +150,20 @@ void DrmAtomicCommit::setPresentationMode(PresentationMode mode)
+     m_mode = mode;
+ }
+ 
++std::optional<PresentationMode> DrmAtomicCommit::presentationMode() const
++{
++    return m_mode;
++}
++
++void DrmAtomicCommit::disallowTearing()
++{
++    if (m_mode == PresentationMode::AdaptiveAsync) {
++        m_mode = PresentationMode::AdaptiveSync;
++    } else if (m_mode == PresentationMode::Async) {
++        m_mode = PresentationMode::VSync;
++    }
++}
++
+ std::expected<void, OutputError> DrmAtomicCommit::test()
+ {
+     uint32_t flags = DRM_MODE_ATOMIC_TEST_ONLY | DRM_MODE_ATOMIC_NONBLOCK;
+@@ -239,7 +253,7 @@ void DrmAtomicCommit::pageFlipped(std::chrono::nanoseconds timestamp)
+         }
+     }
+     for (const auto &frame : frames) {
+-        frame->presented(timestamp, m_mode);
++        frame->presented(timestamp, m_mode.value_or(PresentationMode::VSync));
+     }
+     m_frames.clear();
+     // Iterate a copy: pageFlipped() can reset DrmCommitThread::m_committed, which
+@@ -311,6 +325,18 @@ void DrmAtomicCommit::merge(DrmAtomicCommit *onTop)
+     }
+ }
+ 
++void DrmAtomicCommit::mergeQueued(DrmAtomicCommit *onTop)
++{
++    const bool mayTear = isTearing() && onTop->isTearing();
++    merge(onTop);
++    if (onTop->m_mode) {
++        m_mode = onTop->m_mode;
++    }
++    if (!mayTear) {
++        disallowTearing();
++    }
++}
++
+ void DrmAtomicCommit::setAllowedVrrDelay(std::optional<std::chrono::nanoseconds> allowedDelay)
+ {
+     m_allowedVrrDelay = allowedDelay;
+diff --git a/src/backends/drm/drm_commit.h b/src/backends/drm/drm_commit.h
+index 9c5abd8fa4b9bd5bb8abe99e950bbc1bf98412f8..12367e393c57165ede4d32b5eb15118ba857b3cd 100644
+--- a/src/backends/drm/drm_commit.h
++++ b/src/backends/drm/drm_commit.h
+@@ -78,6 +78,16 @@ public:
+     void addBuffer(DrmPlane *plane, const std::shared_ptr<DrmFramebuffer> &buffer, const std::shared_ptr<OutputFrame> &frame);
+     void setVrr(DrmCrtc *crtc, bool vrr);
+     void setPresentationMode(PresentationMode mode);
++    /**
++     * @returns the mode of the frame this commit presents, if it presents one.
++     *          A cursor move doesn't
++     */
++    std::optional<PresentationMode> presentationMode() const;
++    /**
++     * Turns Async into VSync and AdaptiveAsync into AdaptiveSync, for a commit
++     * that holds changes the kernel rejects in an async commit
++     */
++    void disallowTearing();
+ 
+     std::expected<void, OutputError> test();
+     std::expected<void, OutputError> testAllowModeset();
+@@ -92,6 +102,12 @@ public:
+     const std::unordered_set<DrmPlane *> &modifiedPlanes() const;
+ 
+     void merge(DrmAtomicCommit *onTop);
++    /**
++     * Merges a commit from the queue of DrmCommitThread, where DrmPipeline::present
++     * decided for each commit whether it may tear. The presentation mode of onTop
++     * replaces the one of this commit, and the result only tears if both commits do
++     */
++    void mergeQueued(DrmAtomicCommit *onTop);
+ 
+     void setAllowedVrrDelay(std::optional<std::chrono::nanoseconds> allowedDelay);
+     std::optional<std::chrono::nanoseconds> allowedVrrDelay() const;
+@@ -120,7 +136,7 @@ private:
+     std::unordered_map<uint32_t /* object */, std::unordered_map<uint32_t /* property */, uint64_t /* value */>> m_properties;
+     bool m_modeset = false;
+     std::optional<uint32_t> m_crtc;
+-    PresentationMode m_mode = PresentationMode::VSync;
++    std::optional<PresentationMode> m_mode;
+ };
+ 
+ class DrmLegacyCommit : public DrmCommit
+diff --git a/src/backends/drm/drm_commit_thread.cpp b/src/backends/drm/drm_commit_thread.cpp
+index 6dfc1a7c52fd9cdb9b2659b6a96d3fc23615c28c..e2fb54edbf2269855c61afa09275547e80ca097b 100644
+--- a/src/backends/drm/drm_commit_thread.cpp
++++ b/src/backends/drm/drm_commit_thread.cpp
+@@ -149,11 +149,22 @@ DrmCommitThread::DrmCommitThread(DrmGpu *gpu, const QString &name)
+     m_thread->start();
+ }
+ 
++static void mergeQueuedCommit(DrmAtomicCommit *commit, DrmAtomicCommit *onTop)
++{
++    // A cursor move behind a tearing frame is only queued under the policy, and can
++    // still be there right after the policy was switched off
++    if (LatencyExperiment::tearingWithOtherPlanes() || (commit->isTearing() && !onTop->presentationMode())) {
++        commit->mergeQueued(onTop);
++    } else {
++        commit->merge(onTop);
++    }
++}
++
+ static std::unique_ptr<DrmAtomicCommit> mergeCommits(std::span<const std::unique_ptr<DrmAtomicCommit>> commits)
+ {
+     auto ret = std::make_unique<DrmAtomicCommit>(*commits.front());
+     for (const auto &onTop : commits.subspan(1)) {
+-        ret->merge(onTop.get());
++        mergeQueuedCommit(ret.get(), onTop.get());
+     }
+     return ret;
+ }
+@@ -167,7 +178,10 @@ void DrmCommitThread::submit()
+     const auto success = commit->commit();
+     if (success) {
+         m_vrr = vrr.value_or(m_vrr);
+-        m_tearing = commit->isTearing();
++        if (commit->presentationMode()) {
++            // a cursor move doesn't change how frames are presented
++            m_tearing = commit->isTearing();
++        }
+         m_committed = std::move(m_commits.front());
+         m_commits.erase(m_commits.begin());
+ 
+@@ -328,7 +342,7 @@ void DrmCommitThread::optimizeCommits(TimePoint pageflipTarget)
+         std::unique_ptr<DrmAtomicCommit> duplicate;
+         if (front) {
+             duplicate = std::make_unique<DrmAtomicCommit>(*front);
+-            duplicate->merge(commit.get());
++            mergeQueuedCommit(duplicate.get(), commit.get());
+             if (!duplicate->test()) {
+                 m_commitsToDelete.push_back(std::move(duplicate));
+                 it++;
+@@ -344,7 +358,7 @@ void DrmCommitThread::optimizeCommits(TimePoint pageflipTarget)
+         bool success = true;
+         for (const auto &otherCommit : m_commits) {
+             if (otherCommit != commit) {
+-                duplicate->merge(otherCommit.get());
++                mergeQueuedCommit(duplicate.get(), otherCommit.get());
+                 if (!duplicate->test()) {
+                     success = false;
+                     break;
+@@ -354,7 +368,7 @@ void DrmCommitThread::optimizeCommits(TimePoint pageflipTarget)
+         m_commitsToDelete.push_back(std::move(duplicate));
+         if (success) {
+             if (front) {
+-                front->merge(commit.get());
++                mergeQueuedCommit(front.get(), commit.get());
+                 m_commitsToDelete.push_back(std::move(commit));
+             } else {
+                 front = std::make_unique<DrmAtomicCommit>(*commit);
+diff --git a/src/backends/drm/drm_output.cpp b/src/backends/drm/drm_output.cpp
+index 81261cd5ed3054c0b7a0b09df0697c06764dd5dd..6983ab55fbb62c59a8af9e2955f3ab6efebe1ff0 100644
+--- a/src/backends/drm/drm_output.cpp
++++ b/src/backends/drm/drm_output.cpp
+@@ -112,8 +112,10 @@ DrmLease *DrmOutput::lease() const
+ bool DrmOutput::shouldDisableNonPrimaryPlanes() const
+ {
+     // The kernel rejects async commits that change anything but the primary plane FB_ID
+-    // This disables the hardware cursor, so it doesn't interfere with that
+-    return m_desiredPresentationMode == PresentationMode::Async || m_desiredPresentationMode == PresentationMode::AdaptiveAsync;
++    // This disables the hardware cursor, so it doesn't interfere with that. It can stay
++    // when the pipeline commits the other planes without tearing
++    return (m_desiredPresentationMode == PresentationMode::Async || m_desiredPresentationMode == PresentationMode::AdaptiveAsync)
++        && !m_pipeline->tearsWithOtherPlanes();
+ }
+ 
+ std::expected<void, OutputError> DrmOutput::presentAsync(OutputLayer *layer, std::optional<std::chrono::nanoseconds> allowedVrrDelay)
+@@ -304,7 +306,7 @@ std::expected<void, OutputError> DrmOutput::testPresentation(const std::shared_p
+         return {};
+     }
+     m_pipeline->setPresentationMode(frame->presentationMode());
+-    if (nonPrimaryEnabled) {
++    if (nonPrimaryEnabled && !m_pipeline->tearsWithOtherPlanes()) {
+         // the cursor plane needs to be disabled before we enable tearing; see DrmOutput::presentAsync
+         if (frame->presentationMode() == PresentationMode::AdaptiveAsync) {
+             m_pipeline->setPresentationMode(PresentationMode::AdaptiveSync);
+diff --git a/src/backends/drm/drm_pipeline.cpp b/src/backends/drm/drm_pipeline.cpp
+index 3a69f8d28a08080e5fa7b1eec7947231e8a43d6d..6347796e5349d72d6b598c264572b5fb1ae49a46 100644
+--- a/src/backends/drm/drm_pipeline.cpp
++++ b/src/backends/drm/drm_pipeline.cpp
+@@ -13,6 +13,7 @@
+ 
+ #include "core/drm_formats.h"
+ #include "core/iccprofile.h"
++#include "core/latencyexperiment.h"
+ #include "core/session.h"
+ #include "drm_backend.h"
+ #include "drm_buffer.h"
+@@ -57,8 +58,44 @@ std::expected<void, OutputError> DrmPipeline::testPresent(const std::shared_ptr<
+         // the compositor will have to do a fallback for when the real present fails
+         return {};
+     }
+-    // test the full state with all planes, to take pending commits into account
+-    return DrmPipeline::commitPipelinesAtomic({this}, gpu(), CommitMode::Test, frame, {});
++    const bool tearingCommit = tearsWithOtherPlanes() && isTearingPending() && !needsModeset() && !m_pending.needsModesetProperties;
++    const bool nonPrimaryEnabled = std::ranges::any_of(m_pending.layers, [](DrmPipelineLayer *layer) {
++        return layer->isEnabled() && layer->type() != OutputLayerType::Primary;
++    });
++    if (!tearingCommit || nonPrimaryEnabled) {
++        // test the full state with all planes, to take pending commits into account
++        const auto ret = DrmPipeline::commitPipelinesAtomic({this}, gpu(), CommitMode::Test, frame, {});
++        if (!ret || !tearingCommit) {
++            return ret;
++        }
++    }
++    // The kernel rejects async commits that change anything but the primary plane FB_ID,
++    // so present() takes the tearing away from commits that update other planes. Test
++    // what a tearing commit contains
++    const auto commit = std::make_unique<DrmAtomicCommit>(gpu(), QList{this});
++    auto ret = prepareAtomicPresentation(commit.get(), frame);
++    if (!ret) {
++        return ret;
++    }
++    for (DrmPipelineLayer *layer : m_pending.layers) {
++        if (layer->type() == OutputLayerType::Primary) {
++            ret = prepareAtomicPlane(commit.get(), layer->plane(), layer, frame);
++            if (!ret) {
++                return ret;
++            }
++        }
++    }
++    return commit->test();
++}
++
++bool DrmPipeline::tearsWithOtherPlanes() const
++{
++    return gpu()->atomicModeSetting() && LatencyExperiment::tearingWithOtherPlanes();
++}
++
++bool DrmPipeline::isTearingPending() const
++{
++    return m_pending.presentationMode == PresentationMode::Async || m_pending.presentationMode == PresentationMode::AdaptiveAsync;
+ }
+ 
+ std::expected<void, OutputError> DrmPipeline::present(const QList<OutputLayer *> &layersToUpdate, const std::shared_ptr<OutputFrame> &frame)
+@@ -73,12 +110,19 @@ std::expected<void, OutputError> DrmPipeline::present(const QList<OutputLayer *>
+         if (!ret) {
+             return ret;
+         }
++        // The kernel rejects async commits that change anything but the primary plane FB_ID
++        bool mayTear = !m_pending.needsModesetProperties;
+         for (const auto layer : layersToUpdate) {
+             const auto pipelineLayer = static_cast<DrmPipelineLayer *>(layer);
+             ret = prepareAtomicPlane(partialUpdate.get(), pipelineLayer->plane(), pipelineLayer, frame);
+             if (!ret) {
+                 return ret;
+             }
++            if (layer->type() != OutputLayerType::Primary) {
++                // the compositor passes unused layers every frame
++                mayTear &= !layer->isEnabled() && pipelineLayer->plane()->isDisableNoop();
++                pipelineLayer->plane()->setQueuedEnabled(layer->isEnabled());
++            }
+         }
+         if (layersToUpdate.isEmpty()) {
+             // work around amdgpu not giving us a valid pageflip timestamp
+@@ -94,6 +138,9 @@ std::expected<void, OutputError> DrmPipeline::present(const QList<OutputLayer *>
+                 return ret;
+             }
+         }
++        if (tearsWithOtherPlanes() && !mayTear) {
++            partialUpdate->disallowTearing();
++        }
+         m_next.needsModesetProperties = m_pending.needsModesetProperties = false;
+         m_commitThread->addCommit(std::move(partialUpdate));
+         return {};
+@@ -139,6 +186,11 @@ std::expected<void, OutputError> DrmPipeline::commitPipelinesAtomic(const QList<
+     for (DrmObject *unused : unusedObjects) {
+         unused->disable(commit.get());
+     }
++    if (LatencyExperiment::tearingWithOtherPlanes()) {
++        // Only DrmPipeline::testPresent knows what a tearing commit contains. The full
++        // state holds changes that the kernel rejects in an async commit
++        commit->disallowTearing();
++    }
+     switch (mode) {
+     case CommitMode::TestAllowModeset: {
+         const auto ret = commit->testAllowModeset();
+@@ -519,6 +571,9 @@ std::expected<void, OutputError> DrmPipeline::presentAsync(OutputLayer *layer, s
+             return err;
+         }
+         partialUpdate->setAllowedVrrDelay(allowedVrrDelay);
++        if (drmLayer->type() != OutputLayerType::Primary) {
++            drmLayer->plane()->setQueuedEnabled(drmLayer->isEnabled());
++        }
+         m_commitThread->addCommit(std::move(partialUpdate));
+         return {};
+     } else {
+diff --git a/src/backends/drm/drm_pipeline.h b/src/backends/drm/drm_pipeline.h
+index 0e61ed7e38e2c5cd8855b8f9d9932bbf86fe7502..57a1f259f8d2a80f4032d10ad230c61049ad9168 100644
+--- a/src/backends/drm/drm_pipeline.h
++++ b/src/backends/drm/drm_pipeline.h
+@@ -47,6 +47,11 @@ public:
+      */
+     std::expected<void, OutputError> present(const QList<OutputLayer *> &layersToUpdate, const std::shared_ptr<OutputFrame> &frame);
+     std::expected<void, OutputError> testPresent(const std::shared_ptr<OutputFrame> &frame);
++    /**
++     * @returns whether the cursor and overlay planes stay enabled while the primary plane
++     *          tears, with their updates in commits that don't tear
++     */
++    bool tearsWithOtherPlanes() const;
+     void maybeModeset(const std::shared_ptr<OutputFrame> &frame);
+     void forceLegacyModeset();
+ 
+@@ -119,6 +124,7 @@ private:
+ 
+     // atomic modesetting only
+     std::expected<void, OutputError> prepareAtomicCommit(DrmAtomicCommit *commit, CommitMode mode, const std::shared_ptr<OutputFrame> &frame);
++    bool isTearingPending() const;
+     std::expected<void, OutputError> prepareAtomicModeset(DrmAtomicCommit *commit);
+     std::expected<void, OutputError> prepareAtomicPresentation(DrmAtomicCommit *commit, const std::shared_ptr<OutputFrame> &frame);
+     std::expected<void, OutputError> prepareAtomicPlane(DrmAtomicCommit *commit, DrmPlane *plane, DrmPipelineLayer *layer, const std::shared_ptr<OutputFrame> &frame);
+diff --git a/src/backends/drm/drm_plane.cpp b/src/backends/drm/drm_plane.cpp
+index ca2104a16083bf387ee88880afa922f2b0fdfe28..993ebd0798d6cd5586a006e638fb5ca1e4d952da 100644
+--- a/src/backends/drm/drm_plane.cpp
++++ b/src/backends/drm/drm_plane.cpp
+@@ -263,6 +263,18 @@ void DrmPlane::disable(DrmAtomicCommit *commit)
+     commit->addBuffer(this, nullptr, nullptr);
+ }
+ 
++void DrmPlane::setQueuedEnabled(bool enabled)
++{
++    m_queuedEnabled = enabled;
++}
++
++bool DrmPlane::isDisableNoop() const
++{
++    // m_current only follows page flips. A commit that enables the plane can still be
++    // in the queue, and a dropped commit that disables it leaves the plane on
++    return !m_queuedEnabled && !m_current;
++}
++
+ void DrmPlane::releaseCurrentBuffer()
+ {
+     if (m_current) {
+diff --git a/src/backends/drm/drm_plane.h b/src/backends/drm/drm_plane.h
+index 80f560227251bc19157a34a81a22d7a0b885bcb0..041f2051e8cf68afb345ad99b09e2a2b581edc82 100644
+--- a/src/backends/drm/drm_plane.h
++++ b/src/backends/drm/drm_plane.h
+@@ -50,6 +50,16 @@ public:
+     void setCurrentBuffer(const std::shared_ptr<DrmFramebuffer> &b);
+     void releaseCurrentBuffer();
+ 
++    /**
++     * Whether the last commit queued for this plane enables it. Main thread only
++     */
++    void setQueuedEnabled(bool enabled);
++    /**
++     * @returns whether disabling this plane changes nothing: it is off, and no queued
++     *          commit enables it
++     */
++    bool isDisableNoop() const;
++
+     void set(DrmAtomicCommit *commit, const Rect &src, const Rect &dst);
+ 
+     QList<QSize> recommendedSizes() const;
+@@ -114,6 +124,8 @@ public:
+ 
+ private:
+     std::shared_ptr<DrmFramebuffer> m_current;
++    // unknown until the first commit, so assume a queued commit enables the plane
++    bool m_queuedEnabled = true;
+     std::deque<std::shared_ptr<DrmFramebufferData>> m_lastBuffers;
+ 
+     FormatModifierMap m_supportedFormats;
+diff --git a/src/core/latencyexperiment.cpp b/src/core/latencyexperiment.cpp
+index e26b3a8cf99316a907d40fce64fecb412f894875..c8df5e7198642c6b434e3d23a287bd1b97b529e9 100644
+--- a/src/core/latencyexperiment.cpp
++++ b/src/core/latencyexperiment.cpp
+@@ -69,6 +69,7 @@ struct EnvironmentDefaults
+     // Coalesce non-foreground VRR damage to the active surface's measured cadence.
+     bool vrrRepaintCoalescing = environmentVariableIntValue("KWIN_VRR_REPAINT_COALESCING").value_or(1) == 1;
+     bool adaptiveSafetyMargin = environmentVariableIntValue("KWIN_ADAPTIVE_DRM_SAFETY_MARGIN").value_or(1) == 1;
++    bool tearingWithOtherPlanes = environmentVariableIntValue("KWIN_TEARING_WITH_OTHER_PLANES").value_or(1) == 1;
+ };
+ 
+ static const EnvironmentDefaults &environmentDefaults()
+@@ -80,7 +81,7 @@ static const EnvironmentDefaults &environmentDefaults()
+ // The exact-kernel gate is the outer AND condition rather than the enable: a
+ // tester on a different kernel cannot switch the experiment on from kwinrc.
+ // "Disabled" means the stock policy values are driven onto the same code paths.
+-static void apply(bool enabled, int schedulerMarginMode, int renderBudgetMode, bool vrrRepaintCoalescing, int schedulerMarginUs, bool adaptiveSafetyMargin)
++static void apply(bool enabled, int schedulerMarginMode, int renderBudgetMode, bool vrrRepaintCoalescing, int schedulerMarginUs, bool adaptiveSafetyMargin, bool tearingWithOtherPlanes)
+ {
+     const bool active = kernelAllowed() && enabled;
+     policy.schedulerMarginMode.store(active ? std::clamp(schedulerMarginMode, 0, 2) : 0, std::memory_order_relaxed);
+@@ -88,14 +89,16 @@ static void apply(bool enabled, int schedulerMarginMode, int renderBudgetMode, b
+     policy.vrrRepaintCoalescing.store(active && vrrRepaintCoalescing, std::memory_order_relaxed);
+     policy.schedulerMarginUs.store(active ? std::clamp(schedulerMarginUs, 0, 10'000) : 1000, std::memory_order_relaxed);
+     policy.adaptiveSafetyMargin.store(active && adaptiveSafetyMargin, std::memory_order_relaxed);
++    policy.tearingWithOtherPlanes.store(active && tearingWithOtherPlanes, std::memory_order_relaxed);
+ 
+     // A default-off build makes "I installed it and saw no difference" the most
+     // common tester report, so the active policy has to be stated rather than
+     // inferred. This runs on policy application only, never on a frame path.
+-    qCDebug(KWIN_CORE, "Latency experiment policy: active=%d (kernel gate=%d, opt-in=%d), margin mode=%d, budget mode=%d, vrr coalescing=%d, margin=%dus, adaptive drm safety margin=%d",
++    qCDebug(KWIN_CORE, "Latency experiment policy: active=%d (kernel gate=%d, opt-in=%d), margin mode=%d, budget mode=%d, vrr coalescing=%d, margin=%dus, adaptive drm safety margin=%d, tearing with other planes=%d",
+             active ? 1 : 0, kernelAllowed() ? 1 : 0, enabled ? 1 : 0,
+             LatencyExperiment::schedulerMarginMode(), LatencyExperiment::renderBudgetMode(), LatencyExperiment::vrrRepaintCoalescing() ? 1 : 0,
+-            policy.schedulerMarginUs.load(std::memory_order_relaxed), LatencyExperiment::adaptiveSafetyMargin() ? 1 : 0);
++            policy.schedulerMarginUs.load(std::memory_order_relaxed), LatencyExperiment::adaptiveSafetyMargin() ? 1 : 0,
++            LatencyExperiment::tearingWithOtherPlanes() ? 1 : 0);
+ }
+ 
+ static void load(const KSharedConfig::Ptr &config)
+@@ -107,7 +110,8 @@ static void load(const KSharedConfig::Ptr &config)
+           group.readEntry("RenderBudgetMode", defaults.renderBudgetMode),
+           group.readEntry("VrrRepaintCoalescing", defaults.vrrRepaintCoalescing),
+           group.readEntry("SchedulerMarginUs", defaults.schedulerMarginUs),
+-          group.readEntry("AdaptiveSafetyMargin", defaults.adaptiveSafetyMargin));
++          group.readEntry("AdaptiveSafetyMargin", defaults.adaptiveSafetyMargin),
++          group.readEntry("TearingWithOtherPlanes", defaults.tearingWithOtherPlanes));
+ }
+ 
+ // Wired once, from the first caller on the main thread after Application has
+@@ -123,7 +127,7 @@ void ensureLoaded()
+     // Environment defaults first, so a caller without an Application (the DRM
+     // unit tests) still runs against a defined policy.
+     const EnvironmentDefaults &defaults = environmentDefaults();
+-    apply(defaults.enabled, defaults.schedulerMarginMode, defaults.renderBudgetMode, defaults.vrrRepaintCoalescing, defaults.schedulerMarginUs, defaults.adaptiveSafetyMargin);
++    apply(defaults.enabled, defaults.schedulerMarginMode, defaults.renderBudgetMode, defaults.vrrRepaintCoalescing, defaults.schedulerMarginUs, defaults.adaptiveSafetyMargin, defaults.tearingWithOtherPlanes);
+     // Not kwinApp(): that static_casts QCoreApplication::instance() behind a
+     // Q_ASSERT the release build compiles out, so in testMockDrm -- a plain
+     // QTest application -- it hands back a bogus Application and reading
+diff --git a/src/core/latencyexperiment.h b/src/core/latencyexperiment.h
+index d9a6acd1fa47849337db7a4f71068594812b5728..429f8ae48608beb0e034d24246884bfac00e01d5 100644
+--- a/src/core/latencyexperiment.h
++++ b/src/core/latencyexperiment.h
+@@ -46,6 +46,7 @@ struct Policy
+     std::atomic<bool> vrrRepaintCoalescing{false};
+     std::atomic<int> schedulerMarginUs{1000};
+     std::atomic<bool> adaptiveSafetyMargin{false};
++    std::atomic<bool> tearingWithOtherPlanes{false};
+ };
+ 
+ KWIN_EXPORT extern Policy policy;
+@@ -79,4 +80,11 @@ inline bool adaptiveSafetyMargin()
+     return policy.adaptiveSafetyMargin.load(std::memory_order_relaxed);
+ }
+ 
++// Keep the cursor and overlay planes enabled while the primary plane tears,
++// and commit their updates without tearing, instead of disabling them.
++inline bool tearingWithOtherPlanes()
++{
++    return policy.tearingWithOtherPlanes.load(std::memory_order_relaxed);
++}
++
+ } // namespace KWin::LatencyExperiment

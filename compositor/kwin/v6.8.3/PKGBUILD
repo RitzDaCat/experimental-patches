@@ -1,0 +1,245 @@
+# Standalone bundle adaptation, 2026-10-08: strict application.
+pkgname=kwin
+pkgver=6.8.3
+pkgrel=2.1
+_kwin_latency_revision=31
+pkgdesc="KWin 6.8.3 latency experiment revision $_kwin_latency_revision"
+xdata=("kwin-latency-revision=$_kwin_latency_revision"
+       "kwin-latency-base=$pkgver-$pkgrel")
+arch=(x86_64)
+url='https://kde.org/plasma-desktop/'
+license=(LGPL-2.0-or-later)
+depends=(aurorae
+         breeze
+         glibc
+         iio-sensor-proxy
+         plasma-activities
+         kauth
+         kcmutils
+         kcolorscheme
+         kconfig
+         kcoreaddons
+         kcrash
+         kdbusaddons
+         kdeclarative
+         kdecoration
+         kglobalaccel
+         kglobalacceld
+         kguiaddons
+         ki18n
+         kidletime
+         kirigami
+         kitemmodels
+         knewstuff
+         knighttime
+         knotifications
+         kpackage
+         kquickcharts
+         krunner
+         kscreenlocker
+         kservice
+         ksvg
+         kwayland
+         kwidgetsaddons
+         kwindowsystem
+         kxmlgui
+         lcms2
+         libcanberra
+         libdisplay-info
+         libdrm
+         libei
+         libepoxy
+         libevdev
+         libgcc
+         libinput
+         libpipewire
+         libqaccessibilityclient-qt6
+         libstdc++
+         libxcb
+         libxcvt
+         libxkbcommon
+         mesa
+         milou
+         pipewire-session-manager
+         libplasma
+         qt6-5compat
+         qt6-base
+         qt6-declarative
+         qt6-svg
+         qt6-tools
+         systemd-libs
+         vulkan-icd-loader
+         wayland
+         xcb-util-keysyms
+         xcb-util-wm)
+makedepends=(extra-cmake-modules
+             kdoctools
+             krunner
+             plasma-wayland-protocols
+             python
+             vulkan-headers
+             wayland-protocols
+             xorg-xwayland)
+optdepends=('plasma-keyboard: virtual keyboard')
+groups=(plasma)
+source=(https://download.kde.org/stable/plasma/$pkgver/$pkgname-$pkgver.tar.xz
+        https://invent.kde.org/plasma/kwin/-/commit/19404161bc367b87b794361915b85a14c034ec63.patch
+        https://invent.kde.org/plasma/kwin/-/commit/47f038220448a57e3b071b9d1d70c835e7387128.patch
+        file://$startdir/patches/0003-wakeup-instrumentation.patch
+        file://$startdir/patches/0004-adaptive-wakeup-margin.patch
+        file://$startdir/patches/0005-kernel-release-gate.patch
+        file://$startdir/patches/0006-adaptive-margin-v2.patch
+        file://$startdir/patches/0007-backends-libinput-add-gated-input-queue-telemetry.patch
+        file://$startdir/patches/0008-telemetry-sample-observers-outside-nanosecond-hot-paths.patch
+        file://$startdir/patches/0009-adaptive-render-budget.patch
+        file://$startdir/patches/0010-vrr-cadence-repaint-coalescing.patch
+        file://$startdir/patches/0011-bounded-latency-capture.patch
+        file://$startdir/patches/0012-reason-coded-capture.patch
+        file://$startdir/patches/0014-fix-inverse-srgb-linear-segment.patch
+        file://$startdir/patches/0017-exact-frame-and-color-capture.patch
+        file://$startdir/patches/0018-guard-wake-sample-consumption.patch
+        file://$startdir/patches/0019-default-low-latency-policy.patch
+        file://$startdir/patches/0020-runtime-optin-latency-policy.patch
+        file://$startdir/patches/0022-precisetimer-clamp-nonpositive-deadline.patch
+        file://$startdir/patches/0023-precisetimer-skip-idle-syscalls.patch
+        file://$startdir/patches/0024-renderloop-margin-stock-start.patch
+        file://$startdir/patches/0025-latency-experiment-shared-gate.patch
+        file://$startdir/patches/0026-drm-learned-commit-allowance.patch
+        file://$startdir/patches/0027-drm-nvidia-output-lut.patch
+        file://$startdir/patches/0029-keep-linear-offload-with-cursor.patch
+        file://$startdir/patches/0030-drm-tearing-with-other-planes.patch
+        file://$startdir/bin/kwin-latency-game
+        file://$startdir/packaging/kwin-latency-check-gate.sh
+        file://$startdir/packaging/kwin-latency-kernel-gate.hook
+        file://$startdir/packaging/kwin-latency-kwin-replaced.hook)
+sha256sums=('fd5cb783f220ea4526a9afee2f72b582c3e87ef7f91b19bc5c7a6662ffe7fbdc'
+            '657c90be8f2051f742a583e4ce38388d502ecaf0e402f2b01743ceb358836f68'
+            'cd2d27071eabe7f055d3cd0ce55d51dd7016e98b24582b74659195b2fb1f4871'
+            'a25444925fb6e53652e601b55947d38b7b11725eae1d18633e958e7e8f0acf6f'
+            '6813f4fcd0b6e83fca11a5194b9b9dd548971b6584c62e78e507ca67d540ac83'
+            '02ae34151d4318b0c5308731ff96a58bd0d17db5a5bb2e9a85d280486dcd5429'
+            '4c1a1717ebb97147d4de1c8534ecb9fd9eaf91880910ff0fbbabf0a8682a0ad4'
+            '6b4f2d7a4c39a5ec7aaf824d75ed32d896f649f08dc402d61aca12ac8dd0d7c8'
+            'f4dda77a394e4beac85ce7f9afcd00ed4c0a3322349c2daf53679ec4077549f9'
+            '3721e7b962a3ee034611d8d1fb8a8291f3f658fe3d069d2b72620f3b125f37e4'
+            '0175da0b303db031dde07bc2cb234dc87efae37760f30e036d6b484fd5707fd8'
+            'a0d284e97e6e20f555b4446dbd36e3f7792d62c68cbec57b746b150094a91e9f'
+            '605db1332f04bba799904569493e02b533b094eee99a98bbe2783fe4f5e6ce5c'
+            '727770ac87013d7a7d93d618cd28db8a3fe1ceb6dd143ad77f3ed34550d05727'
+            '447c3e6dfb1e046038da80cd13d7013f94a332c44eacc721fad6f98454602be1'
+            'c5d739a163353b7c51bc2e5428188fdb86e79b585838140d33529a8bc488701d'
+            '90b2a19a6e312ecb70919d469af228a0460955b4b404dd96a30d445659f99d41'
+            'feac7bf8d4064c5ec5558c5834a8fb768a91920df62653f26ec1632707fc0fb0'
+            'c0629db297888923c198194eec7208e92e695dfc42d6355b2aac5fc045efd349'
+            '9cfad6d33b51357bf609d143a195ce4f3c8e3e9c2cf959c804778e55ca9ddedb'
+            '98ad65e05086e9f8079443a69ccfac7953b940b9a4d089c0327a46f3486035e8'
+            '46df7b2ce08bbcc5bed53c032a841f0442296be7c7588c4bd812cf6500ee5c55'
+            'e88407204abaa5ff60e20d4c1c6243de040c1517a07e246894c23e273bc15cc2'
+            '751ef1eb3c52b2578d3f4dfc83e2c97178ebb694f2277ac1abe8dd9bb3ec9473'
+            '7eff746a3505090b9417234ffc692486b91fb547f8ea8ecf012a3b539c9d8023'
+            '6244572bbd4816c977b30c381b8dd2e3f5894553309c7aecf428a8a74b211aa9'
+            '5b58e4145102460990c30c7d440a1bc21152665b7a624bd6e9df11b2262a3d9c'
+            '29dc45431f2277e9b2bb6377bd4e688045207ace1fedd39d1da837629d520707'
+            '500b277fdcab90c65c3a7099ff9ff7fa8a3f0d088895310b4ee03740b5756d8e'
+            '4c87be7ec67b8773123290207d4750c8abf633fe34e4b1bc4f6e121061e3f430')
+
+prepare() {
+  # Arch and CachyOS 6.8.3-2 carry two distribution patches, the upstream
+  # input fixes 1940416 (bug 528824) and 47f0382 (bug 528936). They go first,
+  # exactly as in their prepare(), and the series follows. The PreciseTimer
+  # timerfd wakeup (former 0001/0002) is part of 6.8. Patch numbers are
+  # stable IDs: 0013 became obsolete in 6.8 and 0015 waits for a 6.8
+  # benchmark. 6.8.3 carries the inverse sRGB fix, so 0014 only adds its test.
+  patch -d "$pkgname-$pkgver" -Np1 --batch --forward --fuzz=0 --no-backup-if-mismatch -i "$srcdir/19404161bc367b87b794361915b85a14c034ec63.patch"
+  patch -d "$pkgname-$pkgver" -Np1 --batch --forward --fuzz=0 --no-backup-if-mismatch -i "$srcdir/47f038220448a57e3b071b9d1d70c835e7387128.patch"
+  patch -d "$pkgname-$pkgver" -Np1 --batch --forward --fuzz=0 --no-backup-if-mismatch -i "$srcdir/0003-wakeup-instrumentation.patch"
+  patch -d "$pkgname-$pkgver" -Np1 --batch --forward --fuzz=0 --no-backup-if-mismatch -i "$srcdir/0004-adaptive-wakeup-margin.patch"
+  patch -d "$pkgname-$pkgver" -Np1 --batch --forward --fuzz=0 --no-backup-if-mismatch -i "$srcdir/0005-kernel-release-gate.patch"
+  patch -d "$pkgname-$pkgver" -Np1 --batch --forward --fuzz=0 --no-backup-if-mismatch -i "$srcdir/0006-adaptive-margin-v2.patch"
+  patch -d "$pkgname-$pkgver" -Np1 --batch --forward --fuzz=0 --no-backup-if-mismatch -i "$srcdir/0007-backends-libinput-add-gated-input-queue-telemetry.patch"
+  patch -d "$pkgname-$pkgver" -Np1 --batch --forward --fuzz=0 --no-backup-if-mismatch -i "$srcdir/0008-telemetry-sample-observers-outside-nanosecond-hot-paths.patch"
+  patch -d "$pkgname-$pkgver" -Np1 --batch --forward --fuzz=0 --no-backup-if-mismatch -i "$srcdir/0009-adaptive-render-budget.patch"
+  patch -d "$pkgname-$pkgver" -Np1 --batch --forward --fuzz=0 --no-backup-if-mismatch -i "$srcdir/0010-vrr-cadence-repaint-coalescing.patch"
+  patch -d "$pkgname-$pkgver" -Np1 --batch --forward --fuzz=0 --no-backup-if-mismatch -i "$srcdir/0011-bounded-latency-capture.patch"
+  patch -d "$pkgname-$pkgver" -Np1 --batch --forward --fuzz=0 --no-backup-if-mismatch -i "$srcdir/0012-reason-coded-capture.patch"
+  patch -d "$pkgname-$pkgver" -Np1 --batch --forward --fuzz=0 --no-backup-if-mismatch -i "$srcdir/0014-fix-inverse-srgb-linear-segment.patch"
+  patch -d "$pkgname-$pkgver" -Np1 --batch --forward --fuzz=0 --no-backup-if-mismatch -i "$srcdir/0017-exact-frame-and-color-capture.patch"
+  patch -d "$pkgname-$pkgver" -Np1 --batch --forward --fuzz=0 --no-backup-if-mismatch -i "$srcdir/0018-guard-wake-sample-consumption.patch"
+  patch -d "$pkgname-$pkgver" -Np1 --batch --forward --fuzz=0 --no-backup-if-mismatch -i "$srcdir/0019-default-low-latency-policy.patch"
+  patch -d "$pkgname-$pkgver" -Np1 --batch --forward --fuzz=0 --no-backup-if-mismatch -i "$srcdir/0020-runtime-optin-latency-policy.patch"
+  patch -d "$pkgname-$pkgver" -Np1 --batch --forward --fuzz=0 --no-backup-if-mismatch -i "$srcdir/0022-precisetimer-clamp-nonpositive-deadline.patch"
+  patch -d "$pkgname-$pkgver" -Np1 --batch --forward --fuzz=0 --no-backup-if-mismatch -i "$srcdir/0023-precisetimer-skip-idle-syscalls.patch"
+  patch -d "$pkgname-$pkgver" -Np1 --batch --forward --fuzz=0 --no-backup-if-mismatch -i "$srcdir/0024-renderloop-margin-stock-start.patch"
+  patch -d "$pkgname-$pkgver" -Np1 --batch --forward --fuzz=0 --no-backup-if-mismatch -i "$srcdir/0025-latency-experiment-shared-gate.patch"
+  patch -d "$pkgname-$pkgver" -Np1 --batch --forward --fuzz=0 --no-backup-if-mismatch -i "$srcdir/0026-drm-learned-commit-allowance.patch"
+  patch -d "$pkgname-$pkgver" -Np1 --batch --forward --fuzz=0 --no-backup-if-mismatch -i "$srcdir/0027-drm-nvidia-output-lut.patch"
+  patch -d "$pkgname-$pkgver" -Np1 --batch --forward --fuzz=0 --no-backup-if-mismatch -i "$srcdir/0029-keep-linear-offload-with-cursor.patch"
+  patch -d "$pkgname-$pkgver" -Np1 --batch --forward --fuzz=0 --no-backup-if-mismatch -i "$srcdir/0030-drm-tearing-with-other-planes.patch"
+}
+
+build() {
+  rm -rf build
+  # Bake a kernel release into the binary as the default experiment gate
+  # (patch 0019 reads this macro), so the low-latency policy holds with no
+  # environment.d profile. KWIN_LATENCY_GATE_KERNEL names the kernel that will
+  # be booted (kwin-latencyctl build --kernel sets it); the default is the
+  # build machine's running kernel. A kernel update still fails closed to
+  # stock behaviour until the package is rebuilt.
+  export CXXFLAGS="${CXXFLAGS-} -DKWIN_LATENCY_BAKED_KERNEL_RELEASE=\"\\\"${KWIN_LATENCY_GATE_KERNEL:-$(uname -r)}\\\"\""
+  cmake -B build -S $pkgname-$pkgver \
+    -DCMAKE_INSTALL_LIBEXECDIR=lib \
+    -DBUILD_TESTING=ON \
+    -DKWIN_BUILD_SCREENLOCKER=ON
+  cmake --build build
+
+  # rev16 shipped with KWIN_BUILD_SCREENLOCKER=OFF, which drops the
+  # KScreenLocker linkage from libkwin. On Wayland ksmserver defers locking to
+  # KWin, so nothing then registers org.freedesktop.ScreenSaver and both Meta+L
+  # and the "Lock" menu item silently do nothing. Fail the build instead.
+  # Read into a variable rather than piping: grep -q exits on first match, which
+  # SIGPIPEs objdump, and under `set -o pipefail` that fails the whole pipeline.
+  local headers
+  headers=$(objdump -p build/bin/libkwin.so.6)
+  if ! grep -q libKScreenLocker <<<"$headers"; then
+    echo "==> ERROR: libkwin.so.6 is missing libKScreenLocker; lock screen would be broken" >&2
+    return 1
+  fi
+}
+
+check() {
+  # Only the test functions that cover the patched colour paths run here:
+  # 0014 adds testSrgbLinearSegmentRoundtrip to testColorspaces, 0027 adds
+  # testNvidiaOutputLutReplacesGammaLut and testNvidiaOutputLutEncodesPq to
+  # testMockDrm, and 0030 adds testQueuedMergeTearing to it. All are pure
+  # computation. The other
+  # functions in these files are stock and depend on the machine: the
+  # testColorspaces OpenGL shader cases compare against the installed GPU
+  # driver, and the upstream testMockDrm cases open the real /dev/dri node
+  # (testModeGeneration(1440p) hung for the full 300 s QtTest limit under a
+  # live compositor on the 6.7.5-3.1 build). The offscreen platform lets the
+  # QGuiApplication tests start without a Wayland or X session. Working
+  # directories match the ctest entries (ecm_add_test sets them).
+  export QT_QPA_PLATFORM=offscreen
+  (cd build/autotests && ../bin/testColorspaces testSrgbLinearSegmentRoundtrip)
+  (cd build/autotests/drm && ../../bin/testMockDrm \
+    testNvidiaOutputLutReplacesGammaLut \
+    testNvidiaOutputLutEncodesPq \
+    testQueuedMergeTearing)
+}
+
+package() {
+  DESTDIR="$pkgdir" cmake --install build
+  setcap CAP_SYS_NICE=+ep "$pkgdir"/usr/bin/kwin_wayland
+  # Steam launch options need the per-game wrapper on PATH with no repo
+  # checkout, so the package carries it: kwin-latency-game -- %command%
+  install -Dm755 "$srcdir/kwin-latency-game" "$pkgdir/usr/bin/kwin-latency-game"
+  # alpm hooks that make the two silent-revert paths loud: a kernel upgrade
+  # that removes the gate kernel's modules, and any replacement of the kwin
+  # package. Package-owned so install and removal track the package itself.
+  install -Dm755 "$srcdir/kwin-latency-check-gate.sh" \
+    "$pkgdir/usr/lib/kwin-latency/check-gate.sh"
+  install -Dm644 "$srcdir/kwin-latency-kernel-gate.hook" \
+    "$pkgdir/usr/share/libalpm/hooks/kwin-latency-kernel-gate.hook"
+  install -Dm644 "$srcdir/kwin-latency-kwin-replaced.hook" \
+    "$pkgdir/usr/share/libalpm/hooks/kwin-latency-kwin-replaced.hook"
+}

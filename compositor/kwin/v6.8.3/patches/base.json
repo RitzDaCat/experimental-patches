@@ -1,0 +1,9 @@
+{
+  "archive": "https://download.kde.org/stable/plasma/6.8.3/kwin-6.8.3.tar.xz",
+  "archive_sha256": "fd5cb783f220ea4526a9afee2f72b582c3e87ef7f91b19bc5c7a6662ffe7fbdc",
+  "distribution_patches": [
+    "https://invent.kde.org/plasma/kwin/-/commit/19404161bc367b87b794361915b85a14c034ec63.patch",
+    "https://invent.kde.org/plasma/kwin/-/commit/47f038220448a57e3b071b9d1d70c835e7387128.patch"
+  ],
+  "scope": "SHA-256 of the files touched by the included patches after the distribution patches, not the entire source tree"
+}

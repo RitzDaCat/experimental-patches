@@ -1,0 +1,90 @@
+/*
+    SPDX-FileCopyrightText: 2026 RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
+
+    SPDX-License-Identifier: GPL-2.0-or-later
+*/
+
+#pragma once
+
+#include "kwin_export.h"
+
+#include <atomic>
+#include <chrono>
+
+namespace KWin::LatencyExperiment
+{
+
+/**
+ * True when the running kernel is the exact release the experiment is gated
+ * on: the release baked in at build time, or KWIN_COMPOSITOR_EXPERIMENT_KERNEL_RELEASE
+ * when set. Evaluated once; safe to call from any thread.
+ */
+KWIN_EXPORT bool kernelAllowed();
+
+/**
+ * True when bounded capture was requested with KWIN_LATENCY_CAPTURE=1 and the
+ * kernel gate passes. Evaluated once; safe to call from any thread.
+ */
+KWIN_EXPORT bool captureEnabled();
+
+/**
+ * Loads the policy from the environment and, once an Application with a config
+ * exists, from the kwinrc [LatencyExperiment] group with live reload.
+ * Main thread only; cheap after the first successful call.
+ */
+KWIN_EXPORT void ensureLoaded();
+
+/**
+ * The effective live policy: the kernel gate, the master switch and each knob
+ * are already combined, so readers never combine them. The main thread is the
+ * sole writer and the knobs are independent, so every access is relaxed.
+ */
+struct Policy
+{
+    std::atomic<int> schedulerMarginMode{0};
+    std::atomic<int> renderBudgetMode{0};
+    std::atomic<bool> vrrRepaintCoalescing{false};
+    std::atomic<int> schedulerMarginUs{1000};
+    std::atomic<bool> adaptiveSafetyMargin{false};
+    std::atomic<bool> tearingWithOtherPlanes{false};
+};
+
+KWIN_EXPORT extern Policy policy;
+
+// 0 = stock fixed allowance, 1 = shadow (learn but don't apply), 2 = adaptive.
+inline int schedulerMarginMode()
+{
+    return policy.schedulerMarginMode.load(std::memory_order_relaxed);
+}
+
+// 0 = stock render journal, 1 = shadow, 2 = adaptive budget.
+inline int renderBudgetMode()
+{
+    return policy.renderBudgetMode.load(std::memory_order_relaxed);
+}
+
+inline bool vrrRepaintCoalescing()
+{
+    return policy.vrrRepaintCoalescing.load(std::memory_order_relaxed);
+}
+
+inline std::chrono::nanoseconds schedulerMargin()
+{
+    return std::chrono::microseconds(policy.schedulerMarginUs.load(std::memory_order_relaxed));
+}
+
+// Learn the DRM commit allowance from page flip outcomes instead of adding a
+// fixed allowance to the vblank time.
+inline bool adaptiveSafetyMargin()
+{
+    return policy.adaptiveSafetyMargin.load(std::memory_order_relaxed);
+}
+
+// Keep the cursor and overlay planes enabled while the primary plane tears,
+// and commit their updates without tearing, instead of disabling them.
+inline bool tearingWithOtherPlanes()
+{
+    return policy.tearingWithOtherPlanes.load(std::memory_order_relaxed);
+}
+
+} // namespace KWin::LatencyExperiment

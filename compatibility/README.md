@@ -2,7 +2,7 @@
 
 Checked 2026-11-02 against public package listings and exact source
 identities. Kernel ports are available for CachyOS 7.3 and TJ development,
-and KWin is ported to 6.8.2. `current` in `index.json` means the newest series
+and KWin is ported to 6.8.3-2.1. `current` in `index.json` means the newest series
 in this collection; whether it fits the current distribution is tracked
 here.
 
@@ -13,7 +13,7 @@ here.
 | `tj-sched-ext` | TJ `for-next`, `f7008fb94ee0` | [for-next `series.all`](../kernel/sched-ext-tj/for-next/) | Strict apply; affected objects with proxy execution enabled |
 | `scx-cake` | Cake `1.2.2` in scx-scheds `1.1.4-1` | [Release identity](../scheduler/scx-cake/v1.2.2/) | Strict apply; Cargo manifest/lockfile identity matches |
 | `scx-cake-nightly` | Public nightly `ff4212ae14a3`, Cake `1.3.0` | [Nightly identity](../scheduler/scx-cake/nightly/) | Public pin refreshed; applies and builds |
-| `kwin` | `6.8.2-2.1` | [v6.8.2](../compositor/kwin/v6.8.2/) | Strict apply; patched KWin compiles and its patched-path tests pass; not packaged or run |
+| `kwin` | `6.8.3-2.1` | [v6.8.3](../compositor/kwin/v6.8.3/) | Strict apply; patched KWin compiles and its patched-path tests pass; not packaged or run |
 | `goxlr` | Package `1.2.4-3`, source `v1.2.4` | [v1.2.4](../audio/goxlr-utility/v1.2.4/) | Current source; complete series applies |
 | `wine-cachyos` | Branch `cachyos_11.0_release/dev`, `a872ee855be1` | [11.0 dev 2026-11-08](../wine/cachyos-11.0-20261108/) | Strict apply on fresh source; patches 1-6 and 8 built into proton-cachyos `0dc50634`; patches 1-5 measured on the 20261015 base, patch 7 on this base as a single DLL |
 | `mangohud` | Package `0.8.4-1.1`, source `v0.8.4` | [v0.8.4](../tools/mangohud/v0.8.4/) | Current source; complete series applies |
@@ -68,7 +68,7 @@ configs and build receipts under gitignored `artifacts/check-compatibility/`.
 
 - Kernel: [CachyOS 7.3.1-1 source](https://github.com/CachyOS/linux/tree/cachyos-7.3.1-1), [release](https://github.com/CachyOS/linux/releases/tag/cachyos-7.3.1-1), [znver4 packages](https://mirror.cachyos.org/repo/x86_64_v4/cachyos-znver4/).
 - TJ: [canonical source](https://git.kernel.org/pub/scm/linux/kernel/git/tj/sched_ext.git/) and [kernel.googlesource mirror](https://kernel.googlesource.com/pub/scm/linux/kernel/git/tj/sched_ext/). Branches and commits are explicit; default `master` is not substituted.
-- KWin/MangoHud: [optimized packages](https://mirror.cachyos.org/repo/x86_64_v4/cachyos-extra-znver4/), [KWin release](https://download.kde.org/stable/plasma/6.8.2/), [MangoHud v0.8.4](https://github.com/flightlessmango/MangoHud/tree/v0.8.4).
+- KWin/MangoHud: [optimized packages](https://mirror.cachyos.org/repo/x86_64_v4/cachyos-extra-znver4/), [KWin release](https://download.kde.org/stable/plasma/6.8.3/), [MangoHud v0.8.4](https://github.com/flightlessmango/MangoHud/tree/v0.8.4).
 - GoXLR: [CachyOS packages](https://mirror.cachyos.org/repo/x86_64/cachyos/) and [v1.2.4](https://github.com/GoXLR-on-Linux/goxlr-utility/tree/v1.2.4).
 - Wine: [wine-cachyos `cachyos_11.0_release/dev`](https://github.com/CachyOS/wine-cachyos/tree/cachyos_11.0_release/dev), the Wine pinned by [proton-cachyos `cachyos_11.0_release/dev`](https://github.com/CachyOS/proton-cachyos/tree/cachyos_11.0_release/dev).
 - Scheduler: [CachyOS recipe](https://github.com/CachyOS/CachyOS-PKGBUILDS/blob/master/scx/scx-scheds/scx-scheds/PKGBUILD), [scx v1.1.4](https://github.com/sched-ext/scx/tree/v1.1.4), [public nightly](https://github.com/RitzDaCat/scx/tree/RitzDaCat/scx_cake-nightly).
@@ -81,15 +81,18 @@ without a tag is checked against the nearest tag before it.
 ## KWin
 
 The series was ported to the exact 6.8.2 source as revision 26 and extended
-with 23 and 24 as revision 27, then 25 and 26 as revision 28, then 27 and 28 as revision 29. All 24
-patches apply in order with no fuzz.
-Patches 1/2 are upstream in 6.8 and were removed; 13 is obsolete because 6.8.2
+with 23 and 24 as revision 27, then 25 and 26 as revision 28, then 27 and 28
+as revision 29. Revision 29 moved to 6.8.3, revision 30 dropped 16, 21 and
+28 and added 29, and revision 31 moved to the 6.8.3-2.1 base and added 30.
+Arch and CachyOS 6.8.3-2 apply the upstream input fixes 1940416 and 47f0382;
+the package applies them first, and the 23 patches follow in order with no
+fuzz. The base hashes are those of the touched files after the two fixes.
+Patches 1/2 are upstream in 6.8 and were removed; 13 is obsolete because 6.8
 requests the DRM plane colour pipeline only with
-`KWIN_DRM_USE_COLOR_PIPELINE=1`, so the compensation in 16/21 stays opt-in
-through that switch. 15 is not ported; it waits for a benchmark on 6.8. The
-patched KWin compiles and its patched-path tests pass; no package has been
-built, installed or run. See the bundle's
-[6.8 review](../compositor/kwin/v6.8.2/docs/PATCH_REVIEW_6.8_2026-10-07.md),
+`KWIN_DRM_USE_COLOR_PIPELINE=1`. 15 is not ported; it waits for a benchmark
+on 6.8. The patched KWin compiles and its patched-path tests pass; no package
+has been built, installed or run. See the bundle's
+[6.8 review](../compositor/kwin/v6.8.3/docs/PATCH_REVIEW_6.8_2026-10-07.md),
 section 8.
 
 ## Organization
