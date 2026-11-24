@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Per-game opt-in for the KWin latency policy.
+# Per-game switch for the KWin latency policy.
 #
 # Usage: kwin-latency-game [--off] -- COMMAND [ARGS...]
-# Steam launch option: kwin-latency-game -- %command%
+# Steam launch option: kwin-latency-game --off -- %command%
 #
 # No environment variable can reach the compositor from here. kwin_wayland
 # starts at login and kwin_wayland_wrapper freezes its environment there, so a
@@ -23,8 +23,8 @@ CONFIG_KEY=Enabled
 
 # The value this run installs, and the value that was there before it did.
 # An empty PREVIOUS_VALUE means the key was absent, and absent restores as a
-# delete rather than as "false": absent is the revision 22 shipped default and
-# false is an explicit user override, and the two are not the same state to
+# delete rather than as "false": absent is the shipped default (on since
+# revision 32) and false is an explicit user override, and the two are not the same state to
 # read back later. Only keys this script writes are ever snapshotted or
 # restored, so a session-wide policy set through kwin-latencyctl survives a
 # game that only flips Enabled.
@@ -40,19 +40,19 @@ Per-game KWin latency policy for Steam launch options
 Usage: kwin-latency-game [--off] -- COMMAND [ARGS...]
 
 Options:
-  --off     Write Enabled=false for this command instead of true. For users who
-            opt in session-wide and want stock behavior for one title.
-  --on      Write Enabled=true (the default).
+  --off     Write Enabled=false for this command instead of true: stock
+            behavior for one title with a compatibility problem.
+  --on      Write Enabled=true (the default), for one title after "disable".
   -h        Show this help
 
 The prior value of the kwinrc LatencyExperiment/Enabled key is restored when
 COMMAND exits, including on crash or kill, and COMMAND's exit status is passed
 through unchanged. The one exception is SIGKILL of the wrapper itself, which
 no process can trap; after that, "kwin-latencyctl status" shows the leftover
-state and "kwin-latencyctl disable" clears it.
+state and "kwin-latencyctl enable" or "disable" sets it.
 
 Steam launch option:
-  kwin-latency-game -- %command%
+  kwin-latency-game --off -- %command%
 EOF
 }
 

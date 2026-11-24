@@ -186,21 +186,24 @@ cat <<'EOF'
 
 ==> Done. Reboot to start the new compositor.
 
-    Installing enabled nothing. Revision 22 and later ship opted out, so the
-    compositor you reboot into behaves exactly like stock until you opt in.
+    The reviewed policy is on. Revision 32 and later ship enabled, so the
+    compositor you reboot into runs every behaviour, as long as the baked
+    kernel gate matches the kernel you boot.
 
-    To opt in for the whole session:
+    If something misbehaves, turn the policy off for the whole session:
 
-        ./bin/kwin-latencyctl enable
+        ./bin/kwin-latencyctl disable
 
-    To opt in for one game only, put this in its Steam launch options:
+    Or for one game only, put this in its Steam launch options:
 
-        kwin-latency-game -- %command%
+        kwin-latency-game --off -- %command%
 
     That sets the policy for the title, restores the previous state when it
     exits -- crash or kill included -- and leaves the rest of the session alone.
+    Each behaviour also has its own key in the kwinrc LatencyExperiment group,
+    so a single one can be set to false.
 
-    Either way, confirm what is actually live:
+    Confirm what is actually live:
 
         ./bin/kwin-latencyctl status
 

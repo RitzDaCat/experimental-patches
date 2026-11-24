@@ -28,7 +28,10 @@ Revision 30 keeps the linear blend while the hardware cursor is visible
 (0029) and drops 0016, 0021 and 0028, whose match through NVIDIA's mandatory
 PQ stages ran RGB through the single channel tone-map LUT. Revision 31 applies
 the upstream input fixes 1940416 and 47f0382 first, as Arch and CachyOS do,
-and 0030 keeps the cursor plane enabled while a window tears.
+and 0030 keeps the cursor plane enabled while a window tears. Synced to
+revision 32 (`689199fe4ea6c623bc80b5fdbc08327772cd8487`) on 2026-11-24:
+0031 turns the policy on by default, `kwin-latencyctl disable` writes
+`Enabled=false`, and install, rollback and remove clear the overrides.
 The files required to build, verify, install, activate, compare, capture and
 recover are included in this directory. The development repository is not a
 tester dependency.

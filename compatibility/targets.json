@@ -327,7 +327,8 @@
         "0026-drm-learned-commit-allowance.patch": "e88407204abaa5ff60e20d4c1c6243de040c1517a07e246894c23e273bc15cc2",
         "0027-drm-nvidia-output-lut.patch": "751ef1eb3c52b2578d3f4dfc83e2c97178ebb694f2277ac1abe8dd9bb3ec9473",
         "0029-keep-linear-offload-with-cursor.patch": "7eff746a3505090b9417234ffc692486b91fb547f8ea8ecf012a3b539c9d8023",
-        "0030-drm-tearing-with-other-planes.patch": "6244572bbd4816c977b30c381b8dd2e3f5894553309c7aecf428a8a74b211aa9"
+        "0030-drm-tearing-with-other-planes.patch": "6244572bbd4816c977b30c381b8dd2e3f5894553309c7aecf428a8a74b211aa9",
+        "0031-default-latency-policy-on.patch": "789a038119328db465b7b47ddbe62ac823bf48b615e7144f680cffb38f5ebb09"
       }
     },
     {

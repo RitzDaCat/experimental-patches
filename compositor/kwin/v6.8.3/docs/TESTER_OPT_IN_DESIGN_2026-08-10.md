@@ -7,6 +7,12 @@
 > implemented; default-off plus live disable removes the failure it targeted
 > for policy state, so only a package that cannot start still needs the cached
 > rollback path. Change 5 is in the README recovery section.
+>
+> **Status 2026-11-24:** revision 32
+> (`patches/0031-default-latency-policy-on.patch`) reverses change 1's default:
+> the policy is on unless `Enabled=false`, so testers measure what they
+> installed. Live disable, one kwinrc key per behaviour and the exact-kernel
+> gate stay.
 
 Facts below come from `reference/patched-overlay/src/core/renderloop.cpp`,
 `bin/kwin-latencyctl`, `install.sh`, and

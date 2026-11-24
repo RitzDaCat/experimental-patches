@@ -35,8 +35,10 @@ Then build and install in one pass:
 
 Reboot afterwards. A Wayland compositor cannot be replaced in place.
 
-Installing changes nothing by itself. The policy ships opted out, and the
-compositor you reboot into behaves exactly like stock until you opt in.
+The policy ships enabled. The compositor you reboot into runs every behaviour,
+as long as the baked kernel gate matches the kernel you boot. To return to
+stock behaviour, run `./bin/kwin-latencyctl disable`, or set one behaviour's
+key in the kwinrc `[LatencyExperiment]` group to `false`.
 
 ## Verify before you measure
 
@@ -51,42 +53,43 @@ Read two lines, every time, and again after any system update:
   `./install.sh` to re-gate, or `./install.sh --kernel REL` to gate on an
   installed kernel you have not booted yet. A pacman hook also warns when a kernel or kwin
   update breaks this.
-- `Opt-in (kwinrc):` says whether the policy is live right now.
+- `Opt-in (kwinrc):` says whether the policy is on right now.
 
-## Activate for the whole session
-
-```bash
-./bin/kwin-latencyctl enable
-```
+## Switch it for the whole session
 
 ```bash
 ./bin/kwin-latencyctl disable
 ```
 
+```bash
+./bin/kwin-latencyctl enable
+```
+
 Both apply live through the compositor's config watcher -- no logout. `enable`
 is the single reviewed policy; there are no tuning knobs to sweep.
 
-## Activate per game from Steam
+## Switch it per game from Steam
 
-The package installs `kwin-latency-game` to `/usr/bin`. Set one game's launch
-options to:
+The package installs `kwin-latency-game` to `/usr/bin`. To run one game on
+stock behaviour, set its launch options to:
 
 ```text
-kwin-latency-game -- %command%
+kwin-latency-game --off -- %command%
 ```
 
-The policy turns on when the title starts and the previous state returns when
-it exits, crash included. In a session already opted in, `--off` forces stock
-for one title instead. Two limits: a SIGKILL of the wrapper itself skips the
-restore (`status` shows it, `disable` clears it), and Flatpak Steam cannot see
-the wrapper -- use native Steam, or prefix with `flatpak-spawn --host`.
+The policy turns off when the title starts and the previous state returns when
+it exits, crash included. After `disable`, `kwin-latency-game -- %command%`
+turns it on for one title instead. Two limits: a SIGKILL of the wrapper itself
+skips the restore (`status` shows it, `enable` or `disable` sets it), and
+Flatpak Steam cannot see the wrapper -- use native Steam, or prefix with
+`flatpak-spawn --host`.
 
 ## Run a fair comparison
 
 1. Pick one game scene you can repeat, with a fixed FPS cap and fixed display
    settings.
-2. Play it opted out, then opted in, in the same session. `enable` and
-   `disable` are live, so nothing else changes between runs.
+2. Play it with the policy disabled, then enabled, in the same session.
+   `enable` and `disable` are live, so nothing else changes between runs.
 3. Do not change monitor mode, HDR, VRR, or the game's settings between runs.
 4. Note what you felt before you look at any numbers. Swapping the order of
    runs between sessions guards against expectation.

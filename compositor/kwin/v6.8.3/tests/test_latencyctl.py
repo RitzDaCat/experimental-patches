@@ -163,8 +163,8 @@ class LatencyControlTest(unittest.TestCase):
     def test_help_documents_the_opt_in_model_and_the_per_game_wrapper(self):
         output = self.run_ctl("help").stdout
         self.assertIn("game [--off] -- CMD", output)
-        self.assertIn("kwin-latency-game -- %command%", output)
-        self.assertIn("defaults OFF", output)
+        self.assertIn("kwin-latency-game --off -- %command%", output)
+        self.assertIn("defaults ON", output)
         self.assertIn("LatencyExperiment", output)
 
     def test_enable_dry_run_writes_the_live_kwinrc_opt_in(self):
@@ -208,7 +208,9 @@ class LatencyControlTest(unittest.TestCase):
                 output,
             )
 
-    def test_disable_dry_run_removes_every_kwinrc_key(self):
+    def test_disable_dry_run_writes_enabled_false(self):
+        # The policy defaults on, so deleting the group alone would leave it
+        # enabled: disable has to clear the overrides and then write false.
         with tempfile.TemporaryDirectory() as directory:
             config_home = Path(directory)
             output = self.run_ctl(
@@ -229,6 +231,15 @@ class LatencyControlTest(unittest.TestCase):
                     f"--key {key} --notify --delete",
                     output,
                 )
+            disabled = (
+                "DRY RUN: kwriteconfig6 --file kwinrc --group LatencyExperiment "
+                "--key Enabled --notify false"
+            )
+            self.assertIn(disabled, output)
+            self.assertGreater(
+                output.index(disabled),
+                output.index("--key Enabled --notify --delete"),
+            )
             # Deletion is a mutation, so --dry-run must not have performed it.
             self.assertFalse((config_home / "argv.log").exists())
 
@@ -239,8 +250,8 @@ class LatencyControlTest(unittest.TestCase):
                 "status", config_home=config_home, stub_kconfig=config_home
             ).stdout
             self.assertIn(
-                "Opt-in (kwinrc):  disabled (stock policy; key absent, "
-                "revision 22 defaults off)",
+                "Opt-in (kwinrc):  enabled (key absent; revision 32+ defaults "
+                "on, revisions 22-31 off)",
                 output,
             )
             for key in ("Enabled", "SchedulerMarginMode", "SchedulerMarginUs"):
@@ -252,6 +263,12 @@ class LatencyControlTest(unittest.TestCase):
             ).stdout
             self.assertIn("Opt-in (kwinrc):  enabled", enabled)
             self.assertIn("  LatencyExperiment/Enabled: true", enabled)
+
+            (config_home / "state" / "Enabled").write_text("false")
+            disabled = self.run_ctl(
+                "status", config_home=config_home, stub_kconfig=config_home
+            ).stdout
+            self.assertIn("Opt-in (kwinrc):  disabled (stock policy)", disabled)
 
     def test_status_survives_a_machine_without_the_kconfig_tools(self):
         script = CTL.read_text()
@@ -265,11 +282,21 @@ class LatencyControlTest(unittest.TestCase):
         self.assertLess(script.index("== game ]]"), script.index("filtered=()"))
         self.assertIn('exec "$GAME_WRAPPER" "$@"', script)
 
-    def test_install_message_teaches_the_opt_in_model(self):
+    def test_install_message_teaches_the_default_on_model(self):
         installer = (ROOT / "install.sh").read_text()
-        self.assertIn("Installing enabled nothing", installer)
-        self.assertIn("./bin/kwin-latencyctl enable", installer)
-        self.assertIn("kwin-latency-game -- %command%", installer)
+        self.assertIn("The reviewed policy is on", installer)
+        self.assertIn("./bin/kwin-latencyctl disable", installer)
+        self.assertIn("kwin-latency-game --off -- %command%", installer)
+
+    def test_install_and_rollback_never_write_enabled_false(self):
+        # Writing false here would leave a reinstalled package switched off.
+        script = CTL.read_text()
+        install = script[script.index("install_command() {"):script.index("enable_command() {")]
+        self.assertNotIn("disable_policy", install)
+        self.assertIn("clear_policy", install)
+        self.assertIn("kwinrc_delete_group", install)
+        recovery = script[script.index("rollback_command() {"):]
+        self.assertNotIn("disable_policy", recovery[:recovery.index("# \"game\" is a passthrough")])
 
     def test_install_step_receives_the_named_kernel(self):
         # Without it the install step printed the running kernel as the

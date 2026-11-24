@@ -62,7 +62,7 @@ bool captureEnabled()
 // documented keeps working unchanged. None of them is read on a frame path.
 struct EnvironmentDefaults
 {
-    bool enabled = environmentVariableIntValue("KWIN_LATENCY_EXPERIMENT").value_or(0) == 1;
+    bool enabled = environmentVariableIntValue("KWIN_LATENCY_EXPERIMENT").value_or(1) == 1;
     int schedulerMarginUs = std::clamp(environmentVariableIntValue("KWIN_COMPOSITOR_SCHEDULING_MARGIN_US").value_or(1000), 0, 10'000);
     int schedulerMarginMode = std::clamp(environmentVariableIntValue("KWIN_ADAPTIVE_COMPOSITOR_MARGIN").value_or(2), 0, 2);
     int renderBudgetMode = std::clamp(environmentVariableIntValue("KWIN_ADAPTIVE_RENDER_BUDGET").value_or(2), 0, 2);
@@ -91,10 +91,11 @@ static void apply(bool enabled, int schedulerMarginMode, int renderBudgetMode, b
     policy.adaptiveSafetyMargin.store(active && adaptiveSafetyMargin, std::memory_order_relaxed);
     policy.tearingWithOtherPlanes.store(active && tearingWithOtherPlanes, std::memory_order_relaxed);
 
-    // A default-off build makes "I installed it and saw no difference" the most
-    // common tester report, so the active policy has to be stated rather than
-    // inferred. This runs on policy application only, never on a frame path.
-    qCDebug(KWIN_CORE, "Latency experiment policy: active=%d (kernel gate=%d, opt-in=%d), margin mode=%d, budget mode=%d, vrr coalescing=%d, margin=%dus, adaptive drm safety margin=%d, tearing with other planes=%d",
+    // "I installed it and saw no difference" is the report a kernel mismatch or
+    // an Enabled=false override produces, so the active policy has to be stated
+    // rather than inferred. This runs on policy application only, never on a
+    // frame path.
+    qCDebug(KWIN_CORE, "Latency experiment policy: active=%d (kernel gate=%d, enabled=%d), margin mode=%d, budget mode=%d, vrr coalescing=%d, margin=%dus, adaptive drm safety margin=%d, tearing with other planes=%d",
             active ? 1 : 0, kernelAllowed() ? 1 : 0, enabled ? 1 : 0,
             LatencyExperiment::schedulerMarginMode(), LatencyExperiment::renderBudgetMode(), LatencyExperiment::vrrRepaintCoalescing() ? 1 : 0,
             policy.schedulerMarginUs.load(std::memory_order_relaxed), LatencyExperiment::adaptiveSafetyMargin() ? 1 : 0,

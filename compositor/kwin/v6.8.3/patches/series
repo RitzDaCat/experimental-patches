@@ -21,3 +21,4 @@
 0027-drm-nvidia-output-lut.patch
 0029-keep-linear-offload-with-cursor.patch
 0030-drm-tearing-with-other-planes.patch
+0031-default-latency-policy-on.patch

@@ -2,11 +2,11 @@
 
 Current target: KWin 6.8.3-2.1. The series applies with no fuzz and the
 patched KWin compiles and passes its patched-path tests; no package has been
-built, installed or run yet (revision 31). See the
+built, installed or run yet (revision 32). See the
 [compatibility matrix](../../compatibility/).
 
-The complete [KWin 6.8.3 bundle](v6.8.3/) is included here: all 23 patches,
-the Arch package recipe, installer, opt-in and per-game wrappers, capture tools,
+The complete [KWin 6.8.3 bundle](v6.8.3/) is included here: all 24 patches,
+the Arch package recipe, installer, policy switch and per-game wrappers, capture tools,
 tests and source references. No private repository is needed.
 
 Use the bundled installer and [tester guide](v6.8.3/TESTING.md). They preserve
@@ -30,9 +30,10 @@ cd compositor/kwin/v6.8.3
 ```
 
 Installation replaces KWin. Restart the desktop afterward, then verify the
-kernel gate and opt-in state with `status`. The experiment defaults off;
-enable it per game with `kwin-latency-game -- %command%`, or use the guide's
-session-wide opt-in. Confirm the active/off state in every comparison arm.
+kernel gate and policy state with `status`. Since revision 32 the experiment
+defaults on. If one game misbehaves, run it on stock policy with
+`kwin-latency-game --off -- %command%`, or use the guide's session-wide
+switch. Confirm the active/off state in every comparison arm.
 
 For a working desktop, `./bin/kwin-latencyctl disable` restores stock policy;
 `rollback` restores a stock package. If the desktop does not start, use a text

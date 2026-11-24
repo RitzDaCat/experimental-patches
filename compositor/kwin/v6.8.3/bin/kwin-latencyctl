@@ -58,13 +58,13 @@ Usage: ./bin/kwin-latencyctl [--dry-run] [--yes] COMMAND [OPTIONS]
 
 Commands:
   status                  Show installed, candidate, kernel-gate, and live state
-  install [OPTIONS]       Install the candidate; installing enables nothing
-  enable [--kernel REL]   Opt in to the one reviewed low-latency policy
-  esports [--kernel REL]  Opt in to the esports policy (active adaptive render budget)
-  game [--off] -- CMD     Opt in for one command only, then restore (Steam)
+  install [OPTIONS]       Install the candidate with the reviewed policy on
+  enable [--kernel REL]   Turn the one reviewed low-latency policy back on
+  esports [--kernel REL]  Turn on the esports policy (active adaptive render budget)
+  game [--off] -- CMD     Set the policy for one command only, then restore (Steam)
   capture-on [OPTIONS]    Enable bounded tracing for the next KWin session
   capture-off [OPTIONS]   Return to the lowest-overhead reviewed policy
-  disable                 Opt back out; remove all project configuration
+  disable                 Write Enabled=false: stock policy, live now
   test [--source-only]     Verify models, graphs, source overlay; optionally package
   snapshot [LABEL]        Save read-only system and display evidence
   trace [LABEL]           Measure precision timing plus isolated state sampling
@@ -91,19 +91,19 @@ Global options:
   --dry-run               Print mutations without executing them
   --yes                   Skip confirmation prompts
 
-Opt-in model (revision 22 and later):
-  The compositor defaults OFF. Installing the package changes nothing until you
-  opt in, and the exact-kernel gate still has to match or the policy fails
-  closed to stock. "enable" and "esports" opt in by writing the kwinrc group
-  LatencyExperiment with --notify, which a revision 22 compositor applies to
-  the running session immediately; older revisions apply it at the next login.
-  "disable" removes the group and opts back out. "status" prints the resulting
-  state on one line.
+Policy switch (revision 32 and later):
+  The compositor defaults ON. Installing the package runs the reviewed policy,
+  as long as the exact-kernel gate matches; any other kernel fails closed to
+  stock. Every behaviour keeps its kwinrc key in the LatencyExperiment group,
+  so one with a compatibility problem can be set to false on its own.
+  "disable" writes Enabled=false with --notify, which the running compositor
+  applies immediately; "enable" and "esports" write Enabled=true. "status"
+  prints the resulting state on one line. Revisions 22 to 31 defaulted off.
 
-Per-game opt-in:
-  Add this to a Steam title's launch options to opt in for that title only:
+Per-game policy:
+  Add this to a Steam title's launch options to run one title on stock policy:
 
-      kwin-latency-game -- %command%
+      kwin-latency-game --off -- %command%
 
   Before the package installs that wrapper, the same thing runs from this repo:
 
@@ -315,6 +315,11 @@ verify_candidate_features() {
     (( revision >= 31 )) || return 0
     require_marker "$strings_file" exact 'KWIN_TEARING_WITH_OTHER_PLANES' \
         "package lacks the revision 31 tearing with the cursor plane"
+    (( revision >= 32 )) || return 0
+    # Revision 32 defaults the policy on. The default is a number, invisible to
+    # strings, so gate on the policy log line that the same patch renames.
+    require_marker "$strings_file" substring '(kernel gate=%d, enabled=%d)' \
+        "package lacks the revision 32 default-on policy"
 }
 
 # Refuse to hand pacman anything that is not the package this project promoted.
@@ -505,7 +510,9 @@ capture_policy() {
     write_policy "$kernel" "$capture"
 }
 
-disable_policy() {
+# Remove every project override, so the compiled defaults apply: the policy on,
+# behind the baked kernel gate.
+clear_policy() {
     backup_profile
     if [[ -e $PROFILE ]]; then
         run rm -f "$PROFILE"
@@ -513,13 +520,17 @@ disable_policy() {
         note "No project profile is installed."
     fi
     clear_manager_environment
-    # Opting out has to clear the live layer too, or the session keeps running
-    # the policy whose profile was just deleted.
     kwinrc_delete_group
-    note "Project overrides removed; no environment.d profile is installed."
-    note "Opt-in (kwinrc):  removed; the compositor is back on stock policy."
-    note "On revision 22+ opted out means stock behavior, and the kwinrc change is live now."
-    note "The environment.d removal itself reaches KWin at the next full logout/login."
+    note "Project overrides removed; the compiled defaults apply."
+    note "The environment.d removal reaches KWin at the next full logout/login."
+}
+
+# The policy defaults on, so an absent group means enabled. Disabling has to
+# write Enabled=false; deleting the group would turn it back on.
+disable_policy() {
+    clear_policy
+    kwinrc_write Enabled false
+    note "Opt-in (kwinrc):  disabled; the compositor is back on stock policy."
     note "To remove the patched package entirely, run 'rollback'."
     note_kwinrc_effect
 }
@@ -530,9 +541,9 @@ profile_value() {
     awk -F= -v key="$key" '$1 == key { print substr($0, index($0, "=") + 1); exit }' "$PROFILE"
 }
 
-# Section 6 of the tester opt-in design: with the default off, "I saw no
-# difference" is the most common report and is indistinguishable from "the
-# patches do not work" unless state is unmissable. So print the policy as one
+# Section 6 of the tester opt-in design: "I saw no difference" is
+# indistinguishable from "the patches do not work" unless state is
+# unmissable. So print the policy as one
 # unambiguous line, then the raw group so a mislabelled report is detectable.
 kwinrc_status() {
     local enabled key value
@@ -544,7 +555,7 @@ kwinrc_status() {
     case $enabled in
         true|1) note "Opt-in (kwinrc):  enabled" ;;
         false|0) note "Opt-in (kwinrc):  disabled (stock policy)" ;;
-        "") note "Opt-in (kwinrc):  disabled (stock policy; key absent, revision 22 defaults off)" ;;
+        "") note "Opt-in (kwinrc):  enabled (key absent; revision 32+ defaults on, revisions 22-31 off)" ;;
         *) note "Opt-in (kwinrc):  unreadable value '$enabled' (treated as disabled)" ;;
     esac
     for key in "${kwinrc_keys[@]}"; do
@@ -649,10 +660,13 @@ install_command() {
     run sudo pacman -U "$package"
     if [[ $capture == 1 || $kernel_explicit == 1 ]]; then
         write_policy "$kernel" "$capture"
+        # A leftover Enabled=false from an earlier "disable" would keep the
+        # policy this install enables off.
+        kwinrc_delete_group
     else
         # Revision 20+ bakes the gate and the low-latency defaults into the
         # binary; a plain install needs no environment.d profile at all.
-        disable_policy
+        clear_policy
     fi
 }
 
@@ -666,8 +680,8 @@ enable_command() {
         esac
     done
     enable_policy "$kernel"
-    # Revision 22 ships opted out. The profile above is the boot-time default;
-    # this is the opt-in the running compositor actually reads.
+    # The profile above is the boot-time default; this is the switch the
+    # running compositor actually reads, and it overrides an earlier disable.
     kwinrc_write Enabled true
     note "Opt-in (kwinrc):  enabled"
     note_kwinrc_effect
@@ -1011,14 +1025,14 @@ build_command() {
 
 rollback_command() {
     confirm "Disable experiments and restore signed repository KWin?"
-    disable_policy
+    clear_policy
     run sudo pacman -S kwin
     note "Repository rollback staged. Reboot or fully log out/in to start the restored compositor."
 }
 
 remove_command() {
     confirm "Disable this experiment and reinstall repository KWin?"
-    disable_policy
+    clear_policy
     run sudo pacman -S kwin
     note "Repository KWin restoration staged. Reboot or fully log out/in."
 }

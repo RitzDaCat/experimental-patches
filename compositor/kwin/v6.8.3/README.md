@@ -21,7 +21,7 @@ project replaces that allowance with a reserve learned per output and per
 presentation path, so the compositor stops overshooting and can be scheduled
 later.
 
-Revision 31 is on KWin 6.8.3-2.1. It builds and its patched-path tests
+Revision 32 is on KWin 6.8.3-2.1. It builds and its patched-path tests
 pass, but it has not been installed or validated on hardware yet; the last
 validated release is revision 25 on KWin 6.7.5 (`artifacts/RELEASE`).
 
@@ -73,13 +73,14 @@ Confirm after the restart.
 ./bin/kwin-latencyctl status
 ```
 
-Since revision 22 the install changes nothing by itself: the policy is
-opt-in and off by default. Turn it on per game (next section) or
-session-wide. Both apply live, with no logout.
+Since revision 32 the policy is on by default: the install runs every
+behaviour, as long as the baked kernel gate matches. If something misbehaves,
+turn it off per game (next section) or session-wide. Both apply live, with no
+logout.
 
 ```bash
-./bin/kwin-latencyctl enable    # session-wide, persists across reboots
-./bin/kwin-latencyctl disable   # back to stock policy, also live
+./bin/kwin-latencyctl disable   # back to stock policy, persists across reboots
+./bin/kwin-latencyctl enable    # back on, also live
 ```
 
 ## Per-game toggling from Steam
@@ -88,17 +89,20 @@ The package installs `kwin-latency-game` into `/usr/bin`. In Steam, set a
 game's launch options to:
 
 ```text
-kwin-latency-game -- %command%
+kwin-latency-game --off -- %command%
 ```
 
-The wrapper enables the low-latency policy when the game starts and restores
+The wrapper turns the low-latency policy off when the game starts and restores
 the exact previous state when it exits, including on a crash or a kill. It
 writes the `[LatencyExperiment]` group in `kwinrc` with change notification,
 and the compositor picks the change up live through `KConfigWatcher` -- no
 restart, no logout.
 
-Two limits. SIGKILL cannot be trapped, so a killed wrapper leaves the policy
-enabled; `./bin/kwin-latencyctl status` shows it and `disable` clears it. And
+Without `--off` it turns the policy on for one game after `disable`.
+
+Two limits. SIGKILL cannot be trapped, so a killed wrapper leaves its setting
+behind; `./bin/kwin-latencyctl status` shows it, and `enable` or `disable`
+sets it. And
 Flatpak Steam cannot see `/usr/bin` or the host `kwinrc`, so the wrapper works
 from native Steam only. On Flatpak, prefix it with `flatpak-spawn --host`.
 
@@ -150,7 +154,7 @@ Run it from the repository root, or prefix the path with wherever you cloned the
 
 ## What this project changes
 
-Twenty behaviours across twenty-three patches, in `patches/` order. Patch
+Twenty-one behaviours across twenty-four patches, in `patches/` order. Patch
 numbers are stable IDs: 0001/0002 (the timerfd wakeup) are part of KWin 6.8,
 0013 is obsolete in 6.8, and 0015 waits for a benchmark on 6.8. 0025 moves the
 kernel gate and the runtime policy into one module and changes no behaviour.
@@ -231,6 +235,10 @@ Colour pipeline and direct scanout
     a commit that updates another plane is presented without tearing, and
     every other frame tears. kwinrc key `TearingWithOtherPlanes`; boot-time
     default `KWIN_TEARING_WITH_OTHER_PLANES=1`.
+28. Turns the policy on by default (revision 32), reversing the default of
+    item 18. An installed package runs every behaviour above once the kernel
+    gate matches. `Enabled=false`, or `false` for one behaviour's own key,
+    returns the stock policy live, for a tester with a compatibility problem.
 
 Observation
 
@@ -264,13 +272,14 @@ flowchart LR
     W -. "shadow or live" .-> A
 ```
 
-## One reviewed policy, opt-in
+## One reviewed policy, on by default
 
-No preset matrix and no tuning menu. Since revision 22 the reviewed policy is
-compiled into the package but inactive until a tester opts in, per game or
-per session. Opting in and out applies live through `kwinrc`.
+No preset matrix and no tuning menu. Since revision 32 the reviewed policy is
+compiled into the package and on by default; revisions 22 to 31 shipped it
+off. Turning it off and on, per game or per session, applies live through
+`kwinrc`.
 
-| Component | State while opted in | State while off |
+| Component | State while on | State while off |
 | --- | --- | --- |
 | Absolute timerfd wakeup | On (stock in KWin 6.8) | On (stock in KWin 6.8) |
 | Per-output, per-path wake reserve | Adaptive | Stock fixed 1 ms allowance |
@@ -289,12 +298,13 @@ Two conditions must both hold before any policy value changes:
 
 1. The kernel release baked in at build time must exactly equal `uname -r`
    when KWin starts; `KWIN_COMPOSITOR_EXPERIMENT_KERNEL_RELEASE` overrides it.
-2. The opt-in must be on: `Enabled=true` in the `[LatencyExperiment]` group of
-   `kwinrc`, or the boot-time default `KWIN_LATENCY_EXPERIMENT=1`.
+2. The policy must be on: `Enabled` in the `[LatencyExperiment]` group of
+   `kwinrc`, which defaults to the boot-time `KWIN_LATENCY_EXPERIMENT`, itself
+   on unless set to `0`.
 
 A kernel mismatch uses stock KWin 6.8.3 behaviour throughout: the fixed
 scheduler allowance, stock render prediction, stock VRR fallback, and no
-experiment telemetry. A missing opt-in keeps the stock policy values.
+experiment telemetry. `Enabled=false` keeps the stock policy values.
 
 That makes a differently versioned LTS or recovery kernel a fail-closed path. It
 does not replace the need to preserve a known-good KWin package.
@@ -336,7 +346,7 @@ IRQ deltas, plus `summary.md` and `summary.json`. See
 scheduler, PipeWire, and DRM evidence under `artifacts/results/` without
 enabling any hot-path telemetry.
 
-`enable` and `esports` write both the live `kwinrc` opt-in and an
+`enable` and `esports` write both the live `kwinrc` switch and an
 `environment.d` profile of boot-time defaults. `esports` additionally pins the
 adaptive render budget to its active mode:
 
