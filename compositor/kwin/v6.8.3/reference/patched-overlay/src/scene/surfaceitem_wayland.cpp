@@ -7,6 +7,7 @@
 #include "scene/surfaceitem_wayland.h"
 #include "core/backendoutput.h"
 #include "core/drmdevice.h"
+#include "core/outputlayer.h"
 #include "core/renderbackend.h"
 #include "cursor.h"
 #include "scene/scene.h"
@@ -287,9 +288,11 @@ bool SurfaceItemWayland::isCompositedElsewhere(RenderView *primary)
             break;
         }
     }
+    // The view whose layer scans this item out doesn't composite it.
     const QList<RenderView *> views = scene()->views();
     return std::ranges::any_of(views, [this, primary](RenderView *view) {
-        return view != primary && view->shouldRenderItem(this) && !paintedDeviceArea(view, rect()).isEmpty();
+        return view != primary && (!view->layer() || view->layer()->presentedDirectScanoutItem() != this)
+            && view->shouldRenderItem(this) && !paintedDeviceArea(view, rect()).isEmpty();
     });
 }
 

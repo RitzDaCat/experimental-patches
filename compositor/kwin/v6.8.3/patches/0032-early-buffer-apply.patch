@@ -1,4 +1,4 @@
-From d7aa3be1a0420d2029be96c2d4ceb42d72707565 Mon Sep 17 00:00:00 2001
+From 39567cae38c612edf0b65c11579c5b7bdaf8d90c Mon Sep 17 00:00:00 2001
 From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
 Date: Wed, 25 Nov 2026 21:11:59 -0600
 Subject: [PATCH] wayland: apply a scanout buffer before its acquire fence
@@ -57,14 +57,14 @@ KWIN_EARLY_BUFFER_APPLY=1. false restores the stock behaviour live.
  src/core/latencyexperiment.h                 | 10 +++
  src/core/outputlayer.cpp                     |  2 +-
  src/core/outputlayer.h                       |  8 +-
- src/scene/surfaceitem_wayland.cpp            | 42 ++++++++-
+ src/scene/surfaceitem_wayland.cpp            | 45 +++++++++-
  src/scene/surfaceitem_wayland.h              |  1 +
  src/wayland/surface.cpp                      | 20 ++++-
  src/wayland/surface.h                        | 18 ++++
  src/wayland/surface_p.h                      |  4 +
  src/wayland/transaction.cpp                  | 29 ++++++-
  src/wayland/transaction.h                    |  1 +
- 24 files changed, 419 insertions(+), 56 deletions(-)
+ 24 files changed, 422 insertions(+), 56 deletions(-)
 
 diff --git a/src/backends/drm/drm_buffer.cpp b/src/backends/drm/drm_buffer.cpp
 index 0465da23a4..cb905f94fa 100644
@@ -811,12 +811,14 @@ index 9b512911d5..067026d735 100644
       * Returns the item whose buffer is presented directly by display hardware.
       */
 diff --git a/src/scene/surfaceitem_wayland.cpp b/src/scene/surfaceitem_wayland.cpp
-index 705da2af11..20aaf8e480 100644
+index 705da2af11..c97c58d3a7 100644
 --- a/src/scene/surfaceitem_wayland.cpp
 +++ b/src/scene/surfaceitem_wayland.cpp
-@@ -8,7 +8,9 @@
+@@ -7,8 +7,11 @@
+ #include "scene/surfaceitem_wayland.h"
  #include "core/backendoutput.h"
  #include "core/drmdevice.h"
++#include "core/outputlayer.h"
  #include "core/renderbackend.h"
 +#include "cursor.h"
  #include "scene/scene.h"
@@ -824,7 +826,7 @@ index 705da2af11..20aaf8e480 100644
  #include "texture.h"
  #include "wayland/linuxdmabufv1clientbuffer.h"
  #include "wayland/subcompositor.h"
-@@ -43,6 +45,13 @@ SurfaceItemWayland::SurfaceItemWayland(SurfaceInterface *surface, Item *parent)
+@@ -43,6 +46,13 @@ SurfaceItemWayland::SurfaceItemWayland(SurfaceInterface *surface, Item *parent)
              this, &SurfaceItemWayland::addDamage);
      connect(surface, &SurfaceInterface::childSubSurfaceRemoved,
              this, &SurfaceItemWayland::handleChildSubSurfaceRemoved);
@@ -838,7 +840,7 @@ index 705da2af11..20aaf8e480 100644
      connect(surface, &SurfaceInterface::colorDescriptionChanged,
              this, &SurfaceItemWayland::handleColorDescriptionChanged);
      connect(surface, &SurfaceInterface::presentationModeHintChanged,
-@@ -68,7 +77,7 @@ SurfaceItemWayland::SurfaceItemWayland(SurfaceInterface *surface, Item *parent)
+@@ -68,7 +78,7 @@ SurfaceItemWayland::SurfaceItemWayland(SurfaceInterface *surface, Item *parent)
      setDestinationSize(surface->size());
      setBufferTransform(surface->bufferTransform());
      setBufferSourceBox(surface->bufferSourceBox());
@@ -847,7 +849,7 @@ index 705da2af11..20aaf8e480 100644
      m_bufferReleasePoint = m_surface->bufferReleasePoint();
      setColorDescription(surface->colorDescription());
      setRenderingIntent(surface->renderingIntent());
-@@ -101,7 +110,7 @@ void SurfaceItemWayland::handleSurfaceSizeChanged()
+@@ -101,7 +111,7 @@ void SurfaceItemWayland::handleSurfaceSizeChanged()
  
  void SurfaceItemWayland::handleBufferChanged()
  {
@@ -856,7 +858,7 @@ index 705da2af11..20aaf8e480 100644
  }
  
  void SurfaceItemWayland::handleBufferSourceBoxChanged()
-@@ -264,6 +273,26 @@ void SurfaceItemWayland::handlePrepareFrame(SceneView *view, std::chrono::nanose
+@@ -264,6 +274,28 @@ void SurfaceItemWayland::handlePrepareFrame(SceneView *view, std::chrono::nanose
      m_surface->tryApplyState(timestamp);
  }
  
@@ -874,16 +876,18 @@ index 705da2af11..20aaf8e480 100644
 +            break;
 +        }
 +    }
++    // The view whose layer scans this item out doesn't composite it.
 +    const QList<RenderView *> views = scene()->views();
 +    return std::ranges::any_of(views, [this, primary](RenderView *view) {
-+        return view != primary && view->shouldRenderItem(this) && !paintedDeviceArea(view, rect()).isEmpty();
++        return view != primary && (!view->layer() || view->layer()->presentedDirectScanoutItem() != this)
++            && view->shouldRenderItem(this) && !paintedDeviceArea(view, rect()).isEmpty();
 +    });
 +}
 +
  void SurfaceItemWayland::handleFramePainted(SceneView *view, LogicalOutput *output, OutputFrame *frame, std::chrono::milliseconds timestamp)
  {
      if (!m_surface) {
-@@ -274,12 +303,19 @@ void SurfaceItemWayland::handleFramePainted(SceneView *view, LogicalOutput *outp
+@@ -274,12 +306,19 @@ void SurfaceItemWayland::handleFramePainted(SceneView *view, LogicalOutput *outp
      // applications don't react to configure events without this.
      m_surface->frameRendered(timestamp.count());
      if (view != primaryView()) {
