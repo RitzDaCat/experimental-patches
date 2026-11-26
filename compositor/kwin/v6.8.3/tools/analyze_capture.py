@@ -310,6 +310,8 @@ def analyze_drm(path: Path, bounds: tuple[int, int] | None) -> dict:
         "queue_age": distribution(integers(rows, "queue_age_ns")),
         "queue_to_submit": distribution(differences(rows, "submit_start_ns", "queued_ns")),
         "submit_to_pageflip": distribution(differences(rows, "pageflip_timestamp_ns", "submit_end_ns")),
+        "buffer_ready_to_submit": distribution(differences(rows, "submit_start_ns", "buffer_ready_ns")),
+        "buffer_ready_to_pageflip": distribution(differences(rows, "pageflip_timestamp_ns", "buffer_ready_ns")),
         "pageflip_to_callback": distribution(differences(rows, "callback_ns", "pageflip_timestamp_ns")),
         "target_error": distribution(differences(
             rows, "pageflip_timestamp_ns", "target_ns", nonnegative=False
@@ -572,6 +574,8 @@ def render_markdown(report: dict) -> str:
             f"- Queue age p99: {format_ns(item['queue_age']['p99_ns'])}",
             f"- Queue-to-submit p99: {format_ns(item['queue_to_submit']['p99_ns'])}",
             f"- Submit-to-pageflip p50/p95/p99: {format_ns(item['submit_to_pageflip']['p50_ns'])} / {format_ns(item['submit_to_pageflip']['p95_ns'])} / {format_ns(item['submit_to_pageflip']['p99_ns'])}",
+            f"- Buffer-ready-to-submit p50/p99: {format_ns(item['buffer_ready_to_submit']['p50_ns'])} / {format_ns(item['buffer_ready_to_submit']['p99_ns'])}",
+            f"- Buffer-ready-to-pageflip p50/p99: {format_ns(item['buffer_ready_to_pageflip']['p50_ns'])} / {format_ns(item['buffer_ready_to_pageflip']['p99_ns'])}",
             f"- Pageflip-event-to-callback p99: {format_ns(item['pageflip_to_callback']['p99_ns'])}",
             f"- Callback-after-submit p99: {format_ns(item['callback_after_submit']['p99_ns'])}",
             f"- Readiness retries / max queue depth: {item['readiness_retries']} / {item['max_queue_depth']}", "",

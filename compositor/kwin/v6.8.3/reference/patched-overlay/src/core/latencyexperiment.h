@@ -47,6 +47,7 @@ struct Policy
     std::atomic<int> schedulerMarginUs{1000};
     std::atomic<bool> adaptiveSafetyMargin{false};
     std::atomic<bool> tearingWithOtherPlanes{false};
+    std::atomic<bool> earlyBufferApply{false};
 };
 
 KWIN_EXPORT extern Policy policy;
@@ -85,6 +86,15 @@ inline bool adaptiveSafetyMargin()
 inline bool tearingWithOtherPlanes()
 {
     return policy.tearingWithOtherPlanes.load(std::memory_order_relaxed);
+}
+
+// Apply a buffer from a surface that was last presented zero-copy before its
+// acquire point signals, and let the fence travel with the buffer instead. The
+// DRM commit thread then sleeps on buffer fences rather than checking every
+// 50us while it tears or runs VRR.
+inline bool earlyBufferApply()
+{
+    return policy.earlyBufferApply.load(std::memory_order_relaxed);
 }
 
 } // namespace KWin::LatencyExperiment

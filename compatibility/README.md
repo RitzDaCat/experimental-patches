@@ -84,9 +84,10 @@ The series was ported to the exact 6.8.2 source as revision 26 and extended
 with 23 and 24 as revision 27, then 25 and 26 as revision 28, then 27 and 28
 as revision 29. Revision 29 moved to 6.8.3, revision 30 dropped 16, 21 and
 28 and added 29, revision 31 moved to the 6.8.3-2.1 base and added 30, and
-revision 32 added 31 and moved to the Arch 6.8.3-3 base, a Qt 6.12.1 rebuild.
+revision 32 added 31 and moved to the Arch 6.8.3-3 base, a Qt 6.12.1 rebuild,
+and revision 33 added 32.
 Arch 6.8.3-3 applies the upstream input fixes 1940416 and 47f0382; the
-package applies them first, and the 24 patches follow in order with no
+package applies them first, and the 25 patches follow in order with no
 fuzz. The base hashes are those of the touched files after the two fixes.
 Patches 1/2 are upstream in 6.8 and were removed; 13 is obsolete because 6.8
 requests the DRM plane colour pipeline only with

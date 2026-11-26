@@ -240,6 +240,16 @@ Colour pipeline and direct scanout
     item 18. An installed package runs every behaviour above once the kernel
     gate matches. `Enabled=false`, or `false` for one behaviour's own key,
     returns the stock policy live, for a tester with a compatibility problem.
+29. Applies a buffer before the client's GPU work on it is done (revision
+    33). Stock waits on the main thread for the acquire fence, and only then
+    applies the frame, sets up direct scanout and tests the commit. Here a
+    lone surface that was last scanned out directly is applied at once, and
+    its fence goes with the buffer: the DRM commit thread holds the commit
+    until the fence signals, and a composited frame waits for it on the GPU.
+    The display never waits on an unsignaled fence. While it tears or runs
+    VRR, the commit thread sleeps on the fence instead of checking every
+    50 µs. kwinrc key `EarlyBufferApply`; boot-time default
+    `KWIN_EARLY_BUFFER_APPLY=1`.
 
 Observation
 

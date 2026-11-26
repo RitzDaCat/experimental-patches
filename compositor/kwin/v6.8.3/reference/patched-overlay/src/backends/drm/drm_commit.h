@@ -97,7 +97,16 @@ public:
     void pageFlipped(std::chrono::nanoseconds timestamp) override;
 
     bool areBuffersReadable() const;
+    /**
+     * Adds the buffers that aren't readable yet, so the caller can wait for
+     * them while it holds a reference.
+     */
+    void addUnreadableBuffers(std::vector<std::shared_ptr<DrmFramebuffer>> &buffers) const;
     void setDeadline(std::chrono::steady_clock::time_point deadline);
+    /**
+     * When the last buffer fence of this commit signaled, if any has one.
+     */
+    std::optional<std::chrono::nanoseconds> buffersReadyTime() const;
     std::optional<bool> isVrr() const;
     const std::unordered_set<DrmPlane *> &modifiedPlanes() const;
 

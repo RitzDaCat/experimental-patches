@@ -2,10 +2,10 @@
 
 Current target: KWin 6.8.3-3. The series applies with no fuzz and the
 patched KWin compiles and passes its patched-path tests; no package has been
-built, installed or run yet (revision 32). See the
+built, installed or run yet (revision 33). See the
 [compatibility matrix](../../compatibility/).
 
-The complete [KWin 6.8.3 bundle](v6.8.3/) is included here: all 24 patches,
+The complete [KWin 6.8.3 bundle](v6.8.3/) is included here: all 25 patches,
 the Arch package recipe, installer, policy switch and per-game wrappers, capture tools,
 tests and source references. No private repository is needed.
 
@@ -99,3 +99,5 @@ timer) are part of KWin 6.8, 13 is obsolete in 6.8, 15 is not ported yet, and
 | 27 | `0027-drm-nvidia-output-lut` | On NVIDIA the display head does the exact PQ encode through its own output LUT instead of the 1024-entry gamma LUT |
 | 29 | `0029-keep-linear-offload-with-cursor` | Keeps the linear blend, NVIDIA Lite and direct scanout while the hardware cursor is visible |
 | 30 | `0030-drm-tearing-with-other-planes` | Keeps the cursor plane enabled while a window tears; a commit that changes another plane is shown without tearing (`TearingWithOtherPlanes`) |
+| 31 | `0031-default-latency-policy-on` | Turns the policy on by default; `Enabled=false`, or one behaviour's own key, returns stock live |
+| 32 | `0032-early-buffer-apply` | Applies a directly scanned out buffer before the game's GPU work on it ends; the DRM commit thread waits for the fence, the display never does (`EarlyBufferApply`) |

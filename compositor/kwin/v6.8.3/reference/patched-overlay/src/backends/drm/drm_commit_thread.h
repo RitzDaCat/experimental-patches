@@ -9,13 +9,16 @@
 #pragma once
 
 #include "drm_safety_margin.h"
+#include "utils/filedescriptor.h"
 
 #include <QObject>
 #include <QThread>
 #include <condition_variable>
 #include <fstream>
+#include <memory>
 #include <mutex>
 #include <optional>
+#include <poll.h>
 #include <vector>
 
 namespace KWin
@@ -25,6 +28,7 @@ class DrmGpu;
 class DrmCommit;
 class DrmAtomicCommit;
 class DrmLegacyCommit;
+class DrmFramebuffer;
 
 using TimePoint = std::chrono::steady_clock::time_point;
 
@@ -62,6 +66,8 @@ private:
         std::chrono::nanoseconds baseSafetyMargin = std::chrono::nanoseconds::zero();
         std::chrono::nanoseconds provenUnsafeLead = std::chrono::nanoseconds::zero();
         uint64_t readinessRetries = 0;
+        // when the last buffer fence signaled, read after the commit ioctl
+        std::optional<std::chrono::nanoseconds> buffersReady;
         uint64_t queueDepth = 0;
         bool vrr = false;
         bool tearing = false;
@@ -70,6 +76,8 @@ private:
     void clearDroppedCommits();
     TimePoint estimateNextVblank(TimePoint now) const;
     void optimizeCommits(TimePoint pageflipTarget);
+    bool waitForBuffers(std::unique_lock<std::mutex> &lock);
+    void wakeBufferWait();
     void submit();
     void handlePing();
     std::chrono::nanoseconds currentBaseSafetyMargin() const;
@@ -83,6 +91,12 @@ private:
     std::mutex m_mutex;
     std::condition_variable m_commitPending;
     std::condition_variable m_pong;
+    // eventfd that ends waitForBuffers() when a commit is added or the thread stops
+    FileDescriptor m_bufferWaitWake;
+    bool m_waitingForBuffers = false;
+    // reused by waitForBuffers(), so the wait doesn't allocate every frame
+    std::vector<std::shared_ptr<DrmFramebuffer>> m_waitBuffers;
+    std::vector<pollfd> m_waitFds;
     TimePoint m_lastPageflip;
     TimePoint m_targetPageflipTime;
     TimePoint m_lastCommitTime;

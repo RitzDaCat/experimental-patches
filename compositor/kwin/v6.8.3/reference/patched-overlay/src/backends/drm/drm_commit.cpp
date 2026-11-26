@@ -18,6 +18,7 @@
 
 #include <QCoreApplication>
 #include <QThread>
+#include <algorithm>
 #include <mutex>
 #include <set>
 
@@ -270,6 +271,26 @@ bool DrmAtomicCommit::areBuffersReadable() const
         const auto &[plane, buffer] = pair;
         return !buffer || buffer->isReadable();
     });
+}
+
+void DrmAtomicCommit::addUnreadableBuffers(std::vector<std::shared_ptr<DrmFramebuffer>> &buffers) const
+{
+    for (const auto &[plane, buffer] : m_buffers) {
+        if (buffer && !buffer->isReadable()) {
+            buffers.push_back(buffer);
+        }
+    }
+}
+
+std::optional<std::chrono::nanoseconds> DrmAtomicCommit::buffersReadyTime() const
+{
+    std::optional<std::chrono::nanoseconds> latest;
+    for (const auto &[plane, buffer] : m_buffers) {
+        if (const auto signaled = buffer ? buffer->readFenceSignalTime() : std::nullopt) {
+            latest = std::max(latest.value_or(*signaled), *signaled);
+        }
+    }
+    return latest;
 }
 
 void DrmAtomicCommit::setDeadline(std::chrono::steady_clock::time_point deadline)

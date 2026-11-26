@@ -2,7 +2,7 @@
 pkgname=kwin
 pkgver=6.8.3
 pkgrel=3
-_kwin_latency_revision=32
+_kwin_latency_revision=33
 pkgdesc="KWin 6.8.3 latency experiment revision $_kwin_latency_revision"
 xdata=("kwin-latency-revision=$_kwin_latency_revision"
        "kwin-latency-base=$pkgver-$pkgrel")
@@ -109,6 +109,7 @@ source=(https://download.kde.org/stable/plasma/$pkgver/$pkgname-$pkgver.tar.xz
         file://$startdir/patches/0029-keep-linear-offload-with-cursor.patch
         file://$startdir/patches/0030-drm-tearing-with-other-planes.patch
         file://$startdir/patches/0031-default-latency-policy-on.patch
+        file://$startdir/patches/0032-early-buffer-apply.patch
         file://$startdir/bin/kwin-latency-game
         file://$startdir/packaging/kwin-latency-check-gate.sh
         file://$startdir/packaging/kwin-latency-kernel-gate.hook
@@ -140,6 +141,7 @@ sha256sums=('fd5cb783f220ea4526a9afee2f72b582c3e87ef7f91b19bc5c7a6662ffe7fbdc'
             '7eff746a3505090b9417234ffc692486b91fb547f8ea8ecf012a3b539c9d8023'
             '6244572bbd4816c977b30c381b8dd2e3f5894553309c7aecf428a8a74b211aa9'
             '789a038119328db465b7b47ddbe62ac823bf48b615e7144f680cffb38f5ebb09'
+            '60b04c12894dde1a3604962496bdb6aa99632d78f56af38f1864dbe31635badc'
             '69f4bd62c518a9e9a8ec3fe91a09a41110611f5e85c24be730ee96ad183d7fa6'
             '29dc45431f2277e9b2bb6377bd4e688045207ace1fedd39d1da837629d520707'
             '500b277fdcab90c65c3a7099ff9ff7fa8a3f0d088895310b4ee03740b5756d8e'
@@ -178,6 +180,7 @@ prepare() {
   patch -d "$pkgname-$pkgver" -Np1 --batch --forward --fuzz=0 --no-backup-if-mismatch -i "$srcdir/0029-keep-linear-offload-with-cursor.patch"
   patch -d "$pkgname-$pkgver" -Np1 --batch --forward --fuzz=0 --no-backup-if-mismatch -i "$srcdir/0030-drm-tearing-with-other-planes.patch"
   patch -d "$pkgname-$pkgver" -Np1 --batch --forward --fuzz=0 --no-backup-if-mismatch -i "$srcdir/0031-default-latency-policy-on.patch"
+  patch -d "$pkgname-$pkgver" -Np1 --batch --forward --fuzz=0 --no-backup-if-mismatch -i "$srcdir/0032-early-buffer-apply.patch"
 }
 
 build() {

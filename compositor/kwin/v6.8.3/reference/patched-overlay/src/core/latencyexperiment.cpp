@@ -57,62 +57,82 @@ bool captureEnabled()
     return enabled;
 }
 
-// Boot-time defaults for the runtime policy. They are only the value a kwinrc
-// key falls back to when it is absent, so every KWIN_* variable already
-// documented keeps working unchanged. None of them is read on a frame path.
-struct EnvironmentDefaults
+// The requested policy, before the kernel gate is applied. The boot-time
+// defaults come from the environment, so every KWIN_* variable already
+// documented keeps working, and each kwinrc key overrides its default. None
+// of this is read on a frame path.
+struct PolicySettings
 {
-    bool enabled = environmentVariableIntValue("KWIN_LATENCY_EXPERIMENT").value_or(1) == 1;
-    int schedulerMarginUs = std::clamp(environmentVariableIntValue("KWIN_COMPOSITOR_SCHEDULING_MARGIN_US").value_or(1000), 0, 10'000);
-    int schedulerMarginMode = std::clamp(environmentVariableIntValue("KWIN_ADAPTIVE_COMPOSITOR_MARGIN").value_or(2), 0, 2);
-    int renderBudgetMode = std::clamp(environmentVariableIntValue("KWIN_ADAPTIVE_RENDER_BUDGET").value_or(2), 0, 2);
+    bool enabled;
+    int schedulerMarginMode;
+    int renderBudgetMode;
     // Coalesce non-foreground VRR damage to the active surface's measured cadence.
-    bool vrrRepaintCoalescing = environmentVariableIntValue("KWIN_VRR_REPAINT_COALESCING").value_or(1) == 1;
-    bool adaptiveSafetyMargin = environmentVariableIntValue("KWIN_ADAPTIVE_DRM_SAFETY_MARGIN").value_or(1) == 1;
-    bool tearingWithOtherPlanes = environmentVariableIntValue("KWIN_TEARING_WITH_OTHER_PLANES").value_or(1) == 1;
+    bool vrrRepaintCoalescing;
+    int schedulerMarginUs;
+    bool adaptiveSafetyMargin;
+    bool tearingWithOtherPlanes;
+    bool earlyBufferApply;
 };
 
-static const EnvironmentDefaults &environmentDefaults()
+static PolicySettings readEnvironmentDefaults()
 {
-    static const EnvironmentDefaults defaults;
+    return PolicySettings{
+        .enabled = environmentVariableIntValue("KWIN_LATENCY_EXPERIMENT").value_or(1) == 1,
+        .schedulerMarginMode = std::clamp(environmentVariableIntValue("KWIN_ADAPTIVE_COMPOSITOR_MARGIN").value_or(2), 0, 2),
+        .renderBudgetMode = std::clamp(environmentVariableIntValue("KWIN_ADAPTIVE_RENDER_BUDGET").value_or(2), 0, 2),
+        .vrrRepaintCoalescing = environmentVariableIntValue("KWIN_VRR_REPAINT_COALESCING").value_or(1) == 1,
+        .schedulerMarginUs = std::clamp(environmentVariableIntValue("KWIN_COMPOSITOR_SCHEDULING_MARGIN_US").value_or(1000), 0, 10'000),
+        .adaptiveSafetyMargin = environmentVariableIntValue("KWIN_ADAPTIVE_DRM_SAFETY_MARGIN").value_or(1) == 1,
+        .tearingWithOtherPlanes = environmentVariableIntValue("KWIN_TEARING_WITH_OTHER_PLANES").value_or(1) == 1,
+        .earlyBufferApply = environmentVariableIntValue("KWIN_EARLY_BUFFER_APPLY").value_or(1) == 1,
+    };
+}
+
+static const PolicySettings &environmentDefaults()
+{
+    static const PolicySettings defaults = readEnvironmentDefaults();
     return defaults;
 }
 
 // The exact-kernel gate is the outer AND condition rather than the enable: a
 // tester on a different kernel cannot switch the experiment on from kwinrc.
 // "Disabled" means the stock policy values are driven onto the same code paths.
-static void apply(bool enabled, int schedulerMarginMode, int renderBudgetMode, bool vrrRepaintCoalescing, int schedulerMarginUs, bool adaptiveSafetyMargin, bool tearingWithOtherPlanes)
+static void apply(const PolicySettings &settings)
 {
-    const bool active = kernelAllowed() && enabled;
-    policy.schedulerMarginMode.store(active ? std::clamp(schedulerMarginMode, 0, 2) : 0, std::memory_order_relaxed);
-    policy.renderBudgetMode.store(active ? std::clamp(renderBudgetMode, 0, 2) : 0, std::memory_order_relaxed);
-    policy.vrrRepaintCoalescing.store(active && vrrRepaintCoalescing, std::memory_order_relaxed);
-    policy.schedulerMarginUs.store(active ? std::clamp(schedulerMarginUs, 0, 10'000) : 1000, std::memory_order_relaxed);
-    policy.adaptiveSafetyMargin.store(active && adaptiveSafetyMargin, std::memory_order_relaxed);
-    policy.tearingWithOtherPlanes.store(active && tearingWithOtherPlanes, std::memory_order_relaxed);
+    const bool active = kernelAllowed() && settings.enabled;
+    policy.schedulerMarginMode.store(active ? std::clamp(settings.schedulerMarginMode, 0, 2) : 0, std::memory_order_relaxed);
+    policy.renderBudgetMode.store(active ? std::clamp(settings.renderBudgetMode, 0, 2) : 0, std::memory_order_relaxed);
+    policy.vrrRepaintCoalescing.store(active && settings.vrrRepaintCoalescing, std::memory_order_relaxed);
+    policy.schedulerMarginUs.store(active ? std::clamp(settings.schedulerMarginUs, 0, 10'000) : 1000, std::memory_order_relaxed);
+    policy.adaptiveSafetyMargin.store(active && settings.adaptiveSafetyMargin, std::memory_order_relaxed);
+    policy.tearingWithOtherPlanes.store(active && settings.tearingWithOtherPlanes, std::memory_order_relaxed);
+    policy.earlyBufferApply.store(active && settings.earlyBufferApply, std::memory_order_relaxed);
 
     // "I installed it and saw no difference" is the report a kernel mismatch or
     // an Enabled=false override produces, so the active policy has to be stated
     // rather than inferred. This runs on policy application only, never on a
     // frame path.
-    qCDebug(KWIN_CORE, "Latency experiment policy: active=%d (kernel gate=%d, enabled=%d), margin mode=%d, budget mode=%d, vrr coalescing=%d, margin=%dus, adaptive drm safety margin=%d, tearing with other planes=%d",
-            active ? 1 : 0, kernelAllowed() ? 1 : 0, enabled ? 1 : 0,
+    qCDebug(KWIN_CORE, "Latency experiment policy: active=%d (kernel gate=%d, enabled=%d), margin mode=%d, budget mode=%d, vrr coalescing=%d, margin=%dus, adaptive drm safety margin=%d, tearing with other planes=%d, early buffer apply=%d",
+            active ? 1 : 0, kernelAllowed() ? 1 : 0, settings.enabled ? 1 : 0,
             LatencyExperiment::schedulerMarginMode(), LatencyExperiment::renderBudgetMode(), LatencyExperiment::vrrRepaintCoalescing() ? 1 : 0,
             policy.schedulerMarginUs.load(std::memory_order_relaxed), LatencyExperiment::adaptiveSafetyMargin() ? 1 : 0,
-            LatencyExperiment::tearingWithOtherPlanes() ? 1 : 0);
+            LatencyExperiment::tearingWithOtherPlanes() ? 1 : 0, LatencyExperiment::earlyBufferApply() ? 1 : 0);
 }
 
 static void load(const KSharedConfig::Ptr &config)
 {
-    const EnvironmentDefaults &defaults = environmentDefaults();
+    const PolicySettings &defaults = environmentDefaults();
     const KConfigGroup group = config->group(QStringLiteral("LatencyExperiment"));
-    apply(group.readEntry("Enabled", defaults.enabled),
-          group.readEntry("SchedulerMarginMode", defaults.schedulerMarginMode),
-          group.readEntry("RenderBudgetMode", defaults.renderBudgetMode),
-          group.readEntry("VrrRepaintCoalescing", defaults.vrrRepaintCoalescing),
-          group.readEntry("SchedulerMarginUs", defaults.schedulerMarginUs),
-          group.readEntry("AdaptiveSafetyMargin", defaults.adaptiveSafetyMargin),
-          group.readEntry("TearingWithOtherPlanes", defaults.tearingWithOtherPlanes));
+    apply(PolicySettings{
+        .enabled = group.readEntry("Enabled", defaults.enabled),
+        .schedulerMarginMode = group.readEntry("SchedulerMarginMode", defaults.schedulerMarginMode),
+        .renderBudgetMode = group.readEntry("RenderBudgetMode", defaults.renderBudgetMode),
+        .vrrRepaintCoalescing = group.readEntry("VrrRepaintCoalescing", defaults.vrrRepaintCoalescing),
+        .schedulerMarginUs = group.readEntry("SchedulerMarginUs", defaults.schedulerMarginUs),
+        .adaptiveSafetyMargin = group.readEntry("AdaptiveSafetyMargin", defaults.adaptiveSafetyMargin),
+        .tearingWithOtherPlanes = group.readEntry("TearingWithOtherPlanes", defaults.tearingWithOtherPlanes),
+        .earlyBufferApply = group.readEntry("EarlyBufferApply", defaults.earlyBufferApply),
+    });
 }
 
 // Wired once, from the first caller on the main thread after Application has
@@ -127,8 +147,7 @@ void ensureLoaded()
     }
     // Environment defaults first, so a caller without an Application (the DRM
     // unit tests) still runs against a defined policy.
-    const EnvironmentDefaults &defaults = environmentDefaults();
-    apply(defaults.enabled, defaults.schedulerMarginMode, defaults.renderBudgetMode, defaults.vrrRepaintCoalescing, defaults.schedulerMarginUs, defaults.adaptiveSafetyMargin, defaults.tearingWithOtherPlanes);
+    apply(environmentDefaults());
     // Not kwinApp(): that static_casts QCoreApplication::instance() behind a
     // Q_ASSERT the release build compiles out, so in testMockDrm -- a plain
     // QTest application -- it hands back a bogus Application and reading

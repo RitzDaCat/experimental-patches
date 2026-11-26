@@ -22,3 +22,4 @@
 0029-keep-linear-offload-with-cursor.patch
 0030-drm-tearing-with-other-planes.patch
 0031-default-latency-policy-on.patch
+0032-early-buffer-apply.patch

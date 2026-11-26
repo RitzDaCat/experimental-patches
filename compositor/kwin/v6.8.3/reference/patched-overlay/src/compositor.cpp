@@ -587,7 +587,7 @@ static bool prepareDirectScanout(RenderView *view, LogicalOutput *logicalOutput,
         candidate->setScanoutHint(layer->scanoutDevice(), formats);
         return false;
     }
-    if (!layer->importScanoutBuffer(candidate->buffer(), frame)) {
+    if (!layer->importScanoutBuffer(candidate->buffer(), candidate->syncFd().duplicate(), frame)) {
         if (s_latencyCaptureEnabled) {
             frame->recordDirectScanout(DirectScanoutTelemetryReason::BufferImportFailed);
         }

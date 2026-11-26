@@ -34,7 +34,11 @@ revision 32 (`689199fe4ea6c623bc80b5fdbc08327772cd8487`) on 2026-11-24:
 `Enabled=false`, and install, rollback and remove clear the overrides.
 Moved to the Arch 6.8.3-3 base
 (`494eaaf849cba3cc927ac211ccac71559104c7ef`) on 2026-11-25: a Qt 6.12.1
-rebuild with no source change, so only pkgrel moves.
+rebuild with no source change, so only pkgrel moves. Synced to revision 33
+(`6a83fbfe6ff7f041ce1f93c093b7a0451005496b`) on 2026-11-25: 0032
+applies a directly scanned out buffer before its acquire fence signals and
+lets the DRM commit thread wait for the fence, and the DRM capture gains
+`buffer_ready_ns`.
 The files required to build, verify, install, activate, compare, capture and
 recover are included in this directory. The development repository is not a
 tester dependency.

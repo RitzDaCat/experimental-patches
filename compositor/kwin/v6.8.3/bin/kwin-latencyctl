@@ -32,6 +32,7 @@ kwinrc_keys=(
     SchedulerMarginUs
     AdaptiveSafetyMargin
     TearingWithOtherPlanes
+    EarlyBufferApply
 )
 
 managed_variables=(
@@ -45,6 +46,7 @@ managed_variables=(
     KWIN_COMPOSITOR_SCHEDULING_MARGIN_US
     KWIN_ADAPTIVE_DRM_SAFETY_MARGIN
     KWIN_TEARING_WITH_OTHER_PLANES
+    KWIN_EARLY_BUFFER_APPLY
     KWIN_INPUT_LATENCY_TELEMETRY
     KWIN_INPUT_LATENCY_TELEMETRY_SAMPLE_DIVISOR
     KWIN_INPUT_LATENCY_TELEMETRY_INTERVAL_MS
@@ -320,6 +322,9 @@ verify_candidate_features() {
     # strings, so gate on the policy log line that the same patch renames.
     require_marker "$strings_file" substring '(kernel gate=%d, enabled=%d)' \
         "package lacks the revision 32 default-on policy"
+    (( revision >= 33 )) || return 0
+    require_marker "$strings_file" exact 'KWIN_EARLY_BUFFER_APPLY' \
+        "package lacks the revision 33 early buffer apply"
 }
 
 # Refuse to hand pacman anything that is not the package this project promoted.

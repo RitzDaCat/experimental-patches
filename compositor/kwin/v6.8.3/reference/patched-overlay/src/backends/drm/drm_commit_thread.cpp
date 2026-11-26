@@ -8,15 +8,21 @@
 */
 #include "drm_commit_thread.h"
 #include "core/latencyexperiment.h"
+#include "drm_buffer.h"
 #include "drm_commit.h"
 #include "drm_gpu.h"
 #include "drm_logging.h"
 #include "utils/envvar.h"
 #include "utils/realtime.h"
 
+#include <cerrno>
+#include <cstring>
 #include <ranges>
 #include <span>
+#include <sys/eventfd.h>
 #include <thread>
+#include <tuple>
+#include <unistd.h>
 
 using namespace std::chrono_literals;
 
@@ -31,10 +37,14 @@ DrmCommitThread::DrmCommitThread(DrmGpu *gpu, const QString &name)
 {
     if (s_latencyCaptureEnabled) {
         m_latencyOutput.emplace(qPrintable("kwin drm timing " + name + ".csv"), std::ios::out);
-        *m_latencyOutput << "sequence,target_ns,queued_ns,submit_start_ns,submit_end_ns,ioctl_ns,queue_age_ns,queue_depth,readiness_retries,safety_margin_ns,base_safety_margin_ns,vrr,tearing,success,pageflip_timestamp_ns,callback_ns,callback_after_submit_ns,proven_unsafe_lead_ns\n";
+        *m_latencyOutput << "sequence,target_ns,queued_ns,submit_start_ns,submit_end_ns,ioctl_ns,queue_age_ns,queue_depth,readiness_retries,safety_margin_ns,base_safety_margin_ns,vrr,tearing,success,pageflip_timestamp_ns,callback_ns,callback_after_submit_ns,proven_unsafe_lead_ns,buffer_ready_ns\n";
     }
     if (!gpu->atomicModeSetting()) {
         return;
+    }
+    m_bufferWaitWake = FileDescriptor{eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK)};
+    if (!m_bufferWaitWake.isValid()) {
+        qCWarning(KWIN_DRM, "Couldn't create an eventfd, the commit thread checks buffers every 50µs: %s", strerror(errno));
     }
 
     m_thread.reset(QThread::create([this]() {
@@ -100,7 +110,11 @@ DrmCommitThread::DrmCommitThread(DrmGpu *gpu, const QString &name)
                     m_readinessRetries++;
                 }
                 if (m_vrr || m_tearing) {
-                    m_targetPageflipTime += 50us;
+                    if (LatencyExperiment::earlyBufferApply() && waitForBuffers(lock)) {
+                        m_targetPageflipTime = std::max(m_targetPageflipTime, std::chrono::steady_clock::now());
+                    } else {
+                        m_targetPageflipTime += 50us;
+                    }
                 } else {
                     m_targetPageflipTime += m_minVblankInterval;
                 }
@@ -204,6 +218,7 @@ void DrmCommitThread::submit()
                 .baseSafetyMargin = m_baseSafetyMargin,
                 .provenUnsafeLead = m_learnedSafetyMargin.provenUnsafeLead(),
                 .readinessRetries = m_readinessRetries,
+                .buffersReady = commit->buffersReadyTime(),
                 .queueDepth = telemetryQueueDepth,
                 .vrr = vrr.value_or(m_vrr),
                 .tearing = commit->isTearing(),
@@ -241,6 +256,7 @@ void DrmCommitThread::submit()
                                      .baseSafetyMargin = m_baseSafetyMargin,
                                      .provenUnsafeLead = m_learnedSafetyMargin.provenUnsafeLead(),
                                      .readinessRetries = m_readinessRetries,
+                                     .buffersReady = commit->buffersReadyTime(),
                                      .queueDepth = telemetryQueueDepth,
                                      .vrr = vrr.value_or(m_vrr),
                                      .tearing = commit->isTearing(),
@@ -391,6 +407,7 @@ DrmCommitThread::~DrmCommitThread()
             std::unique_lock lock(m_mutex);
             m_thread->requestInterruption();
             m_commitPending.notify_all();
+            wakeBufferWait();
             m_ping = true;
             m_pong.notify_all();
         }
@@ -421,6 +438,55 @@ void DrmCommitThread::addCommit(std::unique_ptr<DrmAtomicCommit> &&commit)
     m_targetPageflipTime = std::max(m_targetPageflipTime, newTarget);
     m_commits.back()->setDeadline(m_targetPageflipTime - m_safetyMargin);
     m_commitPending.notify_all();
+    wakeBufferWait();
+}
+
+/*
+ * Sleeps until a buffer of the front commit becomes readable, a commit is
+ * added or the thread is stopped, instead of checking again every 50µs. The
+ * buffer references keep the polled file descriptors open while the lock is
+ * dropped. Returns false when the front commit waits for something other than
+ * its buffers, such as its target time.
+ */
+bool DrmCommitThread::waitForBuffers(std::unique_lock<std::mutex> &lock)
+{
+    if (!m_bufferWaitWake.isValid()) {
+        return false;
+    }
+    m_waitBuffers.clear();
+    m_commits.front()->addUnreadableBuffers(m_waitBuffers);
+    if (m_waitBuffers.empty()) {
+        return false;
+    }
+    m_waitFds.clear();
+    m_waitFds.push_back(pollfd{.fd = m_bufferWaitWake.get(), .events = POLLIN, .revents = 0});
+    for (const auto &buffer : m_waitBuffers) {
+        buffer->addReadinessFds(m_waitFds);
+    }
+    m_waitingForBuffers = true;
+    lock.unlock();
+    const int ready = poll(m_waitFds.data(), m_waitFds.size(), -1);
+    const int pollError = errno;
+    lock.lock();
+    m_waitingForBuffers = false;
+    m_waitBuffers.clear();
+    if (ready < 0 && pollError != EINTR) {
+        qCWarning(KWIN_DRM, "Waiting for buffers failed: %s", strerror(pollError));
+        return false;
+    }
+    if (m_waitFds.front().revents & POLLIN) {
+        uint64_t count;
+        std::ignore = read(m_bufferWaitWake.get(), &count, sizeof(count));
+    }
+    return true;
+}
+
+void DrmCommitThread::wakeBufferWait()
+{
+    if (m_waitingForBuffers) {
+        const uint64_t one = 1;
+        std::ignore = write(m_bufferWaitWake.get(), &one, sizeof(one));
+    }
 }
 
 void DrmCommitThread::setPendingCommit(std::unique_ptr<DrmLegacyCommit> &&commit)
@@ -490,7 +556,11 @@ void DrmCommitThread::writeCommitTelemetry(const PendingCommitTelemetry &sample,
                      << "," << (sample.submitEnd - sample.submitStart).count() << "," << sample.queueAge.count() << "," << sample.queueDepth << "," << sample.readinessRetries
                      << "," << sample.safetyMargin.count() << "," << sample.baseSafetyMargin.count() << "," << (sample.vrr ? 1 : 0) << "," << (sample.tearing ? 1 : 0) << "," << (success ? 1 : 0)
                      << "," << pageflipTimestamp.count() << "," << callbackTime.time_since_epoch().count() << "," << std::max(callbackTime - sample.submitEnd, 0ns).count()
-                     << "," << sample.provenUnsafeLead.count() << "\n";
+                     << "," << sample.provenUnsafeLead.count() << ",";
+    if (sample.buffersReady) {
+        *m_latencyOutput << sample.buffersReady->count();
+    }
+    *m_latencyOutput << "\n";
     if (++m_latencyRowsSinceFlush == 256) {
         m_latencyOutput->flush();
         m_latencyRowsSinceFlush = 0;

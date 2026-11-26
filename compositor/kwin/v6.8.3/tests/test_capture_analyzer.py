@@ -256,6 +256,31 @@ class CaptureAnalyzerTest(unittest.TestCase):
             self.assertIn("Frame-created-to-submit p50/p95/p99: 150 ns", result.stdout)
             self.assertIn("Read bracket p50/p95/max: 20 ns", result.stdout)
 
+    def test_buffer_ready_skips_commits_without_a_fence(self):
+        # A commit whose buffers carry no fence writes an empty buffer_ready_ns;
+        # read as zero it would count as a fence that signaled at boot. The
+        # columns come from the compositor's own header, so a renamed column
+        # fails here instead of reporting n/a.
+        source = (ROOT / "reference" / "patched-overlay" / "src" / "backends" / "drm"
+                  / "drm_commit_thread.cpp").read_text()
+        header = re.search(r'<< "(sequence,[a-z_,]+)\\n";', source).group(1).split(",")
+        spec = importlib.util.spec_from_file_location("analyze_capture", ANALYZER)
+        analyzer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(analyzer)
+        with tempfile.TemporaryDirectory() as directory:
+            drm = Path(directory) / "kwin drm timing DP-1.csv"
+            with drm.open("w", newline="") as output:
+                writer = csv.DictWriter(output, fieldnames=header)
+                writer.writeheader()
+                writer.writerow({"sequence": 1, "submit_start_ns": 400, "pageflip_timestamp_ns": 800,
+                                 "success": 1, "buffer_ready_ns": 300})
+                writer.writerow({"sequence": 2, "submit_start_ns": 1400, "pageflip_timestamp_ns": 1800,
+                                 "success": 1, "buffer_ready_ns": ""})
+            result = analyzer.analyze_drm(drm, None)
+        self.assertEqual(result["buffer_ready_to_submit"]["count"], 1)
+        self.assertEqual(result["buffer_ready_to_submit"]["p50_ns"], 100)
+        self.assertEqual(result["buffer_ready_to_pageflip"]["p50_ns"], 500)
+
     def test_warns_when_exact_capture_tail_is_not_proven_flushed(self):
         with tempfile.TemporaryDirectory() as directory:
             capture = Path(directory)
