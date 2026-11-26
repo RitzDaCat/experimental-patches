@@ -1,7 +1,7 @@
 # Standalone bundle adaptation, 2026-10-08: strict application.
 pkgname=kwin
 pkgver=6.8.3
-pkgrel=2.1
+pkgrel=3
 _kwin_latency_revision=32
 pkgdesc="KWin 6.8.3 latency experiment revision $_kwin_latency_revision"
 xdata=("kwin-latency-revision=$_kwin_latency_revision"
@@ -146,7 +146,7 @@ sha256sums=('fd5cb783f220ea4526a9afee2f72b582c3e87ef7f91b19bc5c7a6662ffe7fbdc'
             '4c87be7ec67b8773123290207d4750c8abf633fe34e4b1bc4f6e121061e3f430')
 
 prepare() {
-  # Arch and CachyOS 6.8.3-2 carry two distribution patches, the upstream
+  # Arch 6.8.3-3 and 6.8.3-2 carry two distribution patches, the upstream
   # input fixes 1940416 (bug 528824) and 47f0382 (bug 528936). They go first,
   # exactly as in their prepare(), and the series follows. The PreciseTimer
   # timerfd wakeup (former 0001/0002) is part of 6.8. Patch numbers are

@@ -38,14 +38,18 @@ class PackageVersioningTest(unittest.TestCase):
         )
 
     def future_versions(self, version):
+        # The base is a CachyOS rebuild (6.8.3-2.1) or, when CachyOS carries
+        # none, the Arch package (6.8.3-3); a later release of either wins.
         pkgver, pkgrel = version.split("-", 1)
-        distro, local = pkgrel.split(".", 1)
+        distro, _, local = pkgrel.partition(".")
         major, minor, patch = (int(part) for part in pkgver.split("."))
+        rebuild = f"{pkgver}-{distro}.{int(local) + 1}" if local else f"{pkgver}-{distro}.1"
+        suffix = ".1" if local else ""
         return (
-            f"{pkgver}-{distro}.{int(local) + 1}",
-            f"{pkgver}-{int(distro) + 1}.1",
-            f"{major}.{minor}.{patch + 1}-1.1",
-            f"{major}.{minor + 1}.0-1.1",
+            rebuild,
+            f"{pkgver}-{int(distro) + 1}{suffix}",
+            f"{major}.{minor}.{patch + 1}-1{suffix}",
+            f"{major}.{minor + 1}.0-1{suffix}",
         )
 
     def release_values(self):
@@ -58,7 +62,7 @@ class PackageVersioningTest(unittest.TestCase):
 
     def test_source_revision_is_not_pacman_pkgrel(self):
         version, revision = self.values()
-        self.assertRegex(version, r"^\d+\.\d+\.\d+-\d+\.\d+$")
+        self.assertRegex(version, r"^\d+\.\d+\.\d+-\d+(\.\d+)?$")
         self.assertGreater(int(revision), 0)
         self.assertNotIn(revision, version)
 
@@ -66,7 +70,7 @@ class PackageVersioningTest(unittest.TestCase):
     def test_candidate_matches_repository_version(self):
         version, _ = self.values()
         # Equal, never greater: the patched package must not outrank a later
-        # CachyOS release during a normal system upgrade.
+        # repository release during a normal system upgrade.
         self.assertEqual(version, self.repository_version())
 
     @unittest.skipUnless(shutil.which("bsdtar"), "bsdtar is required to inspect the package")

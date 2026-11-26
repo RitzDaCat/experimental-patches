@@ -32,6 +32,9 @@ and 0030 keeps the cursor plane enabled while a window tears. Synced to
 revision 32 (`689199fe4ea6c623bc80b5fdbc08327772cd8487`) on 2026-11-24:
 0031 turns the policy on by default, `kwin-latencyctl disable` writes
 `Enabled=false`, and install, rollback and remove clear the overrides.
+Moved to the Arch 6.8.3-3 base
+(`494eaaf849cba3cc927ac211ccac71559104c7ef`) on 2026-11-25: a Qt 6.12.1
+rebuild with no source change, so only pkgrel moves.
 The files required to build, verify, install, activate, compare, capture and
 recover are included in this directory. The development repository is not a
 tester dependency.
@@ -49,7 +52,8 @@ Standalone adaptations:
   patches. The package recipe and the source-reference verification forbid
   fuzzy matching. `patches/base.sha256` records the touched files after the
   distribution patches, which `patches/base.json` lists.
-- Package version `6.8.3-2.1` matches the CachyOS repository on 2026-11-24.
+- Package version `6.8.3-3` matches the Arch `extra` repository on
+  2026-11-25; CachyOS carried no KWin rebuild that day.
   The installer still requires that equality at install time; future
   repository version changes need a recipe update before testing.
 - `kwin-latencyctl test --source-only` verifies the source/model/graph gates

@@ -1,8 +1,8 @@
 # Linux Interactive Latency
 
 An experimental KWin build that wakes the compositor later and more precisely,
-so a frame carries fresher input. KWin package 6.8.3-2.1, experiment revision
-31, Arch Linux.
+so a frame carries fresher input. KWin package 6.8.3-3, experiment revision
+32, Arch Linux.
 
 Warning: This replaces a core desktop component. Do not install it without a rollback
 path you have tested. `install.sh` refuses to run unless a signed stock `kwin`
@@ -21,9 +21,10 @@ project replaces that allowance with a reserve learned per output and per
 presentation path, so the compositor stops overshooting and can be scheduled
 later.
 
-Revision 32 is on KWin 6.8.3-2.1. It builds and its patched-path tests
-pass, but it has not been installed or validated on hardware yet; the last
-validated release is revision 25 on KWin 6.7.5 (`artifacts/RELEASE`).
+Revision 32 is on KWin 6.8.3-3. It builds and its patched-path tests pass.
+It ran on the development machine on 2026-11-25, where one session ended in
+a hard freeze whose cause is not yet known; the last validated release is
+revision 25 on KWin 6.7.5 (`artifacts/RELEASE`).
 
 It is a research package, not a general KWin performance preset.
 
@@ -318,7 +319,7 @@ instead, because internal render-loop APIs change.
 Requires `makepkg`, a working Arch build environment, Python 3, `patch`, and
 `bsdtar`. The PKGBUILD declares the KWin build dependencies.
 
-The package uses the same pacman-visible version as its CachyOS base, so future
+The package uses the same pacman-visible version as its repository base, so future
 repository KWin updates remain eligible. See
 [docs/PACKAGE_VERSIONING.md](docs/PACKAGE_VERSIONING.md).
 
@@ -379,7 +380,7 @@ bsdtar -xf artifacts/sources/kwin-6.8.3.tar.xz -C reference/upstream/
 ## Source provenance
 
 The series applies with no fuzz to the KWin 6.8.3 release tarball after the
-two distribution patches Arch and CachyOS 6.8.3-2 carry, which the package
+two distribution patches Arch 6.8.3-3 carries, which the package
 applies first:
 
 - [`1940416`](https://invent.kde.org/plasma/kwin/-/commit/19404161bc367b87b794361915b85a14c034ec63): input fix for bug 528824.

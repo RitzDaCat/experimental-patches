@@ -5,17 +5,19 @@ internal experiment revision.
 
 ## Pacman-visible version
 
-The patched package uses the same `pkgver-pkgrel` as the CachyOS package it was
-built to replace. For the current source boundary that is:
+The patched package uses the same `pkgver-pkgrel` as the repository package it
+was built to replace: the CachyOS rebuild when CachyOS carries one, otherwise
+Arch `extra`. On 2026-11-25 CachyOS carried none and Arch `extra` had 6.8.3-3,
+a rebuild for Qt 6.12.1. For the current source boundary that is:
 
 ```text
 pkgver=6.8.3
-pkgrel=2.1
+pkgrel=3
 ```
 
-This intentionally compares equal to the current CachyOS package. A later
-repository release such as `6.8.3-2.2`, `6.8.3-3.1`, `6.8.4-1.1`, or
-`6.9.0-1.1` therefore supersedes it during a normal system upgrade.
+This intentionally compares equal to the current repository package. A later
+repository release such as `6.8.3-3.1`, `6.8.3-4`, `6.8.4-1`, or `6.9.0-1`
+therefore supersedes it during a normal system upgrade.
 
 `tests/test_package_versioning.py` reads the boundary from `pacman -Si kwin`
 rather than a literal, because CachyOS rebuilds KWin for unrelated ABI bumps.
@@ -41,9 +43,9 @@ Before publishing or installing a candidate:
 2. Require the candidate version to compare equal to that version.
 3. Verify representative future repository versions compare newer with
    `vercmp`.
-4. Preserve the signed CachyOS package in `/var/cache/pacman/pkg/` or refresh it
-   with `pacman -Sw kwin` before testing.
+4. Preserve the signed repository package in `/var/cache/pacman/pkg/` or refresh
+   it with `pacman -Sw kwin` before testing.
 5. Keep `IgnorePkg=kwin` out of pacman configuration.
 
-If CachyOS advances KWin, rebase and rebuild the patch series. Do not force the
-older experiment back over the newer compositor.
+If the repository advances KWin, rebase and rebuild the patch series. Do not
+force the older experiment back over the newer compositor.

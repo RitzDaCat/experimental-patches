@@ -242,7 +242,7 @@
     {
       "id": "kwin",
       "component": "compositor/kwin",
-      "version": "6.8.3-2.1",
+      "version": "6.8.3-3",
       "patch_set": "compositor/kwin/v6.8.3/patches",
       "status": "applies",
       "base": {
@@ -256,9 +256,9 @@
       "tracking": [
         {
           "kind": "package",
-          "url": "https://mirror.cachyos.org/repo/x86_64_v4/cachyos-extra-znver4/",
+          "url": "https://geo.mirror.pkgbuild.com/extra/os/x86_64/",
           "name": "kwin",
-          "version": "6.8.3-2.1"
+          "version": "6.8.3-3"
         }
       ],
       "files": {

@@ -23,9 +23,9 @@ Current pass, 2026-11-02:
   applies strictly and the affected objects build; it has not been booted.
 - The TJ for-7.4 and for-next tracks are rebased onto their current heads.
 - The scx_cake nightly identity patch follows the nightly to Cake 1.3.0.
-- KWin is ported to 6.8.3-2.1 (revision 31). The series applies and the patched
-  KWin compiles and passes its patched-path tests; it has not been packaged
-  or run.
+- KWin is ported to 6.8.3-3 (revision 32). The series applies and the patched
+  KWin compiles and passes its patched-path tests. It ran on one machine,
+  where one session ended in a hard freeze whose cause is not yet known.
 - There is no published CachyOS 7.4 tag yet.
 
 See the [compatibility matrix](compatibility/) and the

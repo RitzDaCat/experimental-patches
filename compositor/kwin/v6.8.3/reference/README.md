@@ -25,7 +25,7 @@ as shipped so design questions can be answered against the exact baseline.
 
 `patched-overlay/` contains every source file the package changes, after
 applying the patches in PKGBUILD order: any distribution patch first (Arch
-and CachyOS 6.8.3-2 carry the input fixes 1940416 and 47f0382), then the
+6.8.3-3 carries the input fixes 1940416 and 47f0382), then the
 series. It is intentionally an overlay rather than a second 55 MB source copy. The file set
 is exactly the set of files those patches touch; list it with:
 
