@@ -35,7 +35,7 @@ revision 32 (`689199fe4ea6c623bc80b5fdbc08327772cd8487`) on 2026-11-24:
 Moved to the Arch 6.8.3-3 base
 (`494eaaf849cba3cc927ac211ccac71559104c7ef`) on 2026-11-25: a Qt 6.12.1
 rebuild with no source change, so only pkgrel moves. Synced to revision 33
-(`732c9a3072287fcde94f2a74ab6b715b8307465e`) on 2026-11-25: 0032
+(`2d6906b08502a87c8c9ea8c57b62e2ca94b3595b`) on 2026-11-25: 0032
 applies a directly scanned out buffer before its acquire fence signals and
 lets the DRM commit thread wait for the fence, and the DRM capture gains
 `buffer_ready_ns`.

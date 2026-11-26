@@ -244,8 +244,8 @@ Colour pipeline and direct scanout
     33). Stock waits on the main thread for the acquire fence, and only then
     applies the frame, sets up direct scanout and tests the commit. Here a
     lone surface whose last frame was scanned out directly on a tearing or
-    VRR output, and that no other output, screencast or thumbnail shows, is
-    applied at once. Its fence goes with the buffer: the DRM commit thread
+    VRR output with no cursor shown, and that no other output, screencast or
+    thumbnail shows, is applied at once. Its fence goes with the buffer: the DRM commit thread
     holds the commit until the fence signals, and a frame that has to be
     composited after all waits for it on the GPU. The display never waits on
     an unsignaled fence, and fixed refresh keeps the stock path. While it

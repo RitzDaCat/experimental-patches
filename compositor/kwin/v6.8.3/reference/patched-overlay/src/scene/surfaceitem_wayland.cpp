@@ -8,6 +8,7 @@
 #include "core/backendoutput.h"
 #include "core/drmdevice.h"
 #include "core/renderbackend.h"
+#include "cursor.h"
 #include "scene/scene.h"
 #include "scene/windowitem.h"
 #include "texture.h"
@@ -307,7 +308,10 @@ void SurfaceItemWayland::handleFramePainted(SceneView *view, LogicalOutput *outp
         return;
     }
     const bool zeroCopy = view && view->presentationIsZeroCopy(this);
-    m_surface->setEarlyApplyAllowed(zeroCopy && frame && frame->presentationMode() != PresentationMode::VSync && !isCompositedElsewhere(view));
+    // A visible cursor stays off this path: a commit that waits for the client
+    // would hold back cursor plane updates queued behind it.
+    m_surface->setEarlyApplyAllowed(zeroCopy && frame && frame->presentationMode() != PresentationMode::VSync
+                                    && output && !Cursors::self()->currentCursor()->isOnOutput(output) && !isCompositedElsewhere(view));
     if (frame) {
         // FIXME make frame always valid
         if (auto feedback = m_surface->presentationFeedback()) {

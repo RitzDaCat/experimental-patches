@@ -366,8 +366,9 @@ public:
     /**
      * Whether the next buffer may be applied before its acquire point signals:
      * the last frame scanned this surface out directly on an output that
-     * presents as soon as a frame is ready (tearing or VRR), and nothing else
-     * composites it. Set by the scene after each painted frame.
+     * presents as soon as a frame is ready (tearing or VRR) and shows no
+     * cursor, and nothing else composites it. Set by the scene after each
+     * painted frame.
      */
     bool earlyApplyAllowed() const;
     void setEarlyApplyAllowed(bool allowed);

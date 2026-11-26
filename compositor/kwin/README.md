@@ -100,4 +100,4 @@ timer) are part of KWin 6.8, 13 is obsolete in 6.8, 15 is not ported yet, and
 | 29 | `0029-keep-linear-offload-with-cursor` | Keeps the linear blend, NVIDIA Lite and direct scanout while the hardware cursor is visible |
 | 30 | `0030-drm-tearing-with-other-planes` | Keeps the cursor plane enabled while a window tears; a commit that changes another plane is shown without tearing (`TearingWithOtherPlanes`) |
 | 31 | `0031-default-latency-policy-on` | Turns the policy on by default; `Enabled=false`, or one behaviour's own key, returns stock live |
-| 32 | `0032-early-buffer-apply` | On a tearing or VRR output, applies a directly scanned out buffer before the game's GPU work on it ends; the DRM commit thread waits for the fence, the display never does (`EarlyBufferApply`) |
+| 32 | `0032-early-buffer-apply` | On a tearing or VRR output with no cursor shown, applies a directly scanned out buffer before the game's GPU work on it ends; the DRM commit thread waits for the fence, the display never does (`EarlyBufferApply`) |

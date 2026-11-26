@@ -1,4 +1,4 @@
-From 1e37ea40e0be3cf4e0e8823ce41fd07455bc5d09 Mon Sep 17 00:00:00 2001
+From d7aa3be1a0420d2029be96c2d4ceb42d72707565 Mon Sep 17 00:00:00 2001
 From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
 Date: Wed, 25 Nov 2026 21:11:59 -0600
 Subject: [PATCH] wayland: apply a scanout buffer before its acquire fence
@@ -9,9 +9,9 @@ setup and the test commit then all run after the client's GPU work ends,
 on the path between that fence and the flip.
 
 When a lone surface's last frame was scanned out directly on an output
-that presents as soon as a frame is ready (tearing or VRR), and no other
-view, screencast or thumbnail composites it, export the acquire point as
-a sync_file and apply the transaction at once. The fence travels with
+that presents as soon as a frame is ready (tearing or VRR) and shows no
+cursor, and no other view, screencast or thumbnail composites it, export
+the acquire point as a sync_file and apply the transaction at once. The fence travels with
 the buffer: the scanout framebuffer carries it, so the DRM commit thread
 holds the commit until the buffer is readable, and a frame that has to
 be composited after all waits for it on the GPU through the existing
@@ -30,10 +30,12 @@ buffer_ready_ns, the signal time of the last buffer fence of each
 commit, read with SYNC_IOC_FILE_INFO after the commit ioctl; the
 kernel's stub fence for an idle buffer is left out.
 
-A commit that waits for a client fence also holds back later commits
-for the same planes, such as a cursor move after a frame that changed
-the cursor too, and a client GPU hang holds the output until the
-driver times the job out, as for implicitly synced clients.
+A visible cursor keeps the stock path, because a commit that waits for
+a client fence would hold back the cursor plane updates queued behind
+it. A buffer that brings a fence counts as a new buffer even when the
+client attaches the same wl_buffer again, so its users wait for the new
+fence. A client GPU hang still holds the output until the driver times
+the job out, as for implicitly synced clients.
 
 kwinrc [LatencyExperiment] EarlyBufferApply, boot-time default
 KWIN_EARLY_BUFFER_APPLY=1. false restores the stock behaviour live.
@@ -55,14 +57,14 @@ KWIN_EARLY_BUFFER_APPLY=1. false restores the stock behaviour live.
  src/core/latencyexperiment.h                 | 10 +++
  src/core/outputlayer.cpp                     |  2 +-
  src/core/outputlayer.h                       |  8 +-
- src/scene/surfaceitem_wayland.cpp            | 38 ++++++++-
+ src/scene/surfaceitem_wayland.cpp            | 42 ++++++++-
  src/scene/surfaceitem_wayland.h              |  1 +
- src/wayland/surface.cpp                      | 16 ++++
- src/wayland/surface.h                        | 17 ++++
+ src/wayland/surface.cpp                      | 20 ++++-
+ src/wayland/surface.h                        | 18 ++++
  src/wayland/surface_p.h                      |  4 +
  src/wayland/transaction.cpp                  | 29 ++++++-
  src/wayland/transaction.h                    |  1 +
- 24 files changed, 411 insertions(+), 55 deletions(-)
+ 24 files changed, 419 insertions(+), 56 deletions(-)
 
 diff --git a/src/backends/drm/drm_buffer.cpp b/src/backends/drm/drm_buffer.cpp
 index 0465da23a4..cb905f94fa 100644
@@ -809,18 +811,20 @@ index 9b512911d5..067026d735 100644
       * Returns the item whose buffer is presented directly by display hardware.
       */
 diff --git a/src/scene/surfaceitem_wayland.cpp b/src/scene/surfaceitem_wayland.cpp
-index 705da2af11..f4b6b225bd 100644
+index 705da2af11..20aaf8e480 100644
 --- a/src/scene/surfaceitem_wayland.cpp
 +++ b/src/scene/surfaceitem_wayland.cpp
-@@ -9,6 +9,7 @@
+@@ -8,7 +8,9 @@
+ #include "core/backendoutput.h"
  #include "core/drmdevice.h"
  #include "core/renderbackend.h"
++#include "cursor.h"
  #include "scene/scene.h"
 +#include "scene/windowitem.h"
  #include "texture.h"
  #include "wayland/linuxdmabufv1clientbuffer.h"
  #include "wayland/subcompositor.h"
-@@ -43,6 +44,13 @@ SurfaceItemWayland::SurfaceItemWayland(SurfaceInterface *surface, Item *parent)
+@@ -43,6 +45,13 @@ SurfaceItemWayland::SurfaceItemWayland(SurfaceInterface *surface, Item *parent)
              this, &SurfaceItemWayland::addDamage);
      connect(surface, &SurfaceInterface::childSubSurfaceRemoved,
              this, &SurfaceItemWayland::handleChildSubSurfaceRemoved);
@@ -834,7 +838,7 @@ index 705da2af11..f4b6b225bd 100644
      connect(surface, &SurfaceInterface::colorDescriptionChanged,
              this, &SurfaceItemWayland::handleColorDescriptionChanged);
      connect(surface, &SurfaceInterface::presentationModeHintChanged,
-@@ -68,7 +76,7 @@ SurfaceItemWayland::SurfaceItemWayland(SurfaceInterface *surface, Item *parent)
+@@ -68,7 +77,7 @@ SurfaceItemWayland::SurfaceItemWayland(SurfaceInterface *surface, Item *parent)
      setDestinationSize(surface->size());
      setBufferTransform(surface->bufferTransform());
      setBufferSourceBox(surface->bufferSourceBox());
@@ -843,7 +847,7 @@ index 705da2af11..f4b6b225bd 100644
      m_bufferReleasePoint = m_surface->bufferReleasePoint();
      setColorDescription(surface->colorDescription());
      setRenderingIntent(surface->renderingIntent());
-@@ -101,7 +109,7 @@ void SurfaceItemWayland::handleSurfaceSizeChanged()
+@@ -101,7 +110,7 @@ void SurfaceItemWayland::handleSurfaceSizeChanged()
  
  void SurfaceItemWayland::handleBufferChanged()
  {
@@ -852,7 +856,7 @@ index 705da2af11..f4b6b225bd 100644
  }
  
  void SurfaceItemWayland::handleBufferSourceBoxChanged()
-@@ -264,6 +272,26 @@ void SurfaceItemWayland::handlePrepareFrame(SceneView *view, std::chrono::nanose
+@@ -264,6 +273,26 @@ void SurfaceItemWayland::handlePrepareFrame(SceneView *view, std::chrono::nanose
      m_surface->tryApplyState(timestamp);
  }
  
@@ -879,7 +883,7 @@ index 705da2af11..f4b6b225bd 100644
  void SurfaceItemWayland::handleFramePainted(SceneView *view, LogicalOutput *output, OutputFrame *frame, std::chrono::milliseconds timestamp)
  {
      if (!m_surface) {
-@@ -274,12 +302,16 @@ void SurfaceItemWayland::handleFramePainted(SceneView *view, LogicalOutput *outp
+@@ -274,12 +303,19 @@ void SurfaceItemWayland::handleFramePainted(SceneView *view, LogicalOutput *outp
      // applications don't react to configure events without this.
      m_surface->frameRendered(timestamp.count());
      if (view != primaryView()) {
@@ -888,7 +892,10 @@ index 705da2af11..f4b6b225bd 100644
          return;
      }
 +    const bool zeroCopy = view && view->presentationIsZeroCopy(this);
-+    m_surface->setEarlyApplyAllowed(zeroCopy && frame && frame->presentationMode() != PresentationMode::VSync && !isCompositedElsewhere(view));
++    // A visible cursor stays off this path: a commit that waits for the client
++    // would hold back cursor plane updates queued behind it.
++    m_surface->setEarlyApplyAllowed(zeroCopy && frame && frame->presentationMode() != PresentationMode::VSync
++                                    && output && !Cursors::self()->currentCursor()->isOnOutput(output) && !isCompositedElsewhere(view));
      if (frame) {
          // FIXME make frame always valid
          if (auto feedback = m_surface->presentationFeedback()) {
@@ -910,7 +917,7 @@ index f0d8110fde..622d255fd6 100644
  
      QPointer<SurfaceInterface> m_surface;
 diff --git a/src/wayland/surface.cpp b/src/wayland/surface.cpp
-index 027769ebb7..118c1f106a 100644
+index 027769ebb7..af9b4f7d3f 100644
 --- a/src/wayland/surface.cpp
 +++ b/src/wayland/surface.cpp
 @@ -562,6 +562,7 @@ void SurfaceState::mergeInto(SurfaceState *target)
@@ -921,7 +928,18 @@ index 027769ebb7..118c1f106a 100644
          target->releasePoint = std::move(releasePoint);
      }
  
-@@ -1305,6 +1306,21 @@ std::shared_ptr<SyncReleasePoint> SurfaceInterface::bufferReleasePoint() const
+@@ -624,7 +625,9 @@ void SurfaceState::mergeInto(SurfaceState *target)
+ 
+ void SurfaceInterfacePrivate::applyState(SurfaceState *next)
+ {
+-    const bool bufferChanged = (next->committed & SurfaceState::Field::Buffer) && (current->buffer != next->buffer);
++    // An early applied buffer brings a new acquire fence even when the client
++    // attaches the same wl_buffer again, and its users have to wait for it.
++    const bool bufferChanged = (next->committed & SurfaceState::Field::Buffer) && (current->buffer != next->buffer || next->acquireFence.isValid());
+     const bool opaqueRegionChanged = (next->committed & SurfaceState::Field::Opaque);
+     const bool transformChanged = (next->committed & SurfaceState::Field::BufferTransform) && (current->bufferTransform != next->bufferTransform);
+     const bool shadowChanged = (next->committed & SurfaceState::Field::Shadow);
+@@ -1305,6 +1308,21 @@ std::shared_ptr<SyncReleasePoint> SurfaceInterface::bufferReleasePoint() const
      return d->current->releasePoint;
  }
  
@@ -944,10 +962,10 @@ index 027769ebb7..118c1f106a 100644
  {
      return d->current->alphaMultiplier;
 diff --git a/src/wayland/surface.h b/src/wayland/surface.h
-index 06518a4f98..125f05bd7a 100644
+index 06518a4f98..87aa6089f3 100644
 --- a/src/wayland/surface.h
 +++ b/src/wayland/surface.h
-@@ -355,6 +355,23 @@ public:
+@@ -355,6 +355,24 @@ public:
       */
      std::shared_ptr<SyncReleasePoint> bufferReleasePoint() const;
  
@@ -962,8 +980,9 @@ index 06518a4f98..125f05bd7a 100644
 +    /**
 +     * Whether the next buffer may be applied before its acquire point signals:
 +     * the last frame scanned this surface out directly on an output that
-+     * presents as soon as a frame is ready (tearing or VRR), and nothing else
-+     * composites it. Set by the scene after each painted frame.
++     * presents as soon as a frame is ready (tearing or VRR) and shows no
++     * cursor, and nothing else composites it. Set by the scene after each
++     * painted frame.
 +     */
 +    bool earlyApplyAllowed() const;
 +    void setEarlyApplyAllowed(bool allowed);
