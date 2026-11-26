@@ -15,6 +15,7 @@
 
 // system
 #include <algorithm>
+#include <string_view>
 #include <sys/mman.h>
 #if defined(Q_OS_LINUX)
 #include <linux/dma-buf.h>
@@ -31,6 +32,12 @@ namespace KWin
 {
 
 static std::optional<bool> s_disableBufferWait = environmentVariableBoolValue("KWIN_DRM_DISABLE_BUFFER_READABILITY_CHECKS");
+
+static bool readabilityChecksDisabled(DrmGpu *gpu)
+{
+    // buffer readability checks cause frames to be wrongly delayed on Virtual Machines running vmwgfx
+    return s_disableBufferWait.value_or(gpu->drmDevice()->isVmwgfx());
+}
 
 DrmFramebufferData::DrmFramebufferData(DrmGpu *gpu, uint32_t fbid, GraphicsBuffer *buffer)
     : m_gpu(gpu)
@@ -53,8 +60,7 @@ DrmFramebuffer::DrmFramebuffer(const std::shared_ptr<DrmFramebufferData> &data, 
     : m_data(data)
     , m_bufferRef(buffer)
 {
-    if (s_disableBufferWait.value_or(data->m_gpu->drmDevice()->isVmwgfx())) {
-        // buffer readability checks cause frames to be wrongly delayed on Virtual Machines running vmwgfx
+    if (readabilityChecksDisabled(data->m_gpu)) {
         m_readable = true;
     }
     m_syncFd = std::move(readFence);
@@ -121,8 +127,15 @@ std::optional<std::chrono::nanoseconds> DrmFramebuffer::readFenceSignalTime() co
     if (drmIoctl(m_syncFd.get(), SYNC_IOC_FILE_INFO, &info) != 0) {
         return std::nullopt;
     }
-    const auto latest = std::ranges::max(fences, {}, &sync_fence_info::timestamp_ns);
-    return std::chrono::nanoseconds(latest.timestamp_ns);
+    // A point or dma-buf that was idle when it was exported hands out the
+    // kernel's stub fence, whose timestamp is from boot, not from this frame.
+    std::optional<std::chrono::nanoseconds> latest;
+    for (const sync_fence_info &fence : fences) {
+        if (std::string_view(fence.driver_name) != "stub") {
+            latest = std::max(latest.value_or(std::chrono::nanoseconds::zero()), std::chrono::nanoseconds(fence.timestamp_ns));
+        }
+    }
+    return latest;
 #else
     return std::nullopt;
 #endif
@@ -135,10 +148,16 @@ void DrmFramebuffer::addReadinessFds(std::vector<pollfd> &fds) const
         return;
     }
     for (const auto &fd : m_bufferRef->dmabufAttributes()->fd) {
-        if (fd.isValid()) {
+        // a plane that is already readable would end the poll at once
+        if (fd.isValid() && !fd.isReadable()) {
             fds.push_back(pollfd{.fd = fd.get(), .events = POLLIN, .revents = 0});
         }
     }
+}
+
+bool DrmFramebuffer::commitsWaitForReadFence(DrmGpu *gpu)
+{
+    return gpu->atomicModeSetting() && !readabilityChecksDisabled(gpu);
 }
 
 void DrmFramebuffer::setDeadline(std::chrono::steady_clock::time_point deadline)

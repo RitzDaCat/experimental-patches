@@ -246,12 +246,13 @@ void Transaction::commit()
 // for the client's GPU work: the DRM commit thread holds the commit until the
 // fence signals, and a composited frame waits for it on the GPU. That takes the
 // wakeup, the apply and the scanout setup off the path between the fence and
-// the flip. Only a lone surface that was last presented zero-copy qualifies, so
-// subsurface trees keep the stock ordering. An acquire point that hasn't been
-// submitted yet can't be exported, and waits as before.
+// the flip. Only a lone surface whose last frame allowed it qualifies (see
+// SurfaceInterface::earlyApplyAllowed), so subsurface trees keep the stock
+// ordering. An acquire point that hasn't been submitted yet can't be exported,
+// and waits as before.
 bool Transaction::attachAcquireFence(TransactionEntry *entry) const
 {
-    if (!LatencyExperiment::earlyBufferApply() || m_entries.size() != 1 || !entry->surface->presentedZeroCopy()) {
+    if (!LatencyExperiment::earlyBufferApply() || m_entries.size() != 1 || !entry->surface->earlyApplyAllowed()) {
         return false;
     }
     FileDescriptor fence = entry->state->acquirePoint.timeline->exportSyncFile(entry->state->acquirePoint.point);

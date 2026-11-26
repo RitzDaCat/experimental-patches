@@ -243,12 +243,14 @@ Colour pipeline and direct scanout
 29. Applies a buffer before the client's GPU work on it is done (revision
     33). Stock waits on the main thread for the acquire fence, and only then
     applies the frame, sets up direct scanout and tests the commit. Here a
-    lone surface that was last scanned out directly is applied at once, and
-    its fence goes with the buffer: the DRM commit thread holds the commit
-    until the fence signals, and a composited frame waits for it on the GPU.
-    The display never waits on an unsignaled fence. While it tears or runs
-    VRR, the commit thread sleeps on the fence instead of checking every
-    50 µs. kwinrc key `EarlyBufferApply`; boot-time default
+    lone surface whose last frame was scanned out directly on a tearing or
+    VRR output, and that no other output, screencast or thumbnail shows, is
+    applied at once. Its fence goes with the buffer: the DRM commit thread
+    holds the commit until the fence signals, and a frame that has to be
+    composited after all waits for it on the GPU. The display never waits on
+    an unsignaled fence, and fixed refresh keeps the stock path. While it
+    tears or runs VRR, the commit thread sleeps on the fences instead of
+    checking every 50 µs. kwinrc key `EarlyBufferApply`; boot-time default
     `KWIN_EARLY_BUFFER_APPLY=1`.
 
 Observation

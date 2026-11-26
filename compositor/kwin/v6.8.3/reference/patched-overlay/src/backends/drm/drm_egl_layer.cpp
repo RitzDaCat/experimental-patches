@@ -147,6 +147,9 @@ DirectScanoutCheckResult EglGbmLayer::earlyScanoutCheckResult()
 
 bool EglGbmLayer::importScanoutBuffer(GraphicsBuffer *buffer, FileDescriptor &&readFence, const std::shared_ptr<OutputFrame> &frame)
 {
+    if (readFence.isValid() && !readFence.isReadable() && !DrmFramebuffer::commitsWaitForReadFence(gpu())) {
+        return false;
+    }
     m_scanoutBuffer = gpu()->importBuffer(buffer, std::move(readFence));
     if (m_scanoutBuffer) {
         m_surface.forgetDamage(); // TODO: Use absolute frame sequence numbers for indexing the DamageJournal. It's more flexible and less error-prone

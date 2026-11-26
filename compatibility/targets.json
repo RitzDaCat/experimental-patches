@@ -302,6 +302,7 @@
         "src/core/renderloop.h": "5395d1b4f11fff598cb8d3feb481b0c11c2dccb883a9864b4e7bd5a2338c44c6",
         "src/core/renderloop_p.h": "ee2c8bef2446c95239da276aa8b30cfcd15e9eef57a5c02227e06854532cef0e",
         "src/scene/surfaceitem_wayland.cpp": "01a818f45412118c63bb6acab2c1e4dd07bc436d0fa8d2dba181f93383e5f9c4",
+        "src/scene/surfaceitem_wayland.h": "d7ade6e998028d7e6fa9adb7c7cc33e075bc4847ca1c7ded876a633920d934ea",
         "src/utils/precisetimer.cpp": "5f4cf7d32904b9c947951912f943da3cdde3815e48663ee51d02a0f8f1da0f1f",
         "src/wayland/surface.cpp": "f36018b2c6fe92a1e098bb782c04d31535fe1eee133b237ea0fc9869f1c0ece4",
         "src/wayland/surface.h": "77909f0b72ea7ca33f3f10848630a4ef76603f8721bf2d492b3c2604de8f2dd6",
@@ -341,7 +342,7 @@
         "0029-keep-linear-offload-with-cursor.patch": "7eff746a3505090b9417234ffc692486b91fb547f8ea8ecf012a3b539c9d8023",
         "0030-drm-tearing-with-other-planes.patch": "6244572bbd4816c977b30c381b8dd2e3f5894553309c7aecf428a8a74b211aa9",
         "0031-default-latency-policy-on.patch": "789a038119328db465b7b47ddbe62ac823bf48b615e7144f680cffb38f5ebb09",
-        "0032-early-buffer-apply.patch": "60b04c12894dde1a3604962496bdb6aa99632d78f56af38f1864dbe31635badc"
+        "0032-early-buffer-apply.patch": "d14d09a794ee3b9455dfa000b426a279f105ff6928f3101e6c64fdecbe6660a5"
       }
     },
     {

@@ -442,19 +442,27 @@ void DrmCommitThread::addCommit(std::unique_ptr<DrmAtomicCommit> &&commit)
 }
 
 /*
- * Sleeps until a buffer of the front commit becomes readable, a commit is
- * added or the thread is stopped, instead of checking again every 50µs. The
- * buffer references keep the polled file descriptors open while the lock is
- * dropped. Returns false when the front commit waits for something other than
- * its buffers, such as its target time.
+ * Sleeps until a buffer of a queued commit becomes readable, a queued commit
+ * reaches its target time, a commit is added or the thread is stopped,
+ * instead of checking again every 50µs: whatever would have let the next
+ * check make progress also ends the wait. The buffer references keep the
+ * polled file descriptors open while the lock is dropped. Returns false when
+ * no queued buffer is unreadable, so only time is left to wait for.
  */
 bool DrmCommitThread::waitForBuffers(std::unique_lock<std::mutex> &lock)
 {
-    if (!m_bufferWaitWake.isValid()) {
+    if (!m_bufferWaitWake.isValid() || m_thread->isInterruptionRequested()) {
         return false;
     }
     m_waitBuffers.clear();
-    m_commits.front()->addUnreadableBuffers(m_waitBuffers);
+    std::optional<TimePoint> deadline;
+    for (const auto &commit : m_commits) {
+        commit->addUnreadableBuffers(m_waitBuffers);
+        const auto readyTarget = commit->earliestReadyTarget();
+        if (readyTarget && *readyTarget > m_targetPageflipTime) {
+            deadline = std::min(deadline.value_or(*readyTarget), *readyTarget);
+        }
+    }
     if (m_waitBuffers.empty()) {
         return false;
     }
@@ -463,9 +471,15 @@ bool DrmCommitThread::waitForBuffers(std::unique_lock<std::mutex> &lock)
     for (const auto &buffer : m_waitBuffers) {
         buffer->addReadinessFds(m_waitFds);
     }
+    timespec timeout{};
+    if (deadline) {
+        const auto remaining = std::max<std::chrono::nanoseconds>(*deadline - std::chrono::steady_clock::now(), 0ns);
+        timeout.tv_sec = std::chrono::duration_cast<std::chrono::seconds>(remaining).count();
+        timeout.tv_nsec = (remaining - std::chrono::seconds(timeout.tv_sec)).count();
+    }
     m_waitingForBuffers = true;
     lock.unlock();
-    const int ready = poll(m_waitFds.data(), m_waitFds.size(), -1);
+    const int ready = ppoll(m_waitFds.data(), m_waitFds.size(), deadline ? &timeout : nullptr, nullptr);
     const int pollError = errno;
     lock.lock();
     m_waitingForBuffers = false;

@@ -373,9 +373,18 @@ std::optional<std::chrono::steady_clock::time_point> DrmAtomicCommit::targetPage
     return m_targetPageflipTime;
 }
 
+static constexpr auto s_pageflipSlop = 500us;
+
+std::optional<std::chrono::steady_clock::time_point> DrmAtomicCommit::earliestReadyTarget() const
+{
+    if (!m_targetPageflipTime) {
+        return std::nullopt;
+    }
+    return *m_targetPageflipTime - s_pageflipSlop;
+}
+
 bool DrmAtomicCommit::isReadyFor(std::chrono::steady_clock::time_point pageflipTarget) const
 {
-    static constexpr auto s_pageflipSlop = 500us;
     return (!m_targetPageflipTime || pageflipTarget + s_pageflipSlop >= *m_targetPageflipTime) && areBuffersReadable();
 }
 

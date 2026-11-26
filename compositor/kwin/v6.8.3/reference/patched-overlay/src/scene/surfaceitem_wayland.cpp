@@ -9,6 +9,7 @@
 #include "core/drmdevice.h"
 #include "core/renderbackend.h"
 #include "scene/scene.h"
+#include "scene/windowitem.h"
 #include "texture.h"
 #include "wayland/linuxdmabufv1clientbuffer.h"
 #include "wayland/subcompositor.h"
@@ -43,6 +44,13 @@ SurfaceItemWayland::SurfaceItemWayland(SurfaceInterface *surface, Item *parent)
             this, &SurfaceItemWayland::addDamage);
     connect(surface, &SurfaceInterface::childSubSurfaceRemoved,
             this, &SurfaceItemWayland::handleChildSubSurfaceRemoved);
+    // A hidden item gets no primary frames that keep earlyApplyAllowed
+    // current, while a thumbnail or screencast may still composite it.
+    connect(this, &Item::visibleChanged, this, [this]() {
+        if (m_surface && !isVisible()) {
+            m_surface->setEarlyApplyAllowed(false);
+        }
+    });
     connect(surface, &SurfaceInterface::colorDescriptionChanged,
             this, &SurfaceItemWayland::handleColorDescriptionChanged);
     connect(surface, &SurfaceInterface::presentationModeHintChanged,
@@ -264,6 +272,26 @@ void SurfaceItemWayland::handlePrepareFrame(SceneView *view, std::chrono::nanose
     m_surface->tryApplyState(timestamp);
 }
 
+// A second output, an output or region screencast, a window screencast or a
+// thumbnail that shows this item composites its buffer, and an early applied
+// buffer would make that wait for the client. The last two render the window
+// without a view and mark it as rendered offscreen instead.
+bool SurfaceItemWayland::isCompositedElsewhere(RenderView *primary)
+{
+    for (Item *item = parentItem(); item; item = item->parentItem()) {
+        if (const auto windowItem = qobject_cast<WindowItem *>(item)) {
+            if (windowItem->window()->isOffscreenRendering()) {
+                return true;
+            }
+            break;
+        }
+    }
+    const QList<RenderView *> views = scene()->views();
+    return std::ranges::any_of(views, [this, primary](RenderView *view) {
+        return view != primary && view->shouldRenderItem(this) && !paintedDeviceArea(view, rect()).isEmpty();
+    });
+}
+
 void SurfaceItemWayland::handleFramePainted(SceneView *view, LogicalOutput *output, OutputFrame *frame, std::chrono::milliseconds timestamp)
 {
     if (!m_surface) {
@@ -274,10 +302,12 @@ void SurfaceItemWayland::handleFramePainted(SceneView *view, LogicalOutput *outp
     // applications don't react to configure events without this.
     m_surface->frameRendered(timestamp.count());
     if (view != primaryView()) {
+        // composited by another view, which would wait for the fence on the GPU
+        m_surface->setEarlyApplyAllowed(false);
         return;
     }
     const bool zeroCopy = view && view->presentationIsZeroCopy(this);
-    m_surface->setPresentedZeroCopy(zeroCopy);
+    m_surface->setEarlyApplyAllowed(zeroCopy && frame && frame->presentationMode() != PresentationMode::VSync && !isCompositedElsewhere(view));
     if (frame) {
         // FIXME make frame always valid
         if (auto feedback = m_surface->presentationFeedback()) {

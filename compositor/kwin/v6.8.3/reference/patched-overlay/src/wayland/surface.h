@@ -364,11 +364,13 @@ public:
     const FileDescriptor &bufferAcquireFence() const;
 
     /**
-     * Whether the last frame that painted this surface presented its buffer
-     * without composition, so the next buffer can go to scanout as it is.
+     * Whether the next buffer may be applied before its acquire point signals:
+     * the last frame scanned this surface out directly on an output that
+     * presents as soon as a frame is ready (tearing or VRR), and nothing else
+     * composites it. Set by the scene after each painted frame.
      */
-    bool presentedZeroCopy() const;
-    void setPresentedZeroCopy(bool zeroCopy);
+    bool earlyApplyAllowed() const;
+    void setEarlyApplyAllowed(bool allowed);
 
     /**
      * Traverses the surface sub-tree with this surface as the root.

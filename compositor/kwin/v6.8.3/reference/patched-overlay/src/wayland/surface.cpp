@@ -1311,14 +1311,14 @@ const FileDescriptor &SurfaceInterface::bufferAcquireFence() const
     return d->current->acquireFence;
 }
 
-bool SurfaceInterface::presentedZeroCopy() const
+bool SurfaceInterface::earlyApplyAllowed() const
 {
-    return d->presentedZeroCopy;
+    return d->earlyApplyAllowed;
 }
 
-void SurfaceInterface::setPresentedZeroCopy(bool zeroCopy)
+void SurfaceInterface::setEarlyApplyAllowed(bool allowed)
 {
-    d->presentedZeroCopy = zeroCopy;
+    d->earlyApplyAllowed = allowed;
 }
 
 double SurfaceInterface::alphaMultiplier() const

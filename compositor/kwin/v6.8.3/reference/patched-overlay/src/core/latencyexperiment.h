@@ -88,10 +88,10 @@ inline bool tearingWithOtherPlanes()
     return policy.tearingWithOtherPlanes.load(std::memory_order_relaxed);
 }
 
-// Apply a buffer from a surface that was last presented zero-copy before its
-// acquire point signals, and let the fence travel with the buffer instead. The
-// DRM commit thread then sleeps on buffer fences rather than checking every
-// 50us while it tears or runs VRR.
+// Apply a buffer that goes straight to scanout on a tearing or VRR output
+// before its acquire point signals, and let the fence travel with the buffer
+// instead. The DRM commit thread then sleeps on buffer fences rather than
+// checking every 50us while it tears or runs VRR.
 inline bool earlyBufferApply()
 {
     return policy.earlyBufferApply.load(std::memory_order_relaxed);

@@ -53,6 +53,12 @@ public:
      * true: the read fence, or the dma-buf planes when there is none.
      */
     void addReadinessFds(std::vector<pollfd> &fds) const;
+    /**
+     * Whether commits on @p gpu wait for isReadable(). Without that, a buffer
+     * with an unsignaled read fence would be shown before it's finished, or
+     * hold the display until the fence signals.
+     */
+    static bool commitsWaitForReadFence(DrmGpu *gpu);
 
     const FileDescriptor &syncFd() const;
     /**
