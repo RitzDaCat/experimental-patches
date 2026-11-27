@@ -3,7 +3,7 @@
 Check the [compatibility matrix](compatibility/) first. The CachyOS 7.3 and
 TJ development kernel ports apply and their affected objects build; they
 have not been booted or measured. Pass `--series series.all` for all four
-kernel features. The KWin bundle is ported to 6.8.3-3 (revision 33); it
+kernel features. The KWin bundle is ported to 6.8.3-3.1 (revision 33); it
 applies and compiles but has not been packaged or run yet.
 
 ## Before you start

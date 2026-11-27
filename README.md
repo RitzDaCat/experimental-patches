@@ -23,7 +23,7 @@ Current pass, 2026-11-02:
   applies strictly and the affected objects build; it has not been booted.
 - The TJ for-7.4 and for-next tracks are rebased onto their current heads.
 - The scx_cake nightly identity patch follows the nightly to Cake 1.3.0.
-- KWin is ported to 6.8.3-3 (revision 33). The series applies and the patched
+- KWin is ported to 6.8.3-3.1 (revision 33). The series applies and the patched
   KWin compiles and passes its patched-path tests. Revision 32 ran on one
   machine, where one session ended in a hard freeze whose cause is not yet
   known. Revision 33 has not been run.

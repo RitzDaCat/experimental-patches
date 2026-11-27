@@ -7,16 +7,17 @@ internal experiment revision.
 
 The patched package uses the same `pkgver-pkgrel` as the repository package it
 was built to replace: the CachyOS rebuild when CachyOS carries one, otherwise
-Arch `extra`. On 2026-11-25 CachyOS carried none and Arch `extra` had 6.8.3-3,
-a rebuild for Qt 6.12.1. For the current source boundary that is:
+Arch `extra`. On 2026-11-27 CachyOS carried 6.8.3-3.1, its x86-64-v4 rebuild
+of Arch's 6.8.3-3: the same file list, dependencies and exported KWin symbols.
+For the current source boundary that is:
 
 ```text
 pkgver=6.8.3
-pkgrel=3
+pkgrel=3.1
 ```
 
 This intentionally compares equal to the current repository package. A later
-repository release such as `6.8.3-3.1`, `6.8.3-4`, `6.8.4-1`, or `6.9.0-1`
+repository release such as `6.8.3-3.2`, `6.8.3-4`, `6.8.4-1`, or `6.9.0-1`
 therefore supersedes it during a normal system upgrade.
 
 `tests/test_package_versioning.py` reads the boundary from `pacman -Si kwin`

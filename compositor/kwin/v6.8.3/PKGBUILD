@@ -1,7 +1,7 @@
 # Standalone bundle adaptation, 2026-10-08: strict application.
 pkgname=kwin
 pkgver=6.8.3
-pkgrel=3
+pkgrel=3.1
 _kwin_latency_revision=33
 pkgdesc="KWin 6.8.3 latency experiment revision $_kwin_latency_revision"
 xdata=("kwin-latency-revision=$_kwin_latency_revision"

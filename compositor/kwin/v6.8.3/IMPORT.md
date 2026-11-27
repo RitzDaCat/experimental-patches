@@ -41,7 +41,10 @@ lets the DRM commit thread wait for the fence, and the DRM capture gains
 `buffer_ready_ns`. Resynced at `6afdf4699c9b7868139f58fa5217862ac45563e2`
 on 2026-11-26: 0032 gains the testMockDrm cases
 testUnsignaledReadFenceHoldsCommit and testReadFenceWaitNeedsAtomic, which
-`check()` runs; the built package is unchanged.
+`check()` runs; the built package is unchanged. Moved to the CachyOS
+6.8.3-3.1 base (`8ac49df8de29a6f9610305498128e2dbce99d6fa`) on 2026-11-27:
+CachyOS's x86-64-v4 rebuild of Arch's 6.8.3-3, with the same file list,
+dependencies and exported KWin symbols, so only pkgrel moves.
 The files required to build, verify, install, activate, compare, capture and
 recover are included in this directory. The development repository is not a
 tester dependency.
@@ -59,8 +62,8 @@ Standalone adaptations:
   patches. The package recipe and the source-reference verification forbid
   fuzzy matching. `patches/base.sha256` records the touched files after the
   distribution patches, which `patches/base.json` lists.
-- Package version `6.8.3-3` matches the Arch `extra` repository on
-  2026-11-25; CachyOS carried no KWin rebuild that day.
+- Package version `6.8.3-3.1` matches CachyOS's `cachyos-extra-znver4`
+  repository on 2026-11-27, its rebuild of Arch's 6.8.3-3.
   The installer still requires that equality at install time; future
   repository version changes need a recipe update before testing.
 - `kwin-latencyctl test --source-only` verifies the source/model/graph gates

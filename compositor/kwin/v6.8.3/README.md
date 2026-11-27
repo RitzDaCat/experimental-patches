@@ -1,8 +1,8 @@
 # Linux Interactive Latency
 
 An experimental KWin build that wakes the compositor later and more precisely,
-so a frame carries fresher input. KWin package 6.8.3-3, experiment revision
-32, Arch Linux.
+so a frame carries fresher input. KWin package 6.8.3-3.1, experiment revision
+33, Arch Linux.
 
 Warning: This replaces a core desktop component. Do not install it without a rollback
 path you have tested. `install.sh` refuses to run unless a signed stock `kwin`

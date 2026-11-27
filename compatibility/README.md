@@ -13,7 +13,7 @@ here.
 | `tj-sched-ext` | TJ `for-next`, `f7008fb94ee0` | [for-next `series.all`](../kernel/sched-ext-tj/for-next/) | Strict apply; affected objects with proxy execution enabled |
 | `scx-cake` | Cake `1.2.2` in scx-scheds `1.1.4-1` | [Release identity](../scheduler/scx-cake/v1.2.2/) | Strict apply; Cargo manifest/lockfile identity matches |
 | `scx-cake-nightly` | Public nightly `ff4212ae14a3`, Cake `1.3.0` | [Nightly identity](../scheduler/scx-cake/nightly/) | Public pin refreshed; applies and builds |
-| `kwin` | `6.8.3-3` | [v6.8.3](../compositor/kwin/v6.8.3/) | Strict apply; patched KWin compiles and its patched-path tests pass; not packaged or run |
+| `kwin` | `6.8.3-3.1` | [v6.8.3](../compositor/kwin/v6.8.3/) | Strict apply; patched KWin compiles and its patched-path tests pass; not packaged or run |
 | `goxlr` | Package `1.2.4-3`, source `v1.2.4` | [v1.2.4](../audio/goxlr-utility/v1.2.4/) | Current source; complete series applies |
 | `wine-cachyos` | Branch `cachyos_11.0_release/dev`, `a872ee855be1` | [11.0 dev 2026-11-08](../wine/cachyos-11.0-20261108/) | Strict apply on fresh source; patches 1-6 and 8 built into proton-cachyos `0dc50634`; patches 1-5 measured on the 20261015 base, patch 7 on this base as a single DLL |
 | `mangohud` | Package `0.8.4-1.1`, source `v0.8.4` | [v0.8.4](../tools/mangohud/v0.8.4/) | Current source; complete series applies |
@@ -85,7 +85,8 @@ with 23 and 24 as revision 27, then 25 and 26 as revision 28, then 27 and 28
 as revision 29. Revision 29 moved to 6.8.3, revision 30 dropped 16, 21 and
 28 and added 29, revision 31 moved to the 6.8.3-2.1 base and added 30, and
 revision 32 added 31 and moved to the Arch 6.8.3-3 base, a Qt 6.12.1 rebuild,
-and revision 33 added 32.
+and revision 33 added 32 and moved to the CachyOS 6.8.3-3.1 base, a rebuild
+of Arch's 6.8.3-3.
 Arch 6.8.3-3 applies the upstream input fixes 1940416 and 47f0382; the
 package applies them first, and the 25 patches follow in order with no
 fuzz. The base hashes are those of the touched files after the two fixes.
