@@ -40,7 +40,7 @@ the job out, as for implicitly synced clients.
 kwinrc [LatencyExperiment] EarlyBufferApply, boot-time default
 KWIN_EARLY_BUFFER_APPLY=1. false restores the stock behaviour live.
 ---
- autotests/drm/mockDrmTest.cpp                | 79 +++++++++++++++++
+ autotests/drm/mockDrmTest.cpp                | 80 +++++++++++++++++
  src/backends/drm/drm_buffer.cpp              | 59 ++++++++++++-
  src/backends/drm/drm_buffer.h                | 19 +++++
  src/backends/drm/drm_commit.cpp              | 32 ++++++-
@@ -65,10 +65,10 @@ KWIN_EARLY_BUFFER_APPLY=1. false restores the stock behaviour live.
  src/wayland/surface_p.h                      |  4 +
  src/wayland/transaction.cpp                  | 29 ++++++-
  src/wayland/transaction.h                    |  1 +
- 25 files changed, 501 insertions(+), 56 deletions(-)
+ 25 files changed, 502 insertions(+), 56 deletions(-)
 
 diff --git a/autotests/drm/mockDrmTest.cpp b/autotests/drm/mockDrmTest.cpp
-index d0f6594e0c..490cd02278 100644
+index d0f6594e0c..3c20cb3718 100644
 --- a/autotests/drm/mockDrmTest.cpp
 +++ b/autotests/drm/mockDrmTest.cpp
 @@ -17,6 +17,7 @@
@@ -98,16 +98,16 @@ index d0f6594e0c..490cd02278 100644
  };
  
  static void verifyCleanup(MockGpu *mockGpu)
-@@ -820,5 +826,78 @@ void DrmTest::testQueuedMergeTearing()
+@@ -820,5 +826,79 @@ void DrmTest::testQueuedMergeTearing()
      verifyCleanup(mockGpu.get());
  }
  
 +void DrmTest::testUnsignaledReadFenceHoldsCommit()
 +{
 +    // catches a buffer applied before its acquire fence signaled reaching the
-+    // display while the client is still drawing it, and the commit thread
-+    // polling something other than that fence, so it misses the moment the
-+    // buffer becomes ready
++    // display while the client is still drawing it, and the fds the commit
++    // thread polls for that buffer not being its fence, so the wait misses
++    // the moment the buffer becomes ready
 +    const auto mockGpu = findPrimaryDevice(1);
 +    QVERIFY(mockGpu);
 +    const auto session = Session::create(Session::Type::Noop);
@@ -119,7 +119,8 @@ index d0f6594e0c..490cd02278 100644
 +    uint32_t framebufferId = 0;
 +    QCOMPARE(drmModeAddFB2(mockGpu->fd, 64, 64, DRM_FORMAT_XRGB8888, nullptr, nullptr, nullptr, &framebufferId, 0), 0);
 +    // An eventfd polls readable once written, as a sync_file does once its
-+    // fence signals, and polling is all the commit path does with the fence.
++    // fence signals. Readiness is all this test reads: the mock plane has no
++    // IN_FENCE_FD, and the fence ioctls are not reached.
 +    FileDescriptor fence(eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK));
 +    QVERIFY(fence.isValid());
 +    const int fenceFd = fence.get();

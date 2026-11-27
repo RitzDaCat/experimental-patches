@@ -829,9 +829,9 @@ void DrmTest::testQueuedMergeTearing()
 void DrmTest::testUnsignaledReadFenceHoldsCommit()
 {
     // catches a buffer applied before its acquire fence signaled reaching the
-    // display while the client is still drawing it, and the commit thread
-    // polling something other than that fence, so it misses the moment the
-    // buffer becomes ready
+    // display while the client is still drawing it, and the fds the commit
+    // thread polls for that buffer not being its fence, so the wait misses
+    // the moment the buffer becomes ready
     const auto mockGpu = findPrimaryDevice(1);
     QVERIFY(mockGpu);
     const auto session = Session::create(Session::Type::Noop);
@@ -843,7 +843,8 @@ void DrmTest::testUnsignaledReadFenceHoldsCommit()
     uint32_t framebufferId = 0;
     QCOMPARE(drmModeAddFB2(mockGpu->fd, 64, 64, DRM_FORMAT_XRGB8888, nullptr, nullptr, nullptr, &framebufferId, 0), 0);
     // An eventfd polls readable once written, as a sync_file does once its
-    // fence signals, and polling is all the commit path does with the fence.
+    // fence signals. Readiness is all this test reads: the mock plane has no
+    // IN_FENCE_FD, and the fence ioctls are not reached.
     FileDescriptor fence(eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK));
     QVERIFY(fence.isValid());
     const int fenceFd = fence.get();

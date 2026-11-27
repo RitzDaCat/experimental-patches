@@ -342,7 +342,7 @@
         "0029-keep-linear-offload-with-cursor.patch": "7eff746a3505090b9417234ffc692486b91fb547f8ea8ecf012a3b539c9d8023",
         "0030-drm-tearing-with-other-planes.patch": "6244572bbd4816c977b30c381b8dd2e3f5894553309c7aecf428a8a74b211aa9",
         "0031-default-latency-policy-on.patch": "789a038119328db465b7b47ddbe62ac823bf48b615e7144f680cffb38f5ebb09",
-        "0032-early-buffer-apply.patch": "c8ba41ca08a27c09c91b77b95d8833097f53dd1ef9ab10245901c76fee07f2d4"
+        "0032-early-buffer-apply.patch": "ef08673e4d36f3257ecd3279aca73e126b49a6cc81838ba8a98f9bf072d7261e"
       }
     },
     {

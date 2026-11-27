@@ -38,7 +38,7 @@ rebuild with no source change, so only pkgrel moves. Synced to revision 33
 (`78451a6ea63766036bcdcff873a6850abf0ec731`) on 2026-11-25: 0032
 applies a directly scanned out buffer before its acquire fence signals and
 lets the DRM commit thread wait for the fence, and the DRM capture gains
-`buffer_ready_ns`. Resynced at `77ed3f3c45db1deb07551fe062df6379982301c1`
+`buffer_ready_ns`. Resynced at `6afdf4699c9b7868139f58fa5217862ac45563e2`
 on 2026-11-26: 0032 gains the testMockDrm cases
 testUnsignaledReadFenceHoldsCommit and testReadFenceWaitNeedsAtomic, which
 `check()` runs; the built package is unchanged.
