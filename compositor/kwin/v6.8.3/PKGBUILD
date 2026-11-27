@@ -141,7 +141,7 @@ sha256sums=('fd5cb783f220ea4526a9afee2f72b582c3e87ef7f91b19bc5c7a6662ffe7fbdc'
             '7eff746a3505090b9417234ffc692486b91fb547f8ea8ecf012a3b539c9d8023'
             '6244572bbd4816c977b30c381b8dd2e3f5894553309c7aecf428a8a74b211aa9'
             '789a038119328db465b7b47ddbe62ac823bf48b615e7144f680cffb38f5ebb09'
-            '189af80e75bcd5a9f4c06de5d6d603163289ed01983fd4f13253ec2f1d49505a'
+            'c8ba41ca08a27c09c91b77b95d8833097f53dd1ef9ab10245901c76fee07f2d4'
             '69f4bd62c518a9e9a8ec3fe91a09a41110611f5e85c24be730ee96ad183d7fa6'
             '29dc45431f2277e9b2bb6377bd4e688045207ace1fedd39d1da837629d520707'
             '500b277fdcab90c65c3a7099ff9ff7fa8a3f0d088895310b4ee03740b5756d8e'
@@ -216,8 +216,9 @@ check() {
   # Only the test functions that cover the patched colour paths run here:
   # 0014 adds testSrgbLinearSegmentRoundtrip to testColorspaces, 0027 adds
   # testNvidiaOutputLutReplacesGammaLut and testNvidiaOutputLutEncodesPq to
-  # testMockDrm, and 0030 adds testQueuedMergeTearing to it. All are pure
-  # computation. The other
+  # testMockDrm, 0030 adds testQueuedMergeTearing to it, and 0032 adds
+  # testUnsignaledReadFenceHoldsCommit and testReadFenceWaitNeedsAtomic. All
+  # are pure computation. The other
   # functions in these files are stock and depend on the machine: the
   # testColorspaces OpenGL shader cases compare against the installed GPU
   # driver, and the upstream testMockDrm cases open the real /dev/dri node
@@ -230,7 +231,9 @@ check() {
   (cd build/autotests/drm && ../../bin/testMockDrm \
     testNvidiaOutputLutReplacesGammaLut \
     testNvidiaOutputLutEncodesPq \
-    testQueuedMergeTearing)
+    testQueuedMergeTearing \
+    testUnsignaledReadFenceHoldsCommit \
+    testReadFenceWaitNeedsAtomic)
 }
 
 package() {

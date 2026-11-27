@@ -17,6 +17,7 @@
 #include "core/outputlayer.h"
 #include "core/session.h"
 #include "drm_backend.h"
+#include "drm_buffer.h"
 #include "drm_colorop.h"
 #include "drm_commit.h"
 #include "drm_connector.h"
@@ -35,6 +36,8 @@
 #include <array>
 #include <drm_fourcc.h>
 #include <fcntl.h>
+#include <poll.h>
+#include <sys/eventfd.h>
 #include <sys/socket.h>
 #include <sys/utsname.h>
 
@@ -95,6 +98,9 @@ private Q_SLOTS:
     void testNvidiaOutputLutReplacesGammaLut();
     void testNvidiaOutputLutEncodesPq();
     void testQueuedMergeTearing();
+    void testUnsignaledReadFenceHoldsCommit();
+    void testReadFenceWaitNeedsAtomic_data();
+    void testReadFenceWaitNeedsAtomic();
 };
 
 static void verifyCleanup(MockGpu *mockGpu)
@@ -816,6 +822,79 @@ void DrmTest::testQueuedMergeTearing()
     QVERIFY(!commit->isTearing());
 
     commit.reset();
+    gpu.reset();
+    verifyCleanup(mockGpu.get());
+}
+
+void DrmTest::testUnsignaledReadFenceHoldsCommit()
+{
+    // catches a buffer applied before its acquire fence signaled reaching the
+    // display while the client is still drawing it, and the commit thread
+    // polling something other than that fence, so it misses the moment the
+    // buffer becomes ready
+    const auto mockGpu = findPrimaryDevice(1);
+    QVERIFY(mockGpu);
+    const auto session = Session::create(Session::Type::Noop);
+    const auto backend = std::make_unique<DrmBackend>(session.get());
+    auto gpu = std::make_unique<DrmGpu>(backend.get(), mockGpu->fd, DrmDevice::open(mockGpu->devNode));
+    auto plane = std::make_unique<DrmPlane>(gpu.get(), mockGpu->planes.front()->id);
+    QVERIFY(plane->init());
+
+    uint32_t framebufferId = 0;
+    QCOMPARE(drmModeAddFB2(mockGpu->fd, 64, 64, DRM_FORMAT_XRGB8888, nullptr, nullptr, nullptr, &framebufferId, 0), 0);
+    // An eventfd polls readable once written, as a sync_file does once its
+    // fence signals, and polling is all the commit path does with the fence.
+    FileDescriptor fence(eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK));
+    QVERIFY(fence.isValid());
+    const int fenceFd = fence.get();
+    auto buffer = std::make_shared<DrmFramebuffer>(std::make_shared<DrmFramebufferData>(gpu.get(), framebufferId, nullptr), nullptr, std::move(fence));
+
+    auto commit = std::make_unique<DrmAtomicCommit>(gpu.get());
+    commit->setPresentationMode(PresentationMode::Async);
+    commit->addBuffer(plane.get(), buffer, nullptr);
+    QVERIFY(!commit->isReadyFor(std::chrono::steady_clock::now()));
+
+    std::vector<std::shared_ptr<DrmFramebuffer>> waiting;
+    commit->addUnreadableBuffers(waiting);
+    QCOMPARE(waiting.size(), size_t(1));
+    std::vector<pollfd> fds;
+    waiting.front()->addReadinessFds(fds);
+    QCOMPARE(fds.size(), size_t(1));
+    QCOMPARE(fds.front().fd, fenceFd);
+
+    QCOMPARE(eventfd_write(fenceFd, 1), 0);
+    QVERIFY(commit->isReadyFor(std::chrono::steady_clock::now()));
+
+    commit.reset();
+    waiting.clear();
+    buffer.reset();
+    plane.reset();
+    gpu.reset();
+    verifyCleanup(mockGpu.get());
+}
+
+void DrmTest::testReadFenceWaitNeedsAtomic_data()
+{
+    QTest::addColumn<int>("AMS");
+    QTest::newRow("atomic") << 1;
+    QTest::newRow("legacy") << 0;
+}
+
+void DrmTest::testReadFenceWaitNeedsAtomic()
+{
+    // catches a legacy GPU accepting a scanout buffer whose fence has not
+    // signaled: legacy commits don't wait for it, so the display would show
+    // the buffer before the client finished drawing it
+    QFETCH(int, AMS);
+    const auto mockGpu = findPrimaryDevice(1);
+    QVERIFY(mockGpu);
+    mockGpu->deviceCaps[MOCKDRM_DEVICE_CAP_ATOMIC] = AMS;
+    const auto session = Session::create(Session::Type::Noop);
+    const auto backend = std::make_unique<DrmBackend>(session.get());
+    auto gpu = std::make_unique<DrmGpu>(backend.get(), mockGpu->fd, DrmDevice::open(mockGpu->devNode));
+
+    QCOMPARE(DrmFramebuffer::commitsWaitForReadFence(gpu.get()), AMS == 1);
+
     gpu.reset();
     verifyCleanup(mockGpu.get());
 }
