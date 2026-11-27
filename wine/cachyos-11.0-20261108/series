@@ -5,4 +5,4 @@
 0005-winepipewire.drv-Pace-render-streams-by-the-graph.patch
 0006-sfnt2fon-Read-the-font-file-before-passing-it-to-Fre.patch
 0007-faudio-Use-a-short-device-period-for-shared-streams.patch
-0008-identify-experimental-build.patch
+0008-configure-identify-experimental-build.patch

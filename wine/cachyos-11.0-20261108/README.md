@@ -2,7 +2,7 @@
 
 Patches for the Wine in [CachyOS Proton](https://github.com/CachyOS/wine-cachyos):
 a raw mouse input path that skips wineserver, render audio paced by the
-PipeWire graph, a shorter XAudio2 output queue, and a build fix for large XFS
+PipeWire graph, an opt-in shorter XAudio2 output queue, and a build fix for large XFS
 filesystems.
 
 | # | Patch | In short | Status |
@@ -10,11 +10,11 @@ filesystems.
 | 1 | [server-Regenerate-protocol-files](0001-server-Regenerate-protocol-files.patch) | Bring the generated protocol files in line with the base's `protocol.def` | Needed by 3 |
 | 2 | [winewayland-Send-raw-mouse-motion-before-the-legacy-](0002-winewayland-Send-raw-mouse-motion-before-the-legacy-.patch) | Raw motion is queued before the cursor move | Part of the measured ring |
 | 3 | [server-Publish-the-number-of-background-raw-mouse-re](0003-server-Publish-the-number-of-background-raw-mouse-re.patch) | wineserver shares how many processes take background raw mouse input | Part of the measured ring |
-| 4 | [win32u-Deliver-raw-mouse-input-in-process-when-the-f](0004-win32u-Deliver-raw-mouse-input-in-process-when-the-f.patch) | Raw mouse input goes through an in-process ring | Measured: p50 14.0-17.4 to 7.3-7.6 us |
-| 5 | [winepipewire.drv-Pace-render-streams-by-the-graph](0005-winepipewire.drv-Pace-render-streams-by-the-graph.patch) | Render padding follows the PipeWire graph clock | Measured: 29.9-37.1 ms to 30.0 ms |
+| 4 | [win32u-Deliver-raw-mouse-input-in-process-when-the-f](0004-win32u-Deliver-raw-mouse-input-in-process-when-the-f.patch) | Raw mouse input goes through an in-process ring | Measured: p50 14.0-17.4 to 7.3-7.6 us; r4 ordering fix tested |
+| 5 | [winepipewire.drv-Pace-render-streams-by-the-graph](0005-winepipewire.drv-Pace-render-streams-by-the-graph.patch) | Render padding follows the PipeWire graph clock | Measured: 29.9-37.1 ms to 30.0 ms; r4 stall fix tested |
 | 6 | [sfnt2fon-Read-the-font-file-before-passing-it-to-Fre](0006-sfnt2fon-Read-the-font-file-before-passing-it-to-Fre.patch) | The i386 build can read fonts whose inode number needs 64 bits | Run in the SDK container: same output as stock |
-| 7 | [faudio-Use-a-short-device-period-for-shared-streams](0007-faudio-Use-a-short-device-period-for-shared-streams.patch) | XAudio2 mixes 256 frames per update and queues 768, not 480 and 1440 | Measured: p50 26.4-28.7 to 18.5-19.2 ms |
-| 8 | [identify-experimental-build](0008-identify-experimental-build.patch) | Build string ends in `-exp` | Built: `wine --version` reads `wine-11.0-exp (CachyOS)` |
+| 7 | [faudio-Use-a-short-device-period-for-shared-streams](0007-faudio-Use-a-short-device-period-for-shared-streams.patch) | With `FAUDIO_SHORT_PERIOD=1`, XAudio2 mixes 256 frames per update and queues 768, not 480 and 1440 | Off by default. Measured on: p50 26.4-28.7 to 18.5-19.2 ms |
+| 8 | [identify-experimental-build](0008-configure-identify-experimental-build.patch) | Build string ends in `-exp` | Built: `wine --version` reads `wine-11.0-exp (CachyOS)` |
 
 ## Before you start
 
@@ -39,6 +39,7 @@ Newest first. Tester results get a row here too.
 
 | Date | Base | How far | Machine | Result |
 | --- | --- | --- | --- | --- |
+| 2026-11-27 | a872ee855b | Measured | Ryzen 7 9800X3D, CachyOS 7.3.6, PipeWire, headless KWin with Xwayland | r4 fixes to patches 4, 5 and 7, built from a Wine build tree. New user32 test `test_rawinput_order_after_key` fails without the ordering fix and passes with it, on x86_64 and i386. user32:input and user32:msg give the same results with the ring on and off, apart from `button_down_hwnd`, which fails at random in both modes. mmdevapi render and capture tests: 0 failures. xaudio2_7 tests pass with the short period off and on. All eight apply with `scripts/apply.sh --check`. Not packaged as Proton or played |
 | 2026-11-17 | a872ee855b | Built and installed | Ryzen 7 9800X3D, RTX 4090, CachyOS 7.3.4, XFS | All eight built into proton-cachyos 0dc50634 as ritzcustom r3 by the build recipe, with `-march=znver5` and without text-to-speech; `wine --version` reads `wine-11.0-exp (CachyOS)`. Not yet played |
 | 2026-11-17 | a872ee855b | Measured | Ryzen 7 9800X3D, CachyOS 7.3.4, PipeWire 1.6.11 | All eight apply with `scripts/apply.sh --check`. Patch 7 built as `xaudio2_9.dll` only and loaded into the installed ritzcustom r2 build; measured with a synthetic harness while a game was running on the machine. Not built into a Proton package or played |
 | 2026-11-08 | a872ee855b | Built | Ryzen 7 9800X3D, RTX 4090, CachyOS 7.3.3, XFS | All seven apply with `scripts/apply.sh --check`; built into proton-cachyos 0dc50634 by the build recipe; `wine --version` reads `wine-11.0-exp (CachyOS)`. Not yet played |
@@ -56,6 +57,13 @@ process-local ring and wakes the owning thread. `GetRawInputData`,
 read the ring. Otherwise the stock wineserver path runs. The Wayland driver
 also queues raw motion before the cursor move.
 
+Order and loss: a key or button event sent through wineserver is counted.
+Raw motion uses the ring only after the thread has seen every counted event,
+so `WM_INPUT` never jumps ahead of a key press or click sent before it. A
+full ring is never dropped: the event goes through wineserver, and the ring
+is skipped until the server queue is read. `WINE_RAWINPUT_RING=0` turns the
+ring off for a game, for comparison.
+
 Why: Each raw mouse report made 3.6 wineserver requests with
 `RIDEV_NOLEGACY` and 9.0 without. At 8 kHz that is the main cost of a mouse
 report in Wine.
@@ -68,8 +76,14 @@ three interleaved rounds, report to `WM_INPUT` in the game thread:
 | `RIDEV_NOLEGACY` | 14.0-17.4 / 21.8-27.5 us | 7.3-7.6 / 12.4-13.3 us | 3.57 to 1.05 |
 | legacy messages on | 25.0 / 35.7-36.9 us | 7.5-7.8 / 11.2-12.2 us | 9.04 to 6.99 |
 
+After the r4 order fix, `SendInput` of one raw mouse move and reading its
+`WM_INPUT` took about 460 ns less per event with the ring than without it.
+The order check itself cost -102 ns median against the version without it,
+with a spread of about 180 ns over 10 runs each, so its cost is not resolved.
+
 Limits: mouse only. Entries still queued for a previous owner thread are
-dropped when the owner changes. Not measured in a game or end to end.
+dropped when the owner changes. The order of input injected by another
+process is not tested. Not measured in a game or end to end.
 
 How to test: play a game that uses raw mouse input, then a game or tool that
 reads raw input in the background (some overlays do), and check that both
@@ -80,8 +94,13 @@ still see the mouse.
 What it changes: For render streams the ring's own count is the padding. The
 PipeWire process callback counts the frames the graph pulls and, once per
 period, wakes the period thread through an eventfd; that thread sets the
-stream event. The period timer still drives capture and wakes a render stream
-whose graph went a whole period without a cycle.
+stream event. The period timer still drives capture. When the graph wakes
+a period that has only render streams, the timer's next deadline moves out,
+so the client is woken once per period, not twice.
+
+If the graph runs no cycle for two periods (a paused or removed sink), the
+timer moves the padding and position on by the elapsed time, as stock does.
+A game that paces itself by the audio clock keeps running.
 
 Why: Stock lowers the padding by one period on each timer tick, while the
 graph drains the ring on its own clock. The phase between the two is random
@@ -100,6 +119,10 @@ client, three interleaved stream starts:
 The patched value is the queue plus one graph cycle. With the stream
 unlinked for 2 s the client was still woken with no 1 s wait timeouts. The
 mmdevapi render and capture tests pass with no failures, as on stock.
+
+Graph stall, r4: the sink node paused with `pw-cli` for 1011 ms while a
+client kept its buffer full. Before the fix the stream position moved 5 ms;
+after it, 1045 ms.
 
 Base note: `a872ee855b` already defines `monotonic_ns()` in `pipewire.c`, so
 this copy of the patch no longer adds its own.
@@ -133,6 +156,9 @@ How to test: build on an XFS filesystem larger than 1 TiB.
 
 ## 7. Short XAudio2 device period
 
+Off by default. Set `FAUDIO_SHORT_PERIOD=1` in the game's environment to use
+it.
+
 What it changes: FAudio, which is Wine's XAudio2, starts its shared stream
 with `IAudioClient3::InitializeSharedAudioStream` and a period of the largest
 power of two that fits in the device's default period: 256 frames at 48 kHz.
@@ -157,15 +183,15 @@ on the machine (load average 12 to 14):
 | Build | p50 per start | min | max |
 | --- | --- | --- | --- |
 | Stock DLL | 26.45, 27.34, 28.72 ms | 20.7-23.3 ms | 33.8-34.3 ms |
-| Patched, `FAUDIO_SHORT_PERIOD=0` | 28.34, 27.21, 27.78 ms | 21.6-22.3 ms | 33.5-34.5 ms |
-| Patched | 18.85, 18.87, 18.69, 18.46, 19.25, 19.13 ms | 16.0-16.2 ms | 21.3-21.4 ms |
+| Patched, short period off | 28.34, 27.21, 27.78 ms | 21.6-22.3 ms | 33.5-34.5 ms |
+| Patched, short period on | 18.85, 18.87, 18.69, 18.46, 19.25, 19.13 ms | 16.0-16.2 ms | 21.3-21.4 ms |
 
 A 20 s 440 Hz tone reached the monitor with no break, twice for each
 setting. The device adds its own delay after the monitor; that part is the
 same for both.
 
-Compare: `FAUDIO_SHORT_PERIOD=0` in the game's environment keeps the stock
-stream.
+Why off by default: the shorter queue has less spare audio, and it has not
+been measured on an idle machine, under CPU stress or in a game.
 
 Limits: only games that use XAudio2 through Wine's builtin DLLs, with the
 PipeWire driver. The game sees a 5.33 ms XAudio2 update instead of 10 ms:
@@ -176,8 +202,7 @@ longer than about 10 ms can be heard. Not measured on an idle machine, under
 CPU stress, at other sample rates, or in a game.
 
 How to test: play a game that uses XAudio2 and listen for crackle, mostly
-during loading and heavy scenes. If it crackles, set `FAUDIO_SHORT_PERIOD=0`
-and compare.
+during loading and heavy scenes, with and without `FAUDIO_SHORT_PERIOD=1`.
 
 ## 8. Experimental build identity
 

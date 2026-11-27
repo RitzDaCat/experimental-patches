@@ -17,12 +17,20 @@ waits, where its event joins the queue handle.  WaitAll waits and waits
 on MAXIMUM_WAIT_OBJECTS handles make senders use the server meanwhile.
 When an event takes the server path while the ring holds unread
 entries, readers empty the ring first and senders stay on the server
-until it is empty, so raw mouse input keeps its order.  The ring
-belongs to the thread of the registration target window, or the
-registering thread without one, and moves only when the mouse
-registration changes.
-64-bit only for now: GetRawInputBuffer returns the 64-bit layout on
-WoW64.
+until it is empty, so raw mouse input keeps its order.  Raw input of
+other devices that goes to the server does the same.  A full ring
+sends further events to the server queue in that order, so no input is
+dropped.  Senders count the key and button input they send and the
+receiver records the count whenever its queue holds none, so a raw
+mouse event never overtakes an older WM_KEYDOWN or button message: it
+queues behind it in the server.  The ring belongs to the thread of the
+registration target window, or the registering thread without one, and
+moves only when the mouse registration changes.  WINE_RAWINPUT_RING=0
+keeps every event on the server path.
+
+32-bit applications use the ring through WoW64, with the 32-bit
+RAWINPUTHEADER layout; a 32-bit win32u without WoW64 keeps the server
+path.
 
 Locked pointer at 8 kHz, 24000 reports, three interleaved runs each,
 against unpatched cd14106e4f:
@@ -33,16 +41,92 @@ against unpatched cd14106e4f:
   legacy messages: p50 24.9-25.0 -> 7.4-7.8 us, p99 35.7-36.9 -> 11.2-12.2 us
                    server requests per report 9.04 -> 6.99
 
-user32:input and user32:msg give the same results as unpatched with the
-x11 driver, and user32:input with the wayland driver.
----
- dlls/win32u/input.c          |   2 +-
- dlls/win32u/message.c        |  93 +++++-
- dlls/win32u/rawinput.c       | 616 ++++++++++++++++++++++++++++++++++-
- dlls/win32u/sysparams.c      |   1 +
- dlls/win32u/win32u_private.h |  27 ++
- 5 files changed, 723 insertions(+), 16 deletions(-)
+Those figures predate the key and button count.  On a loop of
+SendInput moves read back as WM_INPUT with RIDEV_NOLEGACY, the count
+changes the cost by less than the run-to-run spread: median 5446 against
+5549 ns per event, standard deviation 180 ns, ten alternating runs each.
 
+The new user32:input test fails without the count, with WM_INPUT read
+before the WM_KEYDOWN sent ahead of it, on x86_64 and on i386 through
+WoW64.  user32:input and user32:msg give the same results with the ring
+on and with WINE_RAWINPUT_RING=0 under the x11 driver, apart from
+button_down_hwnd, which fails intermittently in both.
+---
+ dlls/user32/tests/input.c    |  49 +++
+ dlls/win32u/input.c          |   2 +-
+ dlls/win32u/message.c        | 110 +++++-
+ dlls/win32u/rawinput.c       | 698 ++++++++++++++++++++++++++++++++++-
+ dlls/win32u/sysparams.c      |   1 +
+ dlls/win32u/win32u_private.h |  31 ++
+ 6 files changed, 874 insertions(+), 17 deletions(-)
+
+diff --git a/dlls/user32/tests/input.c b/dlls/user32/tests/input.c
+index ef4debc0072b..63c7841668b2 100644
+--- a/dlls/user32/tests/input.c
++++ b/dlls/user32/tests/input.c
+@@ -6578,6 +6578,54 @@ static void test_keyboard_layout(void)
+     ok(HIWORD(hkl) == LOWORD(hkl), "Got unexpected hkl %p.\n", hkl);
+ }
+ 
++/* Hardware input is read in the order it was sent: raw mouse input sent
++ * after a key press comes after its WM_KEYDOWN, whichever path each took. */
++static void test_rawinput_order_after_key(void)
++{
++    RAWINPUTDEVICE rid = { HID_USAGE_PAGE_GENERIC, HID_USAGE_GENERIC_MOUSE, 0, NULL };
++    INPUT inputs[2] = {{ 0 }};
++    UINT order[2], count = 0, peeked;
++    /* a few WM_CHAR and WM_MOUSEMOVE arrive too; more than this means a loop */
++    const UINT max_messages = 64;
++    HWND hwnd;
++    MSG msg;
++
++    hwnd = CreateWindowA( "static", "test", WS_VISIBLE | WS_POPUP, 0, 0, 200, 200, NULL, NULL, NULL, NULL );
++    ok_ne( NULL, hwnd, HWND, "%p" );
++    SetForegroundWindow( hwnd );
++    SetFocus( hwnd );
++    empty_message_queue();
++    ok_ret( 1, RegisterRawInputDevices( &rid, 1, sizeof(rid) ) );
++    empty_message_queue();
++
++    inputs[0].type = INPUT_KEYBOARD;
++    inputs[0].ki.wVk = 'A';
++    inputs[1].type = INPUT_MOUSE;
++    inputs[1].mi.dx = 1;
++    inputs[1].mi.dwFlags = MOUSEEVENTF_MOVE;
++    ok_ret( 2, SendInput( 2, inputs, sizeof(INPUT) ) );
++
++    for (peeked = 0; peeked < max_messages && count < ARRAY_SIZE(order) &&
++                     PeekMessageA( &msg, NULL, 0, 0, PM_REMOVE ); peeked++)
++    {
++        if (msg.message == WM_KEYDOWN || msg.message == WM_INPUT) order[count++] = msg.message;
++        DispatchMessageA( &msg );
++    }
++    ok( count == 2, "got %u of the two messages\n", count );
++    if (count == 2)
++    {
++        ok( order[0] == WM_KEYDOWN, "first message %#x, expected WM_KEYDOWN\n", order[0] );
++        ok( order[1] == WM_INPUT, "second message %#x, expected WM_INPUT\n", order[1] );
++    }
++
++    inputs[0].ki.dwFlags = KEYEVENTF_KEYUP;
++    ok_ret( 1, SendInput( 1, inputs, sizeof(INPUT) ) );
++    rid.dwFlags = RIDEV_REMOVE;
++    ok_ret( 1, RegisterRawInputDevices( &rid, 1, sizeof(rid) ) );
++    empty_message_queue();
++    DestroyWindow( hwnd );
++}
++
+ static void test_system_messages_with_rawinput_nolegacy(void)
+ {
+     RAWINPUTDEVICE raw_devices[1];
+@@ -6795,6 +6843,7 @@ START_TEST(input)
+     test_GetKeyState();
+     test_OemKeyScan();
+     test_rawinput(argv[0]);
++    test_rawinput_order_after_key();
+     test_GetKeyboardLayoutList();
+     test_DefRawInputProc();
+     test_ScheduleDispatchNotification();
 diff --git a/dlls/win32u/input.c b/dlls/win32u/input.c
 index c4398a5ece5a..e6f9f14afb67 100644
 --- a/dlls/win32u/input.c
@@ -57,13 +141,41 @@ index c4398a5ece5a..e6f9f14afb67 100644
  
  /*******************************************************************
 diff --git a/dlls/win32u/message.c b/dlls/win32u/message.c
-index 138b5531b6cb..ef6cc934f044 100644
+index 138b5531b6cb..f29fdaebdd10 100644
 --- a/dlls/win32u/message.c
 +++ b/dlls/win32u/message.c
-@@ -2989,6 +2989,19 @@ static BOOL check_queue_bits( UINT wake_mask, UINT changed_mask, UINT signal_bit
+@@ -2952,9 +2952,10 @@ static BOOL check_queue_bits( UINT wake_mask, UINT changed_mask, UINT signal_bit
+                               UINT *wake_bits, UINT *changed_bits, BOOL internal )
+ {
+     struct object_lock lock = OBJECT_LOCK_INIT;
++    LONG ordered_sent = rawinput_ring_ordered_sent();
+     const queue_shm_t *queue_shm;
++    UINT status, bits = 0;
+     BOOL skip = FALSE;
+-    UINT status;
+ 
+     {
+         static int force_server_request = -1;
+@@ -2970,6 +2971,7 @@ static BOOL check_queue_bits( UINT wake_mask, UINT changed_mask, UINT signal_bit
+ 
+     while ((status = get_shared_queue( &lock, &queue_shm )) == STATUS_PENDING)
+     {
++        bits = queue_shm->wake_bits;
+         if (internal) skip = !(queue_shm->internal_bits & QS_HARDWARE);
+         /* if the masks need an update */
+         else if (queue_shm->wake_mask != wake_mask) skip = FALSE;
+@@ -2986,9 +2988,27 @@ static BOOL check_queue_bits( UINT wake_mask, UINT changed_mask, UINT signal_bit
+     }
+ 
+     if (status) return FALSE;
++    rawinput_ring_note_queue_bits( ordered_sent, bits );
      return skip;
  }
  
++/* MOUSEINPUT flags that only move the cursor; any other makes a button or wheel message */
++#define MOUSE_MOVE_FLAGS (MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK | \
++                          MOUSEEVENTF_MOVE_NOCOALESCE)
++
 +/* queue bits of messages that peek_message returns before raw input */
 +static UINT get_queue_bits_before_rawinput( UINT signal_bits )
 +{
@@ -80,7 +192,7 @@ index 138b5531b6cb..ef6cc934f044 100644
  /***********************************************************************
   *           peek_message
   *
-@@ -3005,6 +3018,7 @@ static int peek_message( MSG *msg, const struct peek_message_filter *filter )
+@@ -3005,6 +3025,7 @@ static int peek_message( MSG *msg, const struct peek_message_filter *filter )
      INPUT_MESSAGE_SOURCE prev_source = thread_info->client_info.msg_source;
      HANDLE idle_event = thread_info->idle_event;
      struct received_message_info info;
@@ -88,7 +200,7 @@ index 138b5531b6cb..ef6cc934f044 100644
      unsigned int hw_id = 0;  /* id of previous hardware message */
      unsigned char buffer_init[1024];
      size_t buffer_size = sizeof(buffer_init);
-@@ -3019,6 +3033,8 @@ static int peek_message( MSG *msg, const struct peek_message_filter *filter )
+@@ -3019,6 +3040,8 @@ static int peek_message( MSG *msg, const struct peek_message_filter *filter )
          size_t size = 0;
          const union message_data *msg_data = buffer;
          UINT wake_mask, signal_bits, wake_bits, changed_bits, clear_bits = 0;
@@ -97,7 +209,7 @@ index 138b5531b6cb..ef6cc934f044 100644
  
          /* use the same logic as in server/queue.c get_message */
          if (!(signal_bits = flags >> 16)) signal_bits = QS_ALLINPUT;
-@@ -3037,8 +3053,14 @@ static int peek_message( MSG *msg, const struct peek_message_filter *filter )
+@@ -3037,8 +3060,14 @@ static int peek_message( MSG *msg, const struct peek_message_filter *filter )
          thread_info->client_info.msg_source = prev_source;
          wake_mask = filter->mask & (QS_SENDMESSAGE | QS_SMRESULT);
  
@@ -114,7 +226,7 @@ index 138b5531b6cb..ef6cc934f044 100644
              res = STATUS_PENDING;
          else SERVER_START_REQ( get_message )
          {
-@@ -3068,6 +3090,26 @@ static int peek_message( MSG *msg, const struct peek_message_filter *filter )
+@@ -3068,6 +3097,26 @@ static int peek_message( MSG *msg, const struct peek_message_filter *filter )
          }
          SERVER_END_REQ;
  
@@ -141,7 +253,7 @@ index 138b5531b6cb..ef6cc934f044 100644
          if (res)
          {
              if (buffer != buffer_init) free( buffer );
-@@ -3457,6 +3499,32 @@ static inline LARGE_INTEGER *get_nt_timeout( LARGE_INTEGER *time, DWORD timeout
+@@ -3457,6 +3506,32 @@ static inline LARGE_INTEGER *get_nt_timeout( LARGE_INTEGER *time, DWORD timeout
      return time;
  }
  
@@ -174,7 +286,7 @@ index 138b5531b6cb..ef6cc934f044 100644
  /* wait for message or signaled handle */
  static DWORD wait_message( DWORD count, const HANDLE *handles, DWORD timeout, DWORD wake_mask, DWORD changed_mask, DWORD flags )
  {
-@@ -3466,6 +3534,7 @@ static DWORD wait_message( DWORD count, const HANDLE *handles, DWORD timeout, DW
+@@ -3466,6 +3541,7 @@ static DWORD wait_message( DWORD count, const HANDLE *handles, DWORD timeout, DW
      void *ret_ptr;
      ULONG ret_len;
      HANDLE event;
@@ -182,7 +294,7 @@ index 138b5531b6cb..ef6cc934f044 100644
      DWORD ret;
  
      if ((abs = get_nt_timeout( &time, timeout )))
-@@ -3484,8 +3553,14 @@ static DWORD wait_message( DWORD count, const HANDLE *handles, DWORD timeout, DW
+@@ -3484,8 +3560,14 @@ static DWORD wait_message( DWORD count, const HANDLE *handles, DWORD timeout, DW
      process_driver_events( QS_ALLINPUT, wake_mask, changed_mask );
      if (!(changed_mask & QS_SMRESULT) && (event = get_user_thread_info()->idle_event)) NtSetEvent( event, NULL );
  
@@ -199,7 +311,7 @@ index 138b5531b6cb..ef6cc934f044 100644
  
      if (HIWORD(ret)) /* is it an error code? */
      {
-@@ -3966,6 +4041,7 @@ LRESULT send_internal_message_timeout( DWORD dest_pid, DWORD dest_tid,
+@@ -3966,6 +4048,7 @@ LRESULT send_internal_message_timeout( DWORD dest_pid, DWORD dest_tid,
  NTSTATUS send_hardware_message( HWND hwnd, UINT flags, const INPUT *input, LPARAM lparam )
  {
      struct send_message_info info;
@@ -207,7 +319,7 @@ index 138b5531b6cb..ef6cc934f044 100644
      int prev_x, prev_y, new_x, new_y;
      NTSTATUS ret;
      BOOL wait;
-@@ -3980,10 +4056,17 @@ NTSTATUS send_hardware_message( HWND hwnd, UINT flags, const INPUT *input, LPARA
+@@ -3980,10 +4063,19 @@ NTSTATUS send_hardware_message( HWND hwnd, UINT flags, const INPUT *input, LPARA
      if (input->type == INPUT_MOUSE && (input->mi.dwFlags & (MOUSEEVENTF_LEFTDOWN | MOUSEEVENTF_RIGHTDOWN)))
          clip_fullscreen_window( hwnd, FALSE );
  
@@ -217,6 +329,8 @@ index 138b5531b6cb..ef6cc934f044 100644
 +        if (flags & SEND_HWMSG_NO_MSG) return STATUS_SUCCESS;
 +        server_flags |= SEND_HWMSG_NO_RAW;
 +    }
++    else if (input->type != INPUT_MOUSE && !(flags & SEND_HWMSG_NO_RAW))
++        rawinput_ring_note_server_input();
 +
      SERVER_START_REQ( send_hardware_message )
      {
@@ -226,8 +340,21 @@ index 138b5531b6cb..ef6cc934f044 100644
          req->input.type = input->type;
          switch (input->type)
          {
+@@ -4062,6 +4154,12 @@ NTSTATUS send_hardware_message( HWND hwnd, UINT flags, const INPUT *input, LPARA
+     }
+     SERVER_END_REQ;
+ 
++    /* a key or button message is queued now, see rawinput_ring_note_ordered_input */
++    if (!ret && !(flags & SEND_HWMSG_NO_MSG) &&
++        (input->type == INPUT_KEYBOARD ||
++         (input->type == INPUT_MOUSE && (input->mi.dwFlags & ~MOUSE_MOVE_FLAGS))))
++        rawinput_ring_note_ordered_input();
++
+     if (!ret && (flags & SEND_HWMSG_INJECTED) && (prev_x != new_x || prev_y != new_y))
+         user_driver->pSetCursorPos( new_x, new_y );
+ 
 diff --git a/dlls/win32u/rawinput.c b/dlls/win32u/rawinput.c
-index db083159c0d3..7e8d33f84b0c 100644
+index db083159c0d3..2b4875b58352 100644
 --- a/dlls/win32u/rawinput.c
 +++ b/dlls/win32u/rawinput.c
 @@ -539,10 +539,26 @@ UINT WINAPI NtUserGetRawInputDeviceInfo( HANDLE handle, UINT command, void *data
@@ -321,7 +448,7 @@ index db083159c0d3..7e8d33f84b0c 100644
      return count;
  }
  
-@@ -688,6 +741,546 @@ BOOL process_rawinput_message( MSG *msg, UINT hw_id, const struct hardware_msg_d
+@@ -688,6 +741,628 @@ BOOL process_rawinput_message( MSG *msg, UINT hw_id, const struct hardware_msg_d
      return TRUE;
  }
  
@@ -338,9 +465,16 @@ index db083159c0d3..7e8d33f84b0c 100644
 + * The ring belongs to the thread that registered the mouse.  An event
 + * goes through it when the server would give it to that thread alone:
 + * the foreground window is in this process, the registration target,
-+ * or the focus window without one, belongs to the ring owner, and no
-+ * other process has a RIDEV_INPUTSINK registration.  Every other event
-+ * takes the server path.
++ * or the focus window without one, belongs to the ring owner, no other
++ * process has a RIDEV_INPUTSINK registration, and the owner has no key
++ * or button messages queued in the server.  Those come before its raw
++ * input, so while one may be queued the raw input queues behind it in
++ * the server.  Senders count the key and button input they send, and
++ * the owner records the count each time it finds none queued, see
++ * rawinput_ring_note_queue_bits; the two differ while one may be.
++ * Mouse moves do not count: they are made up when read.  Input that
++ * another process injects is not counted.
++ * Every other event takes the server path.
 + *
 + * Senders write under the ring lock.  The owner reads without it and
 + * claims entries by advancing the tail, so that a thread that has just
@@ -350,13 +484,21 @@ index db083159c0d3..7e8d33f84b0c 100644
 + * an event took the server path while the ring held unread entries.
 + * That sets drain_first: readers then empty the ring before the server
 + * queue, and senders keep using the server until the ring is empty.
++ * A full ring does the same, so an owner that stops reading for a while
++ * gets its input from the server queue in order and loses none of it.
 + *
 + * The owner is the thread of the registration target window, or the
 + * registering thread without one, and changes only when the mouse
 + * registration does.  Entries left by a previous owner are dropped.
 + */
 +
-+#define RAWINPUT_RING_SIZE 4096  /* entries, a power of two: 0.5 s of motion at 8 kHz */
++/* entries, a power of two; when full, events take the server path */
++#define RAWINPUT_RING_SIZE 4096
++
++/* Keeps the owner fields off the senders' cache line: two 64-byte lines,
++ * because x86 prefetches lines in adjacent pairs and Apple arm64 cores
++ * have 128-byte lines. */
++#define RAWINPUT_RING_SHARING_STRIDE 128
 +
 +/* local message ids count down, away from the server ids that count up from 1 */
 +#define RAWINPUT_RING_FIRST_HW_ID 0x7fffffff
@@ -383,8 +525,10 @@ index db083159c0d3..7e8d33f84b0c 100644
 +    LONG            event_waiter;   /* thread waiting on the event, or 0 */
 +    LONG            server_waiter;  /* thread waiting without the event, or 0 */
 +    LONG            drain_first;    /* the entries are older than server raw input */
++    LONG            ordered_sent;   /* key and button input sent to the server */
++    LONG            ordered_seen;   /* ordered_sent when the owner last had none queued */
 +    LONG            head;     /* entries written, free running */
-+    char            pad[64];  /* keep the owner fields off the sender cache line */
++    char            pad[RAWINPUT_RING_SHARING_STRIDE];
 +    LONG            tail;     /* entries claimed by the owner, free running */
 +    LONG            seen;     /* head when the owner last cleared the QS_RAWINPUT changed bit */
 +    UINT            next_hw_id;
@@ -507,7 +651,8 @@ index db083159c0d3..7e8d33f84b0c 100644
 +    pthread_mutex_lock( &ring->lock );
 +    target = ring->target ? ring->target : focus;
 +    if (!ring->owner || ring->server_waiter || ring->drain_first || sinks != (ring->sink ? 1 : 0) ||
-+        !target || get_window_thread_id( target, NULL ) != (DWORD)ring->owner)
++        !target || get_window_thread_id( target, NULL ) != (DWORD)ring->owner ||
++        ReadAcquire( &ring->ordered_sent ) != ReadAcquire( &ring->ordered_seen ))
 +    {
 +        if (ring->head != ring->tail) ring->drain_first = TRUE;
 +        pthread_mutex_unlock( &ring->lock );
@@ -517,10 +662,11 @@ index db083159c0d3..7e8d33f84b0c 100644
 +    head = ring->head;
 +    if ((UINT)(head - ReadAcquire( &ring->tail )) >= RAWINPUT_RING_SIZE)
 +    {
-+        /* the owner has not read input for a while; drop it like a full Windows queue */
++        /* the owner has not read input for a while; queue the rest in the server, see drain_first */
++        ring->drain_first = TRUE;
 +        pthread_mutex_unlock( &ring->lock );
-+        WARN( "ring full, dropping raw mouse input\n" );
-+        return TRUE;
++        WARN( "ring full, using the server queue\n" );
++        return FALSE;
 +    }
 +
 +    entry = &ring->entries[head & (RAWINPUT_RING_SIZE - 1)];
@@ -540,14 +686,66 @@ index db083159c0d3..7e8d33f84b0c 100644
 +    return TRUE;
 +
 +use_server:
-+    /* keep the order with the unread entries, see drain_first */
-+    if (ReadAcquire( &ring->head ) != ReadAcquire( &ring->tail ))
-+    {
-+        pthread_mutex_lock( &ring->lock );
-+        if (ring->head != ring->tail) ring->drain_first = TRUE;
-+        pthread_mutex_unlock( &ring->lock );
-+    }
++    rawinput_ring_note_server_input();
 +    return FALSE;
++}
++
++/***********************************************************************
++ *           rawinput_ring_note_ordered_input
++ *
++ * Key or button input is queued in the server: raw mouse input that
++ * follows it must queue behind it until the owner has read it.  Called
++ * after the server request, so the owner cannot see the count before
++ * the message is in its queue.
++ */
++void rawinput_ring_note_ordered_input(void)
++{
++    struct rawinput_ring *ring = ReadPointerAcquire( (void **)&rawinput_ring );
++
++    if (ring) InterlockedIncrement( &ring->ordered_sent );
++}
++
++/***********************************************************************
++ *           rawinput_ring_ordered_sent
++ *
++ * Read before the queue bits passed to rawinput_ring_note_queue_bits.
++ */
++LONG rawinput_ring_ordered_sent(void)
++{
++    struct rawinput_ring *ring = get_owned_rawinput_ring();
++
++    return ring ? ReadAcquire( &ring->ordered_sent ) : 0;
++}
++
++/***********************************************************************
++ *           rawinput_ring_note_queue_bits
++ *
++ * The owner read its queue bits after sent: with no key or button
++ * message queued, all input counted up to sent has been read.
++ */
++void rawinput_ring_note_queue_bits( LONG sent, UINT wake_bits )
++{
++    struct rawinput_ring *ring = get_owned_rawinput_ring();
++
++    if (!ring || (wake_bits & (QS_KEY | QS_MOUSEBUTTON))) return;
++    /* written only on change, so senders' reads stay in their cache */
++    if (ReadAcquire( &ring->ordered_seen ) != sent) WriteRelease( &ring->ordered_seen, sent );
++}
++
++/***********************************************************************
++ *           rawinput_ring_note_server_input
++ *
++ * Raw input went to the server queue: keep it after the unread ring
++ * entries, which are older, see drain_first.
++ */
++void rawinput_ring_note_server_input(void)
++{
++    struct rawinput_ring *ring = ReadPointerAcquire( (void **)&rawinput_ring );
++
++    if (!ring || ReadAcquire( &ring->head ) == ReadAcquire( &ring->tail )) return;
++    pthread_mutex_lock( &ring->lock );
++    if (ring->head != ring->tail) ring->drain_first = TRUE;
++    pthread_mutex_unlock( &ring->lock );
 +}
 +
 +/* whether the ring entries are older than the raw input in the server queue */
@@ -815,6 +1013,14 @@ index db083159c0d3..7e8d33f84b0c 100644
 +    pthread_mutex_unlock( &ring->lock );
 +}
 +
++/* WINE_RAWINPUT_RING=0 keeps every event on the server path, for a game the ring breaks */
++static BOOL rawinput_ring_allowed(void)
++{
++    const char *value = getenv( "WINE_RAWINPUT_RING" );
++
++    return !value || *value != '0';
++}
++
 +/* give the ring to the receiver of the mouse registration, called with rawinput_mutex held */
 +static void update_rawinput_ring(void)
 +{
@@ -839,6 +1045,7 @@ index db083159c0d3..7e8d33f84b0c 100644
 +#endif
 +    if (!ring)
 +    {
++        if (!rawinput_ring_allowed()) return;
 +        if (!(ring = calloc( 1, sizeof(*ring) ))) return;
 +        if (NtCreateEvent( &ring->event, EVENT_ALL_ACCESS, NULL, SynchronizationEvent, FALSE ))
 +        {
@@ -861,6 +1068,8 @@ index db083159c0d3..7e8d33f84b0c 100644
 +        ring->target = mouse->hwndTarget;
 +        ring->sink = !!(mouse->dwFlags & RIDEV_INPUTSINK);
 +    }
++    /* a new owner may have key or button messages queued already */
++    if (ring->owner != owner) ring->ordered_seen = ring->ordered_sent - 1;
 +    WriteRelease( &ring->owner, owner );
 +    pthread_mutex_unlock( &ring->lock );
 +}
@@ -868,7 +1077,7 @@ index db083159c0d3..7e8d33f84b0c 100644
  static void post_device_notifications( const RAWINPUTDEVICE *filter )
  {
      ULONG usages = MAKELONG( filter->usUsagePage, filter->usUsage );
-@@ -750,8 +1343,8 @@ BOOL WINAPI NtUserRegisterRawInputDevices( const RAWINPUTDEVICE *devices, UINT d
+@@ -750,8 +1425,8 @@ BOOL WINAPI NtUserRegisterRawInputDevices( const RAWINPUTDEVICE *devices, UINT d
  {
      struct rawinput_device *server_devices;
      RAWINPUTDEVICE *new_registered_devices;
@@ -878,7 +1087,7 @@ index db083159c0d3..7e8d33f84b0c 100644
      UINT i;
  
      TRACE( "devices %p, device_count %u, device_size %u.\n", devices, device_count, device_size );
-@@ -766,6 +1359,8 @@ BOOL WINAPI NtUserRegisterRawInputDevices( const RAWINPUTDEVICE *devices, UINT d
+@@ -766,6 +1441,8 @@ BOOL WINAPI NtUserRegisterRawInputDevices( const RAWINPUTDEVICE *devices, UINT d
      {
          TRACE( "device %u: page %#x, usage %#x, flags %#x, target %p.\n", i, devices[i].usUsagePage,
                 devices[i].usUsage, devices[i].dwFlags, devices[i].hwndTarget );
@@ -887,7 +1096,7 @@ index db083159c0d3..7e8d33f84b0c 100644
  
          if ((devices[i].dwFlags & RIDEV_INPUTSINK) && !devices[i].hwndTarget)
          {
-@@ -827,6 +1422,7 @@ BOOL WINAPI NtUserRegisterRawInputDevices( const RAWINPUTDEVICE *devices, UINT d
+@@ -827,6 +1504,7 @@ BOOL WINAPI NtUserRegisterRawInputDevices( const RAWINPUTDEVICE *devices, UINT d
      SERVER_END_REQ;
  
      free( server_devices );
@@ -908,10 +1117,10 @@ index 87c19a5433d2..5a5975906dd1 100644
      user_driver->pThreadDetach();
  
 diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
-index 31a0edb09b0a..6bc92ede789e 100644
+index 31a0edb09b0a..bbcff1e5719f 100644
 --- a/dlls/win32u/win32u_private.h
 +++ b/dlls/win32u/win32u_private.h
-@@ -144,6 +144,33 @@ extern void pack_user_message( void *buffer, size_t size, UINT message,
+@@ -144,6 +144,37 @@ extern void pack_user_message( void *buffer, size_t size, UINT message,
  /* rawinput.c */
  extern BOOL process_rawinput_message( MSG *msg, UINT hw_id, const struct hardware_msg_data *msg_data );
  
@@ -931,6 +1140,10 @@ index 31a0edb09b0a..6bc92ede789e 100644
 +};
 +
 +extern BOOL rawinput_ring_send_mouse( const INPUT *input, UINT send_flags );
++extern void rawinput_ring_note_server_input(void);
++extern void rawinput_ring_note_ordered_input(void);
++extern LONG rawinput_ring_ordered_sent(void);
++extern void rawinput_ring_note_queue_bits( LONG sent, UINT wake_bits );
 +extern BOOL rawinput_ring_peek( UINT first, UINT last, BOOL clear_changed, MSG *msg,
 +                                struct rawinput_ring_data *data, BOOL *before_server );
 +extern BOOL rawinput_ring_pop( UINT hw_id );

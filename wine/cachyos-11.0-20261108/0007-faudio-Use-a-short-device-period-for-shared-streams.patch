@@ -13,16 +13,20 @@ The buffer is three such periods.  With winepipewire.drv the period then
 equals the PipeWire cycle a default stream already runs at.
 
 Drivers without short periods fail the call and get the stock stream.
-FAUDIO_SHORT_PERIOD=0 keeps the stock stream, for comparison.
+The three-period buffer underruns whenever the graph runs a longer
+cycle than that, which a Bluetooth sink or a clock.min-quantum setting
+can force without GetSharedModeEnginePeriod showing it, so the short
+period is opt-in until that is measured: FAUDIO_SHORT_PERIOD=1.
+xaudio2_7:xaudio2 passes with and without it.
 ---
- libs/faudio/src/FAudio_platform_win32.c | 95 ++++++++++++++++++++++---
- 1 file changed, 84 insertions(+), 11 deletions(-)
+ libs/faudio/src/FAudio_platform_win32.c | 99 ++++++++++++++++++++++---
+ 1 file changed, 88 insertions(+), 11 deletions(-)
 
 diff --git a/libs/faudio/src/FAudio_platform_win32.c b/libs/faudio/src/FAudio_platform_win32.c
-index bf020e442c39..b9dc2331081e 100644
+index bf020e442c39..62457833c69f 100644
 --- a/libs/faudio/src/FAudio_platform_win32.c
 +++ b/libs/faudio/src/FAudio_platform_win32.c
-@@ -378,6 +378,65 @@ static HRESULT FAudio_OpenDevice(uint32_t deviceIndex, const uint16_t *deviceId,
+@@ -378,6 +378,69 @@ static HRESULT FAudio_OpenDevice(uint32_t deviceIndex, const uint16_t *deviceId,
  	return hr;
  }
  
@@ -36,8 +40,12 @@ index bf020e442c39..b9dc2331081e 100644
 + * is the cycle a default stream already runs at, and with the period equal to
 + * the cycle each cycle wakes this thread for exactly one update.
 + *
++ * The buffer is three periods, so it underruns whenever the graph runs a
++ * longer cycle than that, which a Bluetooth sink or a clock.min-quantum
++ * setting can force without the period query showing it.  Until that is
++ * measured it is opt-in: FAUDIO_SHORT_PERIOD=1 turns it on.
++ *
 + * Returns the period in frames, or 0 if the stream was not initialized.
-+ * FAUDIO_SHORT_PERIOD=0 keeps the default period, for comparison.
 + */
 +static UINT FAudio_InitializeShortPeriod(
 +	IAudioClient *client,
@@ -50,7 +58,7 @@ index bf020e442c39..b9dc2331081e 100644
 +	HRESULT hr;
 +
 +	env = FAudio_getenv("FAUDIO_SHORT_PERIOD");
-+	if (env && *env == '0') return 0;
++	if (!env || *env != '1') return 0;
 +
 +	hr = IAudioClient_QueryInterface(
 +		client,
@@ -88,7 +96,7 @@ index bf020e442c39..b9dc2331081e 100644
  void FAudio_PlatformInit(
  	FAudio *audio,
  	uint32_t flags,
-@@ -389,7 +448,9 @@ void FAudio_PlatformInit(
+@@ -389,7 +452,9 @@ void FAudio_PlatformInit(
  ) {
  	struct FAudioAudioClientThreadArgs *args;
  	struct FAudioWin32PlatformData *data;
@@ -98,7 +106,7 @@ index bf020e442c39..b9dc2331081e 100644
  	IMMDevice *device = NULL;
  	HRESULT hr;
  	HANDLE audioEvent = NULL;
-@@ -463,18 +524,29 @@ void FAudio_PlatformInit(
+@@ -463,18 +528,29 @@ void FAudio_PlatformInit(
  	IMMDevice_Release(device);
  
  	if (flags & FAUDIO_1024_QUANTUM) duration = 213333;
@@ -139,7 +147,7 @@ index bf020e442c39..b9dc2331081e 100644
  
  	hr = IAudioClient_SetEventHandle(data->client, audioEvent);
  	FAudio_assert(!FAILED(hr) && "Failed to set audio client event!");
-@@ -507,6 +579,7 @@ void FAudio_PlatformInit(
+@@ -507,6 +583,7 @@ void FAudio_PlatformInit(
  	args->events[1] = data->stopEvent;
  	args->audio = audio;
  	if (flags & FAUDIO_1024_QUANTUM) args->updateSize = (UINT)(args->format.Format.nSamplesPerSec / (1000.0 / (64.0 / 3.0)));

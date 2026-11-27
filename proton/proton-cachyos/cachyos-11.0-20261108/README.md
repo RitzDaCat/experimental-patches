@@ -26,14 +26,22 @@ Steam. The Wine set's README describes each patch and its evidence.
 
 ```bash
 proton/proton-cachyos/cachyos-11.0-20261108/build.sh --ccache ~/src/proton-exp
-tar -xJf ~/src/proton-exp/proton-cachyos/build/proton-cachyos-ritzcustom-11.0-20261108-r3.tar.xz \
+tar -xJf ~/src/proton-exp/proton-cachyos/build/proton-cachyos-exp-11.0-20261108-r4.tar.xz \
     -C ~/.local/share/Steam/compatibilitytools.d/
 ```
 
+For the Flatpak Steam, unpack into
+`~/.var/app/com.valvesoftware.Steam/data/Steam/compatibilitytools.d/`
+instead. The script prints both commands when it finishes.
+
 `--build-name` changes the name Steam shows. A second run reuses the clone
-and resumes where the last run stopped. `--without-tts` leaves out the
-text-to-speech libraries (OpenFST, VOSK, Kaldi and Piper); a game that asks
-Windows for a voice then gets none.
+and resumes where the last run stopped. A first run stops early if WORKDIR
+has less than 40 GB free.
+
+Text-to-speech (OpenFST, VOSK, Kaldi and Piper) is left out by default: a
+game that asks Windows for a voice gets none. Piper's download of
+`onnxruntime-linux-x64-1.14.1.tgz` from GitHub returned 404 on 2026-11-17
+and again on 2026-11-27. `--with-tts` builds it when that download works.
 
 Restart Steam, then pick the build under the game's Properties,
 Compatibility.
@@ -51,7 +59,7 @@ Compatibility.
 ## Verify
 
 ```bash
-~/.local/share/Steam/compatibilitytools.d/proton-cachyos-ritzcustom-11.0-20261108-r3/files/bin/wine --version
+~/.local/share/Steam/compatibilitytools.d/proton-cachyos-exp-11.0-20261108-r4/files/bin/wine --version
 ```
 
 The result ends in `-exp (CachyOS)`. While a game runs,
@@ -68,6 +76,9 @@ folder under `compatibilitytools.d` and restart Steam.
 - Proton's make rules do not rebuild `compatibilitytool.vdf` when the build
   name changes, and `make redist` nests its output if the package folder
   already exists. build.sh removes both before it packages.
+- The ritzcustom r3 build in the table below was built with
+  `-march=znver5`. It runs only on Zen 5 CPUs and is not for sharing; r4
+  uses the release flags above.
 
 ## Tested on
 

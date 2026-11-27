@@ -13,10 +13,16 @@ here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 root=$(cd -- "$here/../../.." && pwd)
 wine_set="$root/wine/cachyos-11.0-20261108"
 
-build_name=proton-cachyos-ritzcustom-11.0-20261108-r3
+build_name=proton-cachyos-exp-11.0-20261108-r4
 engine=podman
 jobs=$(nproc)
+# Piper's onnxruntime-linux-x64-1.14.1.tgz download from GitHub returns 404
+# (checked 2026-11-27), so a build with text-to-speech fails; it is opt-in.
+with_tts=0
 configure_options=()
+# Measured for this base: 12 GB Git data, 6.7 GB sources, 14 GB build tree,
+# 7 GB SDK container image and 1.2 GB ccache.
+required_free_gib=40
 
 usage() {
 	cat <<EOF
@@ -29,7 +35,8 @@ including the SDK container image).
   --container-engine NAME  podman or docker (default: $engine)
   --jobs N                 parallel make jobs (default: $jobs)
   --ccache                 reuse ~/.ccache between builds
-  --without-tts            leave out the text-to-speech libraries
+  --with-tts               build the text-to-speech libraries (their
+                           download is currently broken upstream)
 EOF
 }
 
@@ -49,13 +56,14 @@ while [ $# -gt 0 ]; do
 	--container-engine) engine=${2:?}; shift 2 ;;
 	--jobs) jobs=${2:?}; shift 2 ;;
 	--ccache) configure_options+=(--enable-ccache); shift ;;
-	--without-tts) configure_options+=(--without-tts); shift ;;
+	--with-tts) with_tts=1; shift ;;
 	-h|--help) usage; exit 0 ;;
 	-*) usage >&2; exit 2 ;;
 	*) [ -z "$workdir" ] || die "only one WORKDIR"; workdir=$1; shift ;;
 	esac
 done
 [ -n "$workdir" ] || { usage >&2; exit 2; }
+[ "$with_tts" = 1 ] || configure_options+=(--without-tts)
 
 repository=$(json_field "$here/base.json" repository)
 proton_commit=$(json_field "$here/base.json" commit)
@@ -64,15 +72,28 @@ wine_commit=$(json_field "$wine_set/base.json" commit)
 mkdir -p "$workdir"
 src=$(cd -- "$workdir" && pwd)/proton-cachyos
 
+free_gib=$(df --output=avail -BG "$workdir" | tail -n 1 | tr -dc 0-9)
+if [ ! -d "$src/.git" ] && [ "$free_gib" -lt "$required_free_gib" ]; then
+	die "$workdir has ${free_gib} GB free; a first build needs about ${required_free_gib} GB"
+fi
+
 if [ ! -d "$src/.git" ]; then
 	git clone --no-checkout "$repository" "$src"
 fi
-git -C "$src" fetch origin "$proton_commit"
+# A resumed run already has the commit, and may have no network.
+git -C "$src" cat-file -e "$proton_commit^{commit}" 2>/dev/null ||
+	git -C "$src" fetch origin "$proton_commit"
 git -C "$src" checkout -q --detach "$proton_commit"
 # An interrupted clone leaves untracked files that block the next checkout;
 # a forced update replaces them.  It also reverts the Wine set, which the
-# stamp check below then applies again.
+# stamp check below then applies again.  Local changes in any other
+# submodule are someone's work, so name them and stop instead of
+# discarding them.
 if ! git -C "$src" submodule update --init --recursive; then
+	changed=$(git -C "$src" submodule foreach --quiet --recursive \
+		'[ "$sm_path" = wine ] || git diff --quiet HEAD 2>/dev/null || echo "$displaypath"')
+	[ -z "$changed" ] ||
+		die "submodule update failed and these submodules have local changes: $changed"
 	echo "build.sh: submodule update failed, retrying with --force" >&2
 	git -C "$src" submodule update --init --recursive --force
 fi
@@ -128,4 +149,6 @@ make -j"$jobs" redist
 
 echo
 echo "Package: $src/build/$build_name.tar.xz"
-echo "Install: tar -xJf $src/build/$build_name.tar.xz -C ~/.local/share/Steam/compatibilitytools.d/"
+echo "Install into the compatibilitytools.d of the Steam you use:"
+echo "  native:  tar -xJf $src/build/$build_name.tar.xz -C ~/.local/share/Steam/compatibilitytools.d/"
+echo "  Flatpak: tar -xJf $src/build/$build_name.tar.xz -C ~/.var/app/com.valvesoftware.Steam/data/Steam/compatibilitytools.d/"
