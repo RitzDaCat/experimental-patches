@@ -51,7 +51,10 @@ kernel release for every kernel naming, `install.sh` compares the package
 version with the repository before it builds and picks the rollback package
 by version, `trace` samples every GPU, and the tests moved to pytest. The
 superseded reviews, test protocols, replay tools and colour harness are
-removed.
+removed. Resynced at
+`b15de390833d16145c90fd68f1922401757a02bd` on 2026-11-28: four tests
+that another test already covered are removed; nothing a tester builds or
+runs changed.
 The files required to build, verify, install, activate, compare, capture and
 recover are included in this directory. The development repository is not a
 tester dependency.

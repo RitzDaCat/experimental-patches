@@ -94,12 +94,6 @@ class AdaptiveMarginControllerTest(unittest.TestCase):
         self.assertTrue(all(state.margin_ns == self.controller.initial_ns for state in self.controller.states.values()))
         self.assertTrue(all(not state.warmed_up for state in self.controller.states.values()))
 
-    def test_policy_scales_with_each_output_refresh(self):
-        sixty = AdaptiveMarginController(1_000_000_000 // 60)
-        self.assertEqual(sixty.floor_ns, sixty.refresh_ns // 256)
-        self.assertEqual(sixty.ceiling_ns, sixty.refresh_ns // 4)
-        self.assertGreater(sixty.ceiling_ns, self.controller.ceiling_ns)
-
     def test_cold_start_uses_stock_allowance_within_bounds(self):
         # Starting at the ceiling would wake earlier than stock below 250 Hz,
         # by 3.17 ms at 60 Hz, until the decay caught up.

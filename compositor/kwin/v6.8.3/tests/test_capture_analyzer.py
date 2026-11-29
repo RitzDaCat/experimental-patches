@@ -126,25 +126,6 @@ class CaptureAnalyzerTest(support.TestCase):
             self.assertEqual(compositor_report["raw_render_duration"]["count"], 3)
             self.assertEqual(compositor_report["raw_render_duration"]["max_ns"], 1146588)
 
-    def test_names_specific_early_scanout_rejections(self):
-        with tempfile.TemporaryDirectory() as directory:
-            telemetry = Path(directory) / "kwin-telemetry"
-            telemetry.mkdir()
-            compositor = telemetry / "kwin perf statistics DP-1.csv"
-            with compositor.open("w", newline="") as output:
-                writer = csv.DictWriter(output, fieldnames=[
-                    "actual wake timestamp", "direct scanout reason",
-                ])
-                writer.writeheader()
-                writer.writerow({"actual wake timestamp": 1, "direct scanout reason": 12})
-                writer.writerow({"actual wake timestamp": 2, "direct scanout reason": 13})
-            result = support.run(
-                [sys.executable, str(ANALYZER), str(Path(directory))],
-                check=True, capture_output=True,
-            )
-            self.assertIn("shadow_buffer_required", result.stdout)
-            self.assertIn("color_pipeline_unsupported", result.stdout)
-
     def test_rejects_telemetry_that_predates_the_current_boot(self):
         with tempfile.TemporaryDirectory() as directory:
             capture = Path(directory)

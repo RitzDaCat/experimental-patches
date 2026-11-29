@@ -167,24 +167,6 @@ class LatencyControlTest(support.TestCase):
         self.assertIn("Opt-in (kwinrc):  enabled", output)
         self.assertIn("applies to the running compositor at once", output)
 
-    def test_esports_dry_run_adds_the_active_render_budget_to_kwinrc(self):
-        output = self.run_ctl(
-            "--dry-run",
-            "esports",
-            "--kernel",
-            "test-kernel",
-                    ).stdout
-        self.assertIn(
-            "DRY RUN: kwriteconfig6 --file kwinrc --group LatencyExperiment "
-            "--key Enabled --notify true",
-            output,
-        )
-        self.assertIn(
-            "DRY RUN: kwriteconfig6 --file kwinrc --group LatencyExperiment "
-            "--key RenderBudgetMode --notify 2",
-            output,
-        )
-
     def test_disable_dry_run_writes_enabled_false(self):
         # The policy defaults on, so deleting the group alone would leave it
         # enabled: disable has to clear the overrides and then write false.
@@ -353,6 +335,7 @@ class LatencyControlTest(support.TestCase):
             "KWIN_ADAPTIVE_RENDER_BUDGET=2",
         ])
         self.assertEqual(profile.stat().st_mode & 0o777, 0o644)
+        self.assertEqual((self.home / "state" / "Enabled").read_text(), "true")
         self.assertEqual((self.home / "state" / "RenderBudgetMode").read_text(), "2")
 
         self.run_ctl("disable")

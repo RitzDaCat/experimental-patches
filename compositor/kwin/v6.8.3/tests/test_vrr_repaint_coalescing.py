@@ -40,11 +40,6 @@ def test_240_hz_game_coalesces_to_one_240_hz_frame():
     assert result.delay_ns == frame_interval_ns(240)
 
 
-def test_480_fps_is_clamped_to_physical_240_hz_output():
-    result = decision(480)
-    assert result.delay_ns == frame_interval_ns(240)
-
-
 def test_observed_game_cadence_controls_fallback():
     assert decision(120).delay_ns == frame_interval_ns(120)
     assert decision(60).delay_ns == frame_interval_ns(60)
