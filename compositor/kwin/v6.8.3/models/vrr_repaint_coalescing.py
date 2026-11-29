@@ -7,12 +7,12 @@ from enum import Enum
 
 
 NS_PER_SECOND = 1_000_000_000
-# renderloop.cpp:250 is `constexpr std::chrono::milliseconds stockDelay = 1'000ms / 30`.
+# KWin's renderloop.cpp has `constexpr std::chrono::milliseconds s_delayVrrTimer = 1'000ms / 30`.
 # That is integer *millisecond* division, so the stock fallback delay is 33 ms
 # exactly, not 1e9/30 = 33.333 ms. Modelling it as 33,333,333 ns overstated the
 # stock baseline by 333 us and therefore overstated what coalescing improves on.
 STOCK_DELAY_NS = (1_000 // 30) * 1_000_000
-# renderloop.cpp:721 uses the nanosecond form, so this one is 1e9/30 and correct.
+# The active cadence limit in renderloop.cpp uses the nanosecond form, so it is 1e9/30.
 ACTIVE_CADENCE_LIMIT_NS = NS_PER_SECOND // 30
 
 

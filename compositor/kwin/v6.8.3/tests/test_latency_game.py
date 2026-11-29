@@ -1,111 +1,41 @@
 import os
 import shutil
-import subprocess
 import tempfile
-import unittest
 from pathlib import Path
 
+import pytest
 
-ROOT = Path(__file__).resolve().parents[1]
+import support
+
+pytestmark = pytest.mark.feature("latency-game", 34)
+
+
+ROOT = support.ROOT
 WRAPPER = ROOT / "bin" / "kwin-latency-game"
 CTL = ROOT / "bin" / "kwin-latencyctl"
 BASH = shutil.which("bash") or "/bin/bash"
 
-KWRITECONFIG_STUB = """#!/usr/bin/env bash
-# Record the exact argv, then apply the write to a directory of key files so a
-# later kreadconfig6 sees what this call did. Absent key == absent file, which
-# is the distinction the wrapper's restore path depends on.
-printf '%s ' "$@" >> "$STUB_LOG"
-printf '\\n' >> "$STUB_LOG"
-key=
-value=
-delete=0
-arguments=("$@")
-index=0
-while (( index < ${#arguments[@]} )); do
-    case ${arguments[index]} in
-        --key) key=${arguments[index + 1]}; index=$(( index + 2 )) ;;
-        --file|--group|--type) index=$(( index + 2 )) ;;
-        --notify) index=$(( index + 1 )) ;;
-        --delete) delete=1; index=$(( index + 1 )) ;;
-        *) value=${arguments[index]}; index=$(( index + 1 )) ;;
-    esac
-done
-if (( delete )); then
-    rm -f "$STUB_STATE/$key"
-else
-    printf '%s' "$value" > "$STUB_STATE/$key"
-fi
-exit 0
-"""
+class WrapperFixture(support.TestCase):
+    """Stubbed KConfig state shared by the wrapper and controller tests."""
 
-KREADCONFIG_STUB = """#!/usr/bin/env bash
-printf '%s ' "$@" >> "$STUB_LOG"
-printf '\\n' >> "$STUB_LOG"
-key=
-arguments=("$@")
-index=0
-while (( index < ${#arguments[@]} )); do
-    case ${arguments[index]} in
-        --key) key=${arguments[index + 1]}; index=$(( index + 2 )) ;;
-        --file|--group|--type) index=$(( index + 2 )) ;;
-        *) index=$(( index + 1 )) ;;
-    esac
-done
-if [[ -f $STUB_STATE/$key ]]; then
-    cat "$STUB_STATE/$key"
-    printf '\\n'
-fi
-exit 0
-"""
-
-
-def install_stubs(directory, tools=("kwriteconfig6", "kreadconfig6")):
-    """Place fake KConfig tools on a directory destined for PATH."""
-    bodies = {"kwriteconfig6": KWRITECONFIG_STUB, "kreadconfig6": KREADCONFIG_STUB}
-    directory.mkdir(parents=True, exist_ok=True)
-    for tool in tools:
-        path = directory / tool
-        path.write_text(bodies[tool])
-        path.chmod(0o755)
-
-
-class LatencyGameWrapperTest(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
-        base = Path(self.directory.name)
-        self.stubs = base / "stubs"
-        self.state = base / "state"
-        self.log = base / "argv.log"
-        install_stubs(self.stubs)
+        self.base = Path(self.directory.name)
+        self.stubs = self.base / "stubs"
+        self.state = self.base / "state"
+        self.log = self.base / "argv.log"
+        support.install_stubs(self.stubs)
         self.state.mkdir()
         self.log.touch()
 
     def environment(self, isolated_path=False, session=True):
-        environment = os.environ.copy()
+        environment = support.isolated_environment(self.base)
         if isolated_path:
             environment["PATH"] = str(self.stubs)
-        else:
-            environment["PATH"] = os.pathsep.join([str(self.stubs), environment["PATH"]])
-        environment["STUB_LOG"] = str(self.log)
-        environment["STUB_STATE"] = str(self.state)
-        environment["XDG_CONFIG_HOME"] = str(Path(self.directory.name) / "config")
         if session:
             environment["WAYLAND_DISPLAY"] = "wayland-test"
-        else:
-            environment.pop("WAYLAND_DISPLAY", None)
-            environment.pop("DISPLAY", None)
         return environment
-
-    def run_wrapper(self, *arguments, isolated_path=False, session=True):
-        return subprocess.run(
-            [BASH, str(WRAPPER), *arguments],
-            cwd=ROOT,
-            env=self.environment(isolated_path=isolated_path, session=session),
-            text=True,
-            capture_output=True,
-        )
 
     def writes(self):
         """Every logged kwriteconfig6 argv line, in call order."""
@@ -119,8 +49,18 @@ class LatencyGameWrapperTest(unittest.TestCase):
         path = self.state / key
         return path.read_text() if path.exists() else None
 
+
+class LatencyGameWrapperTest(WrapperFixture):
+    def run_wrapper(self, *arguments, isolated_path=False, session=True):
+        return support.run(
+            [BASH, str(WRAPPER), *arguments],
+            cwd=ROOT,
+            env=self.environment(isolated_path=isolated_path, session=session),
+            capture_output=True,
+        )
+
     def test_wrapper_is_executable_standalone_bash(self):
-        subprocess.run([BASH, "-n", str(WRAPPER)], check=True)
+        support.run([BASH, "-n", str(WRAPPER)], check=True)
         self.assertTrue(os.access(WRAPPER, os.X_OK))
         text = WRAPPER.read_text()
         self.assertTrue(text.startswith("#!/usr/bin/env bash"))
@@ -200,7 +140,6 @@ class LatencyGameWrapperTest(unittest.TestCase):
         self.assertIn("no command given", empty.stderr)
 
     def test_missing_kwriteconfig6_is_a_clear_error(self):
-        install_stubs(self.stubs, tools=("kreadconfig6",))
         (self.stubs / "kwriteconfig6").unlink()
         result = self.run_wrapper("--", "/bin/true", isolated_path=True)
         self.assertNotEqual(result.returncode, 0)
@@ -213,28 +152,28 @@ class LatencyGameWrapperTest(unittest.TestCase):
         self.assertIn("no Wayland or X11 session", result.stderr)
 
 
-class LatencyControlGamePassthroughTest(LatencyGameWrapperTest):
-    def run_wrapper(self, *arguments, isolated_path=False, session=True):
-        return subprocess.run(
+# kwin-latencyctl game only hands its arguments to the wrapper, whose own
+# behaviour is tested above; these pin the hand-off.
+class LatencyControlGamePassthroughTest(WrapperFixture):
+    def run_ctl_game(self, *arguments):
+        return support.run(
             [str(CTL), "game", *arguments],
             cwd=ROOT,
-            env=self.environment(isolated_path=isolated_path, session=session),
-            text=True,
+            env=self.environment(),
             capture_output=True,
         )
 
-    def test_wrapper_is_executable_standalone_bash(self):
-        self.skipTest("file-level assertions belong to the wrapper's own test case")
-
-    def test_missing_kwriteconfig6_is_a_clear_error(self):
-        self.skipTest("an isolated PATH cannot resolve the controller's own helpers")
-
     def test_game_passthrough_reaches_the_wrapper(self):
-        result = self.run_wrapper("--", "/bin/echo", "wrapper-reached")
+        result = self.run_ctl_game("--", "/bin/echo", "wrapper-reached")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("wrapper-reached", result.stdout)
         self.assertIn("kwin-latency-game:", result.stdout)
 
+    # The global option filter must not eat a title's own --off or --dry-run.
+    def test_arguments_reach_the_command_unfiltered(self):
+        result = self.run_ctl_game(
+            "--", "/bin/sh", "-c", 'printf "%s|" "$@"', "sh", "--off", "--dry-run", "a b"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--off|--dry-run|a b|", result.stdout)
 
-if __name__ == "__main__":
-    unittest.main()

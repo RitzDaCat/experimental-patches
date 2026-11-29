@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # alpm hook helper for the kwin latency experiment. Two modes:
 #
-#   kernel    PostTransaction after a linux* package change. Warns when the
-#             module tree for the baked gate kernel is gone, because the next
-#             boot then cannot run the release the experiment is gated on and
-#             every patch fails closed to stock -- silently, unless this says so.
+#   kernel    PostTransaction after a linux* package install, upgrade or
+#             removal. Warns when the module tree for the baked gate kernel is
+#             gone, because the next boot then cannot run the release the
+#             experiment is gated on and every patch fails closed to stock --
+#             silently, unless this says so.
 #
 #   replaced  PreTransaction before the kwin package changes. One neutral line:
 #             this fires for the repository package replacing the patched build
@@ -17,7 +18,7 @@
 set -u
 
 # Same extraction as kwin-latencyctl status: the baked release is the only
-# strings(1) line shaped like x.y.z-N-name in libkwin. Empty means a stock
+# strings(1) line shaped like x.y.z-suffix in libkwin. Empty means a stock
 # library or no strings(1); both mean there is nothing to warn about.
 baked_release() {
     local library
@@ -25,7 +26,7 @@ baked_release() {
     [[ -n $library ]] || return 0
     command -v strings >/dev/null || return 0
     strings -a "$library" 2>/dev/null \
-        | grep -m1 -xE '[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?-[0-9]+-[A-Za-z0-9._+-]+' \
+        | grep -m1 -xE '[0-9]+\.[0-9]+\.[0-9]+-[A-Za-z0-9._+-]+' \
         || true
 }
 

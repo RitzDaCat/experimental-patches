@@ -86,7 +86,8 @@ as revision 29. Revision 29 moved to 6.8.3, revision 30 dropped 16, 21 and
 28 and added 29, revision 31 moved to the 6.8.3-2.1 base and added 30, and
 revision 32 added 31 and moved to the Arch 6.8.3-3 base, a Qt 6.12.1 rebuild,
 and revision 33 added 32 and moved to the CachyOS 6.8.3-3.1 base, a rebuild
-of Arch's 6.8.3-3.
+of Arch's 6.8.3-3. Revision 34 changed the pacman hook and the tools and
+left the patches as they were.
 Arch 6.8.3-3 applies the upstream input fixes 1940416 and 47f0382; the
 package applies them first, and the 25 patches follow in order with no
 fuzz. The base hashes are those of the touched files after the two fixes.
@@ -94,9 +95,7 @@ Patches 1/2 are upstream in 6.8 and were removed; 13 is obsolete because 6.8
 requests the DRM plane colour pipeline only with
 `KWIN_DRM_USE_COLOR_PIPELINE=1`. 15 is not ported; it waits for a benchmark
 on 6.8. The patched KWin compiles and its patched-path tests pass; no package
-has been built, installed or run. See the bundle's
-[6.8 review](../compositor/kwin/v6.8.3/docs/PATCH_REVIEW_6.8_2026-10-07.md),
-section 8.
+has been built, installed or run.
 
 ## Organization
 

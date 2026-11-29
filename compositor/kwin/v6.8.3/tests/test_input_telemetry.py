@@ -1,6 +1,23 @@
-import unittest
+
+import re
 
 from tools import analyze_input_telemetry as telemetry
+import pytest
+
+import support
+
+pytestmark = pytest.mark.feature("input-telemetry", 34)
+
+
+CONNECTION = (support.ROOT / "reference" / "patched-overlay" / "src" / "backends"
+              / "libinput" / "connection.cpp")
+
+
+def compositor_array(name: str, element: str) -> list[str]:
+    """The elements of one of connection.cpp's telemetry tables, each matched
+    by the regular expression `element`."""
+    body = re.search(rf"\b{name} = {{(.*?)}};", CONNECTION.read_text(), re.S).group(1)
+    return re.findall(element, body)
 
 
 def capture_row(schema_version=2):
@@ -36,7 +53,18 @@ def capture_row(schema_version=2):
     return row
 
 
-class InputTelemetryAnalyzerTest(unittest.TestCase):
+class InputTelemetryAnalyzerTest(support.TestCase):
+    def test_buckets_match_the_compositor(self):
+        # The analyzer reads histogram columns by name and takes each bucket's
+        # bound from its own table; the compositor decides both.
+        thresholds = compositor_array("s_inputTelemetryAgeThresholds", r"microseconds\((\d+)\)")
+        names = compositor_array("s_inputTelemetryAgeBucketNames", r'"(\w+)"')
+        self.assertEqual([name for name, _ in telemetry.BUCKETS], names)
+        self.assertEqual([str(bound) for _, bound in telemetry.BUCKETS[:-1]], thresholds)
+        self.assertIsNone(telemetry.BUCKETS[-1][1])
+        self.assertEqual(list(telemetry.EVENT_CLASSES),
+                         compositor_array("s_inputTelemetryEventClassNames", r'"(\w+)"'))
+
     def test_percentile_uses_conservative_bucket_upper_bound(self):
         distribution = {
             "count": 100,
@@ -78,6 +106,3 @@ class InputTelemetryAnalyzerTest(unittest.TestCase):
         self.assertEqual(summary["schema_version"], 1)
         self.assertEqual(summary["sample_divisor"], 1)
 
-
-if __name__ == "__main__":
-    unittest.main()

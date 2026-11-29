@@ -6,10 +6,26 @@ from __future__ import annotations
 import argparse
 import csv
 import json
-import math
+import sys
 from collections import Counter
 from pathlib import Path
 
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from tools.analyze_input_telemetry import EVENT_CLASSES  # noqa: E402
+from tools.stats import nearest_rank  # noqa: E402
+
+
+# The telemetry a capture holds, by the names scripts/lib/capture-common.sh
+# copies it under.
+COMPOSITOR_TELEMETRY_PREFIX = "kwin perf statistics "
+DRM_TELEMETRY_PREFIX = "kwin drm timing "
+COMPOSITOR_TELEMETRY_GLOB = COMPOSITOR_TELEMETRY_PREFIX + "*.csv"
+DRM_TELEMETRY_GLOB = DRM_TELEMETRY_PREFIX + "*.csv"
+INPUT_TELEMETRY_GLOB = "kwin input latency.csv"
+COLOR_TELEMETRY_GLOB = "kwin *color*.log"
 
 DIRECT_SCANOUT_REASONS = {
     0: "not_attempted",
@@ -39,20 +55,13 @@ REPAINT_DECISIONS = {
 }
 
 
-def percentile(values: list[int], fraction: float) -> int | None:
-    if not values:
-        return None
-    ordered = sorted(values)
-    index = max(0, math.ceil(fraction * len(ordered)) - 1)
-    return ordered[index]
-
-
 def distribution(values: list[int]) -> dict[str, int | None]:
+    ordered = sorted(values)
     return {
         "count": len(values),
-        "p50_ns": percentile(values, 0.50),
-        "p95_ns": percentile(values, 0.95),
-        "p99_ns": percentile(values, 0.99),
+        "p50_ns": nearest_rank(ordered, 0.50),
+        "p95_ns": nearest_rank(ordered, 0.95),
+        "p99_ns": nearest_rank(ordered, 0.99),
         "max_ns": max(values) if values else None,
     }
 
@@ -95,10 +104,9 @@ def read_tsv_rows(path: Path) -> list[dict[str, str]]:
         return list(csv.DictReader(source, delimiter="\t"))
 
 
-def window_bounds(capture: Path) -> tuple[int, int] | None:
-    values = capture_metadata(capture)
+def window_bounds(metadata: dict[str, str]) -> tuple[int, int] | None:
     try:
-        return int(values["start_monotonic_ns"]), int(values["end_monotonic_ns"])
+        return int(metadata["start_monotonic_ns"]), int(metadata["end_monotonic_ns"])
     except (KeyError, ValueError):
         return None
 
@@ -112,6 +120,18 @@ def capture_metadata(capture: Path) -> dict[str, str]:
     except (FileNotFoundError, ValueError):
         pass
     return values
+
+
+# start_epoch and the boot clock reading are each rounded down to a second, so
+# the boot epoch derived from them is less than one second above the true one.
+# A file written after boot then has a whole-second mtime of at least the
+# derived value minus one.
+BOOT_EPOCH_ROUNDING_SECONDS = 1
+# Captures from before scripts/process_start_epoch recorded the mtime of
+# /proc/PID, which is at or after the real start; the exact start time that
+# replaced it needs no slack, and the one second kept for the old captures is
+# the rounding of that mtime.
+KWIN_START_ROUNDING_SECONDS = 1
 
 
 def telemetry_epoch_floor(metadata: dict[str, str]) -> int | None:
@@ -129,10 +149,10 @@ def telemetry_epoch_floor(metadata: dict[str, str]) -> int | None:
             boot_epoch = int(metadata["start_epoch"]) - int(metadata[key]) // 1_000_000_000
         except (KeyError, ValueError):
             continue
-        floors.append(boot_epoch - 2)
+        floors.append(boot_epoch - BOOT_EPOCH_ROUNDING_SECONDS)
         break
     try:
-        floors.append(int(metadata["kwin_start_epoch"]) - 1)
+        floors.append(int(metadata["kwin_start_epoch"]) - KWIN_START_ROUNDING_SECONDS)
     except (KeyError, ValueError):
         pass
     return max(floors) if floors else None
@@ -205,15 +225,15 @@ def select_compositor_window(
     return within_window(rows, column, bounds), column
 
 
-def has_post_window_row(
+def post_window_rows(
     rows: list[dict[str, str]],
     column: str,
     bounds: tuple[int, int] | None,
-) -> bool:
+) -> int:
     if bounds is None:
-        return False
+        return 0
     end = bounds[1]
-    return any(value > end for value in integers(rows, column))
+    return sum(value > end for value in integers(rows, column))
 
 
 def analyze_compositor(path: Path, bounds: tuple[int, int] | None) -> dict:
@@ -223,9 +243,8 @@ def analyze_compositor(path: Path, bounds: tuple[int, int] | None) -> dict:
     exact_frame_ids = bool(rows) and len(frame_sequences) == len(rows) and all(
         sequence > 0 for sequence in frame_sequences
     )
-    window_flush_proven = exact_frame_ids and has_post_window_row(
-        all_rows, timestamp_column, bounds
-    )
+    late_rows = post_window_rows(all_rows, timestamp_column, bounds)
+    window_flush_proven = exact_frame_ids and late_rows > 0
     wake_rows = distinct_wake_samples(rows)
     ordered_pageflips = sorted(integers(rows, "pageflip timestamp"))
     reason_counts = Counter(DIRECT_SCANOUT_REASONS.get(value, f"unknown_{value}") for value in integers(rows, "direct scanout reason"))
@@ -262,13 +281,9 @@ def analyze_compositor(path: Path, bounds: tuple[int, int] | None) -> dict:
         "prepaint": distribution(integers(rows, "prepaint duration")),
         "layer_setup": distribution(integers(rows, "layer setup duration")),
         "direct_scanout_prepare": distribution(integers(rows, "direct scanout prepare duration")),
-        "render_layers": distribution(
-            integers(rows, "render layers duration")
-            or integers(rows, "cpu render layers duration")
-        ),
+        "render_layers": distribution(integers(rows, "render layers duration")),
         "scene_frame_and_postpaint": distribution(
             integers(rows, "scene frame and postpaint duration")
-            or integers(rows, "postpaint duration")
         ),
         "presentation_test_duration": distribution(integers(rows, "presentation test duration")),
         "present_queue_duration": distribution(integers(rows, "present queue duration")),
@@ -282,9 +297,7 @@ def analyze_compositor(path: Path, bounds: tuple[int, int] | None) -> dict:
         ] if window_flush_proven else []),
         "exact_frame_ids": exact_frame_ids,
         "window_flush_proven": window_flush_proven,
-        "post_window_rows": sum(
-            value > bounds[1] for value in integers(all_rows, timestamp_column)
-        ) if bounds else 0,
+        "post_window_rows": late_rows,
         "window_timestamp": timestamp_column,
         "direct_scanout_reasons": dict(reason_counts),
         "repaint_decisions": dict(repaint_counts),
@@ -300,6 +313,7 @@ def analyze_drm(path: Path, bounds: tuple[int, int] | None) -> dict:
     exact_commit_ids = bool(rows) and len(sequences) == len(rows) and all(
         sequence > 0 for sequence in sequences
     ) and bool(all_rows) and "queued_ns" in all_rows[0]
+    late_rows = post_window_rows(all_rows, "submit_start_ns", bounds)
     return {
         "file": path.name,
         "session_rows": len(all_rows),
@@ -320,12 +334,8 @@ def analyze_drm(path: Path, bounds: tuple[int, int] | None) -> dict:
         "readiness_retries": sum(integers(rows, "readiness_retries")),
         "max_queue_depth": max(integers(rows, "queue_depth"), default=0),
         "exact_commit_ids": exact_commit_ids,
-        "window_flush_proven": exact_commit_ids and has_post_window_row(
-            all_rows, "submit_start_ns", bounds
-        ),
-        "post_window_rows": sum(
-            value > bounds[1] for value in integers(all_rows, "submit_start_ns")
-        ) if bounds else 0,
+        "window_flush_proven": exact_commit_ids and late_rows > 0,
+        "post_window_rows": late_rows,
     }
 
 
@@ -333,7 +343,7 @@ def analyze_input(path: Path, bounds: tuple[int, int] | None) -> dict:
     all_rows = read_rows(path)
     rows = within_window(all_rows, "interval_end_ns", bounds)
     totals = {}
-    for event_class in ("motion", "button", "key", "other"):
+    for event_class in EVENT_CLASSES:
         count = sum(integers(rows, f"{event_class}_count"))
         age_sum = sum(integers(rows, f"{event_class}_age_sum_ns"))
         totals[event_class] = {
@@ -374,11 +384,11 @@ def correlate_pipeline(
 ) -> list[dict]:
     reports = []
     drm_by_output = {
-        output_name(path, "kwin drm timing "): path
+        output_name(path, DRM_TELEMETRY_PREFIX): path
         for path in drm_paths
     }
     for compositor_path in compositor_paths:
-        output = output_name(compositor_path, "kwin perf statistics ")
+        output = output_name(compositor_path, COMPOSITOR_TELEMETRY_PREFIX)
         drm_path = drm_by_output.get(output)
         if drm_path is None:
             continue
@@ -398,7 +408,9 @@ def correlate_pipeline(
             if timestamp:
                 drm_by_pageflip.setdefault(timestamp, []).append(row)
 
-        joined: list[tuple[dict[str, str], dict[str, str]]] = []
+        # One row per joined frame. The tables share only vrr and tearing,
+        # where the DRM value wins; the timestamps read below are distinct.
+        joined: list[dict[str, str]] = []
         eligible_frames = 0
         for compositor_row in compositor_rows:
             try:
@@ -410,25 +422,7 @@ def correlate_pipeline(
             eligible_frames += 1
             candidates = drm_by_pageflip.get(timestamp)
             if candidates:
-                joined.append((compositor_row, candidates.pop(0)))
-
-        def joined_difference(
-            later_row_index: int,
-            later_column: str,
-            earlier_row_index: int,
-            earlier_column: str,
-        ) -> list[int]:
-            values = []
-            for pair in joined:
-                try:
-                    value = int(pair[later_row_index][later_column]) - int(
-                        pair[earlier_row_index][earlier_column]
-                    )
-                except (KeyError, TypeError, ValueError):
-                    continue
-                if value >= 0:
-                    values.append(value)
-            return values
+                joined.append({**compositor_row, **candidates.pop(0)})
 
         reports.append({
             "output": output,
@@ -438,24 +432,12 @@ def correlate_pipeline(
             "correlation_percent": (
                 100.0 * len(joined) / eligible_frames if eligible_frames else None
             ),
-            "wake_to_submit": distribution(joined_difference(
-                1, "submit_start_ns", 0, "actual wake timestamp"
-            )),
-            "frame_created_to_submit": distribution(joined_difference(
-                1, "submit_start_ns", 0, "frame created timestamp"
-            )),
-            "render_end_to_submit": distribution(joined_difference(
-                1, "submit_start_ns", 0, "render end"
-            )),
-            "submit_to_pageflip": distribution(joined_difference(
-                1, "pageflip_timestamp_ns", 1, "submit_end_ns"
-            )),
-            "pageflip_to_callback": distribution(joined_difference(
-                1, "callback_ns", 1, "pageflip_timestamp_ns"
-            )),
-            "wake_to_callback": distribution(joined_difference(
-                1, "callback_ns", 0, "actual wake timestamp"
-            )),
+            "wake_to_submit": distribution(differences(joined, "submit_start_ns", "actual wake timestamp")),
+            "frame_created_to_submit": distribution(differences(joined, "submit_start_ns", "frame created timestamp")),
+            "render_end_to_submit": distribution(differences(joined, "submit_start_ns", "render end")),
+            "submit_to_pageflip": distribution(differences(joined, "pageflip_timestamp_ns", "submit_end_ns")),
+            "pageflip_to_callback": distribution(differences(joined, "callback_ns", "pageflip_timestamp_ns")),
+            "wake_to_callback": distribution(differences(joined, "callback_ns", "actual wake timestamp")),
         })
     return reports
 
@@ -630,7 +612,7 @@ def render_markdown(report: dict) -> str:
             ])
         lines.append("")
     lines.extend([
-        "The precision timing window excludes the later NVIDIA and PipeWire polling phase.",
+        "The precision timing window excludes the later GPU and PipeWire sampling phase.",
         "",
         "Exact capture is diagnostic instrumentation: clock reads and CSV formatting can perturb later frames. Use these boundaries for attribution, then prove performance with capture disabled and a matched external or application-side A/B.",
         "",
@@ -643,16 +625,18 @@ def render_markdown(report: dict) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("capture", type=Path)
-    parser.add_argument("--json", action="store_true")
+    # One parse of the capture gives both forms: Markdown on stdout and, with
+    # --json, the same report as JSON in a file.
+    parser.add_argument("--json", type=Path, metavar="PATH", help="also write the report as JSON to PATH")
     args = parser.parse_args()
     telemetry = args.capture / "kwin-telemetry"
     metadata = capture_metadata(args.capture)
-    bounds = window_bounds(args.capture)
+    bounds = window_bounds(metadata)
     epoch_floor = telemetry_epoch_floor(metadata)
-    compositor_paths, stale_compositor = current_telemetry_paths(telemetry, "kwin perf statistics *.csv", epoch_floor)
-    drm_paths, stale_drm = current_telemetry_paths(telemetry, "kwin drm timing *.csv", epoch_floor)
-    input_paths, stale_input = current_telemetry_paths(telemetry, "kwin input latency.csv", epoch_floor)
-    color_paths, stale_color = current_telemetry_paths(telemetry, "kwin *color*.log", epoch_floor)
+    compositor_paths, stale_compositor = current_telemetry_paths(telemetry, COMPOSITOR_TELEMETRY_GLOB, epoch_floor)
+    drm_paths, stale_drm = current_telemetry_paths(telemetry, DRM_TELEMETRY_GLOB, epoch_floor)
+    input_paths, stale_input = current_telemetry_paths(telemetry, INPUT_TELEMETRY_GLOB, epoch_floor)
+    color_paths, stale_color = current_telemetry_paths(telemetry, COLOR_TELEMETRY_GLOB, epoch_floor)
     stale_paths = stale_compositor + stale_drm + stale_input + stale_color
     warnings = []
     if stale_paths:
@@ -688,7 +672,9 @@ def main() -> int:
         "color": analyze_color_state(args.capture),
         "color_telemetry": analyze_color_telemetry(color_paths),
     }
-    print(json.dumps(report, indent=2) if args.json else render_markdown(report), end="\n")
+    if args.json:
+        args.json.write_text(json.dumps(report, indent=2) + "\n")
+    print(render_markdown(report), end="\n")
     return 0
 
 

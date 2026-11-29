@@ -365,19 +365,15 @@ only for scenes that must remain composited.
 
 ## Reproduction tools
 
-```bash
-g++ -std=c++20 -O2 -Wall -Wextra -Wpedantic \
-  -I/usr/include/kwin tools/audit_kwin_color_pipeline.cpp \
-  -o /tmp/audit_kwin_color_pipeline \
-  $(pkg-config --cflags --libs Qt6Core Qt6Gui) -lkwin
-/tmp/audit_kwin_color_pipeline
+The CPU audit tool held this one monitor's values and was removed; it is in
+Git history up to commit 7495e15.
 
+```bash
 g++ -std=c++20 -O2 -Wall -Wextra -Wpedantic \
   $(pkg-config --cflags libdrm) tools/drm_color_pipeline_probe.cpp \
   -o /tmp/drm_color_pipeline_probe $(pkg-config --libs libdrm)
-/tmp/drm_color_pipeline_probe /dev/dri/card1
+/tmp/drm_color_pipeline_probe --device /dev/dri/cardN   # one card with a connected display
 ```
 
-Both tools are read-only. The first performs CPU calculations. The second sets
-client capabilities only on its private DRM file descriptor and does not submit
+The probe is read-only. It sets client capabilities only on its private DRM file descriptor and does not submit
 an atomic commit or change display state.

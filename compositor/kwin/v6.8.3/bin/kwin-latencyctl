@@ -5,24 +5,40 @@
 set -euo pipefail
 
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-PACKAGE_DIR="$ROOT/artifacts/packages"
 SOURCE_DIR="$ROOT/artifacts/sources"
 RESULTS_DIR="$ROOT/artifacts/results"
 BUILD_DIR="$ROOT/artifacts/build"
-PROFILE="${XDG_CONFIG_HOME:-$HOME/.config}/environment.d/90-kwin-latency.conf"
-MANIFEST="$ROOT/artifacts/SHA256SUMS"
-RELEASE_FILE="$ROOT/artifacts/RELEASE"
+PROFILE_NAME=90-kwin-latency
+PROFILE="${XDG_CONFIG_HOME:-$HOME/.config}/environment.d/$PROFILE_NAME.conf"
+# Backups of the profile before each change: user state, so kept per user
+# rather than in whichever checkout ran the command.
+PROFILE_BACKUP_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/kwin-latency/profile-backups"
+PROFILE_HEADER='# Managed by kwin-latencyctl. Use "disable" instead of editing this file.'
 GAME_WRAPPER="$ROOT/bin/kwin-latency-game"
+# shellcheck source=../scripts/lib/capture-common.sh
+source "$ROOT/scripts/lib/capture-common.sh"
+# shellcheck source=../scripts/lib/package-info.sh
+source "$ROOT/scripts/lib/package-info.sh"
+# A trace starts after this many seconds, so the user can bring the game or
+# test pattern to the front before the precision window opens.
+TRACE_START_DELAY_SECONDS=5
 DRY_RUN=0
 ASSUME_YES=0
 
-# The live policy layer. Revision 22 reads this kwinrc group on
-# org.kde.KWin.reconfigure, which "kwriteconfig6 --notify" raises, so a write
-# here changes the running compositor. The environment.d profile below stays as
+# The live policy layer. The compositor watches this kwinrc group with a
+# KConfigWatcher, which "kwriteconfig6 --notify" wakes, so a write here
+# changes the running compositor. The environment.d profile below stays as
 # the boot-time default and the exact-kernel gate stays as the safety
 # AND-condition; neither is replaced by this group.
 KWINRC_FILE=kwinrc
 KWINRC_GROUP=LatencyExperiment
+
+# Values of KWIN_ADAPTIVE_COMPOSITOR_MARGIN and of KWIN_ADAPTIVE_RENDER_BUDGET
+# (RenderBudgetMode in kwinrc). A shadow budget learns and logs but leaves
+# scheduling alone.
+MARGIN_MODE_ADAPTIVE=2
+RENDER_BUDGET_SHADOW=1
+RENDER_BUDGET_ACTIVE=2
 
 kwinrc_keys=(
     Enabled
@@ -35,7 +51,10 @@ kwinrc_keys=(
     EarlyBufferApply
 )
 
+# Every environment variable the patch series reads. tests/test_latencyctl.py
+# compares this list and kwinrc_keys with the patches and the compositor.
 managed_variables=(
+    KWIN_LATENCY_EXPERIMENT
     KWIN_COMPOSITOR_EXPERIMENT_KERNEL_RELEASE
     KWIN_ADAPTIVE_COMPOSITOR_MARGIN
     KWIN_VRR_REPAINT_COALESCING
@@ -61,23 +80,22 @@ Usage: ./bin/kwin-latencyctl [--dry-run] [--yes] COMMAND [OPTIONS]
 Commands:
   status                  Show installed, candidate, kernel-gate, and live state
   install [OPTIONS]       Install the candidate with the reviewed policy on
-  enable [--kernel REL]   Turn the one reviewed low-latency policy back on
-  esports [--kernel REL]  Turn on the esports policy (active adaptive render budget)
+  enable [--kernel REL]   Turn the one reviewed low-latency policy back on (active render budget)
+  esports [--kernel REL]  Turn it on and pin the active render budget in kwinrc and the profile
   game [--off] -- CMD     Set the policy for one command only, then restore (Steam)
   capture-on [OPTIONS]    Enable bounded tracing for the next KWin session
   capture-off [OPTIONS]   Return to the lowest-overhead reviewed policy
   disable                 Write Enabled=false: stock policy, live now
-  test [--source-only]     Verify models, graphs, source overlay; optionally package
+  test [--source-only]    Verify models, graphs, source overlay; optionally package
   snapshot [LABEL]        Save read-only system and display evidence
   trace [LABEL]           Measure precision timing plus isolated state sampling
   color-test              Show exact RGB/CMY/gray blocks for visual validation
   build [--kernel REL]    Build a new package into artifacts/packages
-  rollback                Restore signed repository KWin and disable experiments
-  remove                  Restore repository KWin and remove project config
+  rollback                Restore signed repository KWin and remove project config
   help                    Show this help
 
 Install options:
-  --package PATH          Package to install (default: newest local package)
+  --package PATH          Package to install (default: the RELEASE candidate)
   --kernel REL            Exact kernel allowed to activate the experiment
   --capture               Stage bounded capture with the install for one reboot
 
@@ -148,49 +166,32 @@ confirm() {
     [[ $reply == y || $reply == Y || $reply == yes || $reply == YES ]] || die "cancelled"
 }
 
-newest_package() {
+# Print one KEY=value field of artifacts/RELEASE.
+release_field() {
+    kv_field "$1" "$RELEASE_FILE"
+}
+
+candidate_package() {
     local candidate
-    candidate=$(awk -F= '$1 == "CANDIDATE_PACKAGE" { print $2; exit }' "$RELEASE_FILE")
+    candidate=$(release_field CANDIDATE_PACKAGE)
     [[ -f $PACKAGE_DIR/$candidate ]] && printf '%s\n' "$PACKAGE_DIR/$candidate"
-}
-
-release_version() {
-    awk -F= '$1 == "PACMAN_VERSION" { print $2; exit }' "$RELEASE_FILE"
-}
-
-project_revision() {
-    awk -F= '$1 == "PROJECT_REVISION" { print $2; exit }' "$RELEASE_FILE"
-}
-
-package_field() {
-    local package=$1 field=$2
-    pacman -Qip "$package" | awk -F ' *: *' -v wanted="$field" '$1 == wanted { print $2; exit }'
 }
 
 # The build bakes the build machine's kernel release into libkwin as the
 # default experiment gate. Read it back from the installed library so status
 # can say whether the running kernel still matches. A mismatch is the
 # silent-stock trap: every patch fails closed and a measurement means nothing.
-# The release is the only strings(1) line shaped like x.y.z-N-name, verified
-# unique on the shipped build; no match means a stock library.
+# The release is the only strings(1) line shaped like x.y.z-suffix, which
+# covers 6.12.1-arch1-1, 6.12.1-zen1-1-zen and 6.13.0-rc1-1-mainline as well
+# as 7.3.6-3-cachyos. Verified on the 6.8.3 build: one line in the experiment
+# library, none in the repository one. No match means a stock library.
 installed_baked_release() {
     local library
     library=$(ls -1 /usr/lib/libkwin.so.[0-9]*.[0-9]*.[0-9]* 2>/dev/null | head -n 1)
     [[ -n $library ]] || return 0
     strings -a "$library" 2>/dev/null \
-        | grep -m1 -xE '[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?-[0-9]+-[A-Za-z0-9._+-]+' \
+        | grep -m1 -xE '[0-9]+\.[0-9]+\.[0-9]+-[A-Za-z0-9._+-]+' \
         || true
-}
-
-# Read the KWin version the configured repository would install. Every version
-# policy below compares against this rather than a literal, because a literal
-# rejects every package the moment the repository moves.
-repository_kwin_version() {
-    local version
-    version=$(pacman -Si kwin 2>/dev/null \
-        | awk -F ' *: *' '$1 == "Version" { print $2; exit }')
-    [[ -n $version ]] || die "could not read the configured repository KWin version"
-    printf '%s\n' "$version"
 }
 
 # Fail unless a marker string is present in the extracted library strings.
@@ -208,39 +209,30 @@ require_marker() {
 
 # Enforce the version policy for a candidate: it must equal both the promoted
 # release and the repository package, so a later repository update still wins a
-# normal system upgrade. Also confirms the metadata names the promoted revision.
+# normal system upgrade. The repository version is read, not written here: a
+# literal rejects every package the moment the repository moves. Also confirms
+# the metadata names the promoted revision.
 verify_candidate_identity() {
     local package=$1 version=$2 repository_version
-    [[ $version == "$(release_version)" ]] \
-        || die "unsafe candidate version $version; required repo-matching version is $(release_version)"
-    repository_version=$(repository_kwin_version)
+    [[ $version == "$(release_field PACMAN_VERSION)" ]] \
+        || die "unsafe candidate version $version; required repo-matching version is $(release_field PACMAN_VERSION)"
+    repository_version=$(repository_kwin_version) \
+        || die "could not read the configured repository KWin version"
     [[ $(vercmp "$version" "$repository_version") -eq 0 ]] \
         || die "candidate $version must equal repository KWin $repository_version; rebase instead"
-    # Read into a variable rather than piping: grep -q exits on first match,
-    # which SIGPIPEs bsdtar, and under `set -o pipefail` that fails the whole
-    # pipeline. Same pattern the PKGBUILD and install.sh already use.
-    local metadata
-    metadata=$(bsdtar -xOf "$package" .PKGINFO)
-    grep -Fxq "xdata = kwin-latency-revision=$(project_revision)" <<<"$metadata" \
-        || die "package metadata does not identify project revision $(project_revision)"
+    [[ $(package_revision "$package") == "$(release_field PROJECT_REVISION)" ]] \
+        || die "package metadata does not identify project revision $(release_field PROJECT_REVISION)"
 }
 
-# Accept a rollback or stock package on the repository's current version series.
-# This was a 6.7.3-* literal, which rejected every package the moment the
-# repository moved to 6.7.4.
-verify_rollback_identity() {
-    local version=$1 series
-    series=$(repository_kwin_version)
-    [[ $version == "${series%%-*}"-* ]] \
-        || die "unsupported KWin package version: $version (repository is $series)"
-}
-
-# Compare the package against its pinned checksum. A package with no manifest
-# entry is allowed through with a warning, because rollback and stock packages
-# are legitimately unpinned.
+# Compare the package against the checksum install.sh pinned for it. A package
+# built with "build" rather than install.sh has no entry and passes with a
+# warning.
 verify_package_checksum() {
-    local package=$1 expected actual
-    expected=$(awk -v file="packages/$(basename "$package")" '$2 == file { print $1 }' "$MANIFEST")
+    local package=$1 expected= actual
+    # A fresh checkout has no manifest until install.sh pins a package.
+    if [[ -f $MANIFEST ]]; then
+        expected=$(awk -v file="packages/$(basename "$package")" '$2 == file { print $1 }' "$MANIFEST")
+    fi
     if [[ -z $expected ]]; then
         warn "no pinned checksum for $(basename "$package"); metadata only was verified"
         return 0
@@ -263,86 +255,44 @@ extract_library_strings() {
     strings "$destination/libkwin.so" > "$destination/strings.txt"
 }
 
+# Markers the compiled library must carry, one per feature, as
+# "mode|marker|feature". A package is promoted only at the current revision,
+# so every marker applies; a revision that adds a feature appends its row.
+# Markers are char literals: QStrings are UTF-16 and invisible to strings(1).
+candidate_markers=(
+    'exact|KWIN_VRR_REPAINT_COALESCING|the VRR repaint policy'
+    'exact|KWIN_LATENCY_CAPTURE|bounded capture mode'
+    'substring|frame created timestamp|correlated frame capture'
+    'substring|scene frame and postpaint duration|the capture phase schema'
+    'exact|kwin drm color match.log|cold-path color diagnostics'
+    'substring| duration_ns=|color wall-clock measurements'
+    'exact|KWIN_LATENCY_EXPERIMENT|the runtime opt-in policy'
+    'exact|KWIN_ADAPTIVE_DRM_SAFETY_MARGIN|the learned DRM commit allowance'
+    'exact|KWIN_TEARING_WITH_OTHER_PLANES|tearing with the cursor plane'
+    'substring|(kernel gate=%d, enabled=%d)|the default-on policy'
+    'exact|KWIN_EARLY_BUFFER_APPLY|early buffer apply'
+)
+
 # Confirm the compiled binary carries every feature the promoted revision claims.
-# The list grows by revision, so each gate names the revision that introduced it
-# and a package missing one is rejected rather than silently installed.
 verify_candidate_features() {
-    local strings_file=$1 revision
-    revision=$(project_revision)
-    require_marker "$strings_file" exact 'KWIN_VRR_REPAINT_COALESCING' \
-        "package lacks the revision 3.9 VRR policy"
-    require_marker "$strings_file" exact 'KWIN_LATENCY_CAPTURE' \
-        "package lacks the revision 3.10 bounded capture mode"
-    # Revision 26 (KWin 6.8) drops the NVIDIA color-pipeline gate, which 6.8
-    # made obsolete, and the color hot-path cache, which is not ported yet.
-    if (( revision < 26 )); then
-        if (( revision >= 20 )); then
-            # Revision 20 flips the NVIDIA color pipeline to explicit opt-in and
-            # rewords the log line; the old marker no longer exists.
-            require_marker "$strings_file" exact 'NVIDIA DRM plane color pipelines opted in for driver' \
-                "package lacks the revision 20 opt-in NVIDIA color-pipeline gate"
-        else
-            require_marker "$strings_file" exact 'Latency experiment enabled NVIDIA DRM plane color pipelines for driver' \
-                "package lacks the revision 12 NVIDIA color-pipeline gate"
-        fi
-        require_marker "$strings_file" substring 'setDirectScanoutColor' \
-            "package lacks the revision 13 bounded direct-scanout color cache"
-        require_marker "$strings_file" exact 'inverseDestinationReferenceLuminance' \
-            "package lacks the revision 13 color-shader reciprocal path"
-    fi
-    # Revision 30 drops the mandatory color-operation compensation: it could only
-    # route colour through NVIDIA's single channel tone mapping LUT.
-    if (( revision < 30 )); then
-        require_marker "$strings_file" exact 'Compensating non-bypassable DRM color operations for direct scanout' \
-            "package lacks the revision 14 mandatory color-operation compensation"
-    fi
-    (( revision >= 15 )) || return 0
-    require_marker "$strings_file" substring 'frame created timestamp' \
-        "package lacks the revision 15 correlated frame capture"
-    require_marker "$strings_file" substring 'scene frame and postpaint duration' \
-        "package lacks the corrected revision 15 phase schema"
-    require_marker "$strings_file" exact 'kwin drm color match.log' \
-        "package lacks the revision 15 cold-path color diagnostics"
-    require_marker "$strings_file" substring ' duration_ns=' \
-        "package lacks the revision 15 color wall-clock measurements"
-    (( revision >= 22 )) || return 0
-    # Revision 22 adds the runtime opt-in read from kwinrc. The group name is a
-    # QString (UTF-16, invisible to strings), so gate on the boot-time override
-    # variable, which only the revision 22 opt-in path reads as a char literal.
-    require_marker "$strings_file" exact 'KWIN_LATENCY_EXPERIMENT' \
-        "package lacks the revision 22 runtime opt-in policy"
-    (( revision >= 28 )) || return 0
-    require_marker "$strings_file" exact 'KWIN_ADAPTIVE_DRM_SAFETY_MARGIN' \
-        "package lacks the revision 28 learned DRM commit allowance"
-    (( revision >= 31 )) || return 0
-    require_marker "$strings_file" exact 'KWIN_TEARING_WITH_OTHER_PLANES' \
-        "package lacks the revision 31 tearing with the cursor plane"
-    (( revision >= 32 )) || return 0
-    # Revision 32 defaults the policy on. The default is a number, invisible to
-    # strings, so gate on the policy log line that the same patch renames.
-    require_marker "$strings_file" substring '(kernel gate=%d, enabled=%d)' \
-        "package lacks the revision 32 default-on policy"
-    (( revision >= 33 )) || return 0
-    require_marker "$strings_file" exact 'KWIN_EARLY_BUFFER_APPLY' \
-        "package lacks the revision 33 early buffer apply"
+    local strings_file=$1 row mode marker feature
+    for row in "${candidate_markers[@]}"; do
+        IFS='|' read -r mode marker feature <<<"$row"
+        require_marker "$strings_file" "$mode" "$marker" "package lacks $feature"
+    done
 }
 
 # Refuse to hand pacman anything that is not the package this project promoted.
 # Checks identity, pinned checksum, and compiled features in that order, and
 # dies on the first failure so a partial pass never reads as a pass.
 verify_package() {
-    local package=$1 required_features=${2:-candidate} name version tmp
+    local package=$1 name version tmp
     [[ -f $package ]] || die "package not found: $package"
-    command -v pacman >/dev/null || die "pacman is required to inspect the package"
-    name=$(package_field "$package" Name)
-    version=$(package_field "$package" Version)
+    name=$(package_name "$package")
+    version=$(package_version "$package")
     [[ $name == kwin ]] || die "package is '$name', not kwin"
 
-    if [[ $required_features == candidate ]]; then
-        verify_candidate_identity "$package" "$version"
-    else
-        verify_rollback_identity "$version"
-    fi
+    verify_candidate_identity "$package" "$version"
     verify_package_checksum "$package"
 
     tmp=$(mktemp -d)
@@ -350,9 +300,7 @@ verify_package() {
     extract_library_strings "$package" "$tmp"
     require_marker "$tmp/strings.txt" exact 'KWIN_COMPOSITOR_EXPERIMENT_KERNEL_RELEASE' \
         "package lacks the exact-kernel safety gate"
-    if [[ $required_features == candidate ]]; then
-        verify_candidate_features "$tmp/strings.txt"
-    fi
+    verify_candidate_features "$tmp/strings.txt"
     rm -rf -- "$tmp"
     trap - RETURN
 
@@ -361,7 +309,7 @@ verify_package() {
 
 backup_profile() {
     [[ -f $PROFILE ]] || return 0
-    local destination="$RESULTS_DIR/profile-backups/90-kwin-latency.$(date +%Y%m%d-%H%M%S-%N).conf"
+    local destination="$PROFILE_BACKUP_DIR/$PROFILE_NAME.$(date +%Y%m%d-%H%M%S-%N).conf"
     run mkdir -p "$(dirname "$destination")"
     run cp -a "$PROFILE" "$destination"
     note "Profile backup: $destination"
@@ -376,22 +324,28 @@ clear_manager_environment() {
     fi
 }
 
-sync_enabled_environment() {
-    local kernel=$1 capture=${2:-0} budget=${3:-0}
-    clear_manager_environment
-    local -a settings=(
+# Fill the array named by $1 with the policy's VAR=value settings. The profile
+# file and the user manager environment are both written from this one list.
+policy_settings() {
+    local -n settings_out=$1
+    local kernel=$2 capture=$3 budget=$4
+    settings_out=(
         "KWIN_COMPOSITOR_EXPERIMENT_KERNEL_RELEASE=$kernel"
-        KWIN_ADAPTIVE_COMPOSITOR_MARGIN=2
+        "KWIN_ADAPTIVE_COMPOSITOR_MARGIN=$MARGIN_MODE_ADAPTIVE"
         KWIN_VRR_REPAINT_COALESCING=1
     )
     if [[ $capture == 1 ]]; then
-        settings+=(KWIN_LATENCY_CAPTURE=1 KWIN_ADAPTIVE_RENDER_BUDGET=1)
-    elif [[ $budget == 2 ]]; then
-        settings+=(KWIN_ADAPTIVE_RENDER_BUDGET=2)
+        settings_out+=(KWIN_LATENCY_CAPTURE=1 "KWIN_ADAPTIVE_RENDER_BUDGET=$RENDER_BUDGET_SHADOW")
+    elif [[ $budget == "$RENDER_BUDGET_ACTIVE" ]]; then
+        settings_out+=("KWIN_ADAPTIVE_RENDER_BUDGET=$RENDER_BUDGET_ACTIVE")
     fi
+}
+
+sync_enabled_environment() {
+    clear_manager_environment
     if (( DRY_RUN )); then
-        run systemctl --user set-environment "${settings[@]}"
-    elif ! systemctl --user set-environment "${settings[@]}"; then
+        run systemctl --user set-environment "$@"
+    elif ! systemctl --user set-environment "$@"; then
         warn "could not update the current user manager environment; the next login still reads the profile"
     fi
 }
@@ -412,107 +366,76 @@ kwinrc_read() {
     kreadconfig6 --file "$KWINRC_FILE" --group "$KWINRC_GROUP" --key "$key" 2>/dev/null || true
 }
 
-# --notify is what makes the write live. Without it the value sits in kwinrc
-# until the next login, which is the exact restart requirement this group exists
-# to remove. Routed through "run" so --dry-run prints it instead of doing it.
-kwinrc_write() {
-    local key=$1 value=$2
+# Apply one change to the given keys of the group: a value writes it,
+# "--delete" removes the key. --notify is what makes the change live. Without
+# it the value sits in kwinrc until the next login, which is the exact restart
+# requirement this group exists to remove. Routed through "run" so --dry-run
+# prints it instead of doing it.
+kwinrc_apply() {
+    local change=$1 key
+    shift
     if ! kwinrc_tools_present; then
         warn "kwriteconfig6 not found; the live kwinrc policy was not updated"
         return 0
     fi
-    run kwriteconfig6 --file "$KWINRC_FILE" --group "$KWINRC_GROUP" --key "$key" \
-        --notify "$value"
+    for key; do
+        run kwriteconfig6 --file "$KWINRC_FILE" --group "$KWINRC_GROUP" --key "$key" \
+            --notify "$change"
+    done
+}
+
+kwinrc_write() {
+    local key=$1 value=$2
+    kwinrc_apply "$value" "$key"
 }
 
 # kwriteconfig6 has no group delete: "--delete" with no "--key" exits 0 and
 # changes nothing. Deleting every key the compositor reads removes the group,
 # because KConfig drops a group once its last entry is gone.
 kwinrc_delete_group() {
-    local key
-    if ! kwinrc_tools_present; then
-        warn "kwriteconfig6 not found; the live kwinrc policy was not updated"
-        return 0
-    fi
-    for key in "${kwinrc_keys[@]}"; do
-        run kwriteconfig6 --file "$KWINRC_FILE" --group "$KWINRC_GROUP" --key "$key" \
-            --notify --delete
-    done
+    kwinrc_apply --delete "${kwinrc_keys[@]}"
 }
 
 note_kwinrc_effect() {
-    note "The kwinrc policy is live immediately on a revision 22 compositor."
-    note "Older revisions read it only at startup and still need a full logout/login."
+    note "The kwinrc policy applies to the running compositor at once."
+}
+
+# A kernel release becomes a line of the profile and the gate baked into the
+# build, so it must be one non-empty line.
+require_kernel_release() {
+    [[ -n $1 && $1 != *$'\n'* ]] || die "invalid kernel release"
 }
 
 write_policy() {
     local kernel=$1 capture=${2:-0} budget=${3:-0} directory tmp
-    [[ -n $kernel ]] || die "kernel release cannot be empty"
-    [[ $kernel != *$'\n'* ]] || die "invalid kernel release"
+    local -a settings
+    require_kernel_release "$kernel"
     directory=$(dirname "$PROFILE")
     backup_profile
 
+    policy_settings settings "$kernel" "$capture" "$budget"
     if (( DRY_RUN )); then
         note "Would write $PROFILE:"
-        cat <<EOF
-# Managed by kwin-latencyctl. Use "disable" instead of editing this file.
-KWIN_COMPOSITOR_EXPERIMENT_KERNEL_RELEASE=$kernel
-KWIN_ADAPTIVE_COMPOSITOR_MARGIN=2
-KWIN_VRR_REPAINT_COALESCING=1
-EOF
-        if [[ $capture == 1 ]]; then
-            cat <<'EOF'
-KWIN_LATENCY_CAPTURE=1
-KWIN_ADAPTIVE_RENDER_BUDGET=1
-EOF
-        elif [[ $budget == 2 ]]; then
-            cat <<'EOF'
-KWIN_ADAPTIVE_RENDER_BUDGET=2
-EOF
-        fi
+        printf '%s\n' "$PROFILE_HEADER" "${settings[@]}"
     else
         mkdir -p "$directory"
-        tmp=$(mktemp "$directory/.90-kwin-latency.XXXXXX")
-        cat > "$tmp" <<EOF
-# Managed by kwin-latencyctl. Use "disable" instead of editing this file.
-KWIN_COMPOSITOR_EXPERIMENT_KERNEL_RELEASE=$kernel
-KWIN_ADAPTIVE_COMPOSITOR_MARGIN=2
-KWIN_VRR_REPAINT_COALESCING=1
-EOF
-        if [[ $capture == 1 ]]; then
-            cat >> "$tmp" <<'EOF'
-KWIN_LATENCY_CAPTURE=1
-KWIN_ADAPTIVE_RENDER_BUDGET=1
-EOF
-        elif [[ $budget == 2 ]]; then
-            cat >> "$tmp" <<'EOF'
-KWIN_ADAPTIVE_RENDER_BUDGET=2
-EOF
-        fi
+        tmp=$(mktemp "$directory/.$PROFILE_NAME.XXXXXX")
+        printf '%s\n' "$PROFILE_HEADER" "${settings[@]}" > "$tmp"
         chmod 0644 "$tmp"
         mv -f "$tmp" "$PROFILE"
     fi
-    sync_enabled_environment "$kernel" "$capture" "$budget"
+    sync_enabled_environment "${settings[@]}"
     if [[ $capture == 1 ]]; then
         note "Bounded capture enabled for kernel: $kernel"
         note "Adaptive render-budget learning is shadow-only and cannot change scheduling."
-    elif [[ $budget == 2 ]]; then
+    elif [[ $budget == "$RENDER_BUDGET_ACTIVE" ]]; then
         note "Esports policy enabled for kernel: $kernel"
         note "Adaptive render budget is ACTIVE: prediction uses raw render times and bypasses the stock 2 ms floor."
     else
         note "Enabled reviewed policy for kernel: $kernel"
-        note "Telemetry and adaptive render-budget control are off by default."
+        note "Adaptive render budget is ACTIVE by compiled default; telemetry is off."
     fi
-    note "A full logout/login or reboot is required before KWin changes."
-}
-
-enable_policy() {
-    write_policy "$1" 0
-}
-
-capture_policy() {
-    local kernel=$1 capture=$2
-    write_policy "$kernel" "$capture"
+    note "The environment.d profile reaches KWin at the next full logout/login."
 }
 
 # Remove every project override, so the compiled defaults apply: the policy on,
@@ -543,7 +466,7 @@ disable_policy() {
 profile_value() {
     local key=$1
     [[ -f $PROFILE ]] || return 0
-    awk -F= -v key="$key" '$1 == key { print substr($0, index($0, "=") + 1); exit }' "$PROFILE"
+    kv_field "$key" "$PROFILE"
 }
 
 # Section 6 of the tester opt-in design: "I saw no difference" is
@@ -569,24 +492,31 @@ kwinrc_status() {
     done
 }
 
+# Print the release of every kernel with a module tree, oldest first.
+installed_kernels() {
+    find /usr/lib/modules -mindepth 1 -maxdepth 1 -printf '%f\n' 2>/dev/null | sort -V
+}
+
 status_command() {
-    local candidate installed gate adaptive vrr budget capture live_pid live_gate live_capture kernels baked
+    local candidate installed gate adaptive vrr budget capture live_pid live_environ live_gate live_capture kernels baked
     installed=$(pacman -Q kwin 2>/dev/null || true)
-    candidate=$(newest_package || true)
+    candidate=$(candidate_package || true)
     gate=$(profile_value KWIN_COMPOSITOR_EXPERIMENT_KERNEL_RELEASE)
     adaptive=$(profile_value KWIN_ADAPTIVE_COMPOSITOR_MARGIN)
     vrr=$(profile_value KWIN_VRR_REPAINT_COALESCING)
     budget=$(profile_value KWIN_ADAPTIVE_RENDER_BUDGET)
     capture=$(profile_value KWIN_LATENCY_CAPTURE)
-    kernels=$(find /usr/lib/modules -mindepth 1 -maxdepth 1 -printf '%f\n' 2>/dev/null \
-        | sort -V | tr '\n' ' ' || true)
+    kernels=$(installed_kernels | tr '\n' ' ' || true)
 
     note "Installed:       ${installed:-not found}"
     note "Running kernel:  $(uname -r)"
     note "Bootable kernels: ${kernels:-not found}"
     baked=$(installed_baked_release)
-    if [[ -z $baked ]]; then
-        note "Baked gate:      none found in libkwin (stock library?)"
+    if ! command -v strings >/dev/null; then
+        note "Baked gate:      unknown (strings from binutils is not installed)"
+    elif [[ -z $baked ]]; then
+        note "Baked gate:      none found in libkwin -- the installed KWin is not the experiment build,"
+        note "                 so the policy lines below take no effect until it is installed"
     elif [[ $baked == "$(uname -r)" ]]; then
         note "Baked gate:      $baked (matches the running kernel)"
     else
@@ -595,10 +525,10 @@ status_command() {
     fi
     note "Candidate:       ${candidate:-not found}"
     if [[ -f $PROFILE ]]; then
-        if [[ $adaptive == 2 && $vrr == 1 && $budget == 2 ]]; then
-            note "Policy:          esports policy enabled (active render budget)"
-        elif [[ $adaptive == 2 && $vrr == 1 ]]; then
-            note "Policy:          reviewed policy enabled"
+        if [[ $adaptive == "$MARGIN_MODE_ADAPTIVE" && $vrr == 1 && $budget == "$RENDER_BUDGET_ACTIVE" ]]; then
+            note "Policy:          esports policy enabled (active render budget, pinned)"
+        elif [[ $adaptive == "$MARGIN_MODE_ADAPTIVE" && $vrr == 1 ]]; then
+            note "Policy:          reviewed policy enabled (active render budget by compiled default)"
         else
             note "Policy:          legacy/custom profile (run 'enable' to normalize)"
         fi
@@ -618,14 +548,13 @@ status_command() {
     fi
     kwinrc_status
 
-    live_pid=$(pgrep -n -x kwin_wayland 2>/dev/null || true)
+    live_pid=$(kwin_pid)
     if [[ -n $live_pid ]]; then
         note "Live KWin PID:    $live_pid"
         if [[ -r /proc/$live_pid/environ ]]; then
-            live_gate=$(tr '\0' '\n' < "/proc/$live_pid/environ" \
-                | awk -F= '$1 == "KWIN_COMPOSITOR_EXPERIMENT_KERNEL_RELEASE" { print $2; exit }')
-            live_capture=$(tr '\0' '\n' < "/proc/$live_pid/environ" \
-                | awk -F= '$1 == "KWIN_LATENCY_CAPTURE" { print $2; exit }')
+            live_environ=$(tr '\0' '\n' < "/proc/$live_pid/environ")
+            live_gate=$(kv_field KWIN_COMPOSITOR_EXPERIMENT_KERNEL_RELEASE <<<"$live_environ")
+            live_capture=$(kv_field KWIN_LATENCY_CAPTURE <<<"$live_environ")
             note "Live kernel gate: ${live_gate:-unset}"
             note "Live capture:     ${live_capture:-off}"
             [[ $live_gate == "$(uname -r)" ]] || note "Live state:       stock/fail-closed until restart"
@@ -643,7 +572,7 @@ status_command() {
 
 install_command() {
     local package kernel capture=0 kernel_explicit=0
-    package=$(newest_package || true)
+    package=$(candidate_package || true)
     kernel=$(uname -r)
     while (( $# )); do
         case $1 in
@@ -675,16 +604,25 @@ install_command() {
     fi
 }
 
+# Parse "--kernel REL", the only option of enable, esports, capture-on,
+# capture-off and build, into the variable named by $1.
+parse_kernel_option() {
+    local -n kernel_out=$1
+    local command=$2
+    shift 2
+    while (( $# )); do
+        case $1 in
+            --kernel) [[ $# -ge 2 ]] || die "--kernel needs a release"; kernel_out=$2; shift 2 ;;
+            *) die "unknown $command option: $1" ;;
+        esac
+    done
+}
+
 enable_command() {
     local kernel
     kernel=$(uname -r)
-    while (( $# )); do
-        case $1 in
-            --kernel) [[ $# -ge 2 ]] || die "--kernel needs a release"; kernel=$2; shift 2 ;;
-            *) die "unknown enable option: $1" ;;
-        esac
-    done
-    enable_policy "$kernel"
+    parse_kernel_option kernel enable "$@"
+    write_policy "$kernel" 0
     # The profile above is the boot-time default; this is the switch the
     # running compositor actually reads, and it overrides an earlier disable.
     kwinrc_write Enabled true
@@ -695,17 +633,12 @@ enable_command() {
 esports_command() {
     local kernel
     kernel=$(uname -r)
-    while (( $# )); do
-        case $1 in
-            --kernel) [[ $# -ge 2 ]] || die "--kernel needs a release"; kernel=$2; shift 2 ;;
-            *) die "unknown esports option: $1" ;;
-        esac
-    done
-    write_policy "$kernel" 0 2
-    # RenderBudgetMode 2 is the active render budget, the one setting that
-    # separates the esports policy from the reviewed one.
+    parse_kernel_option kernel esports "$@"
+    write_policy "$kernel" 0 "$RENDER_BUDGET_ACTIVE"
+    # The pinned active render budget is the one setting that separates the
+    # esports policy from the reviewed one.
     kwinrc_write Enabled true
-    kwinrc_write RenderBudgetMode 2
+    kwinrc_write RenderBudgetMode "$RENDER_BUDGET_ACTIVE"
     note "Opt-in (kwinrc):  enabled (esports; active render budget)"
     note_kwinrc_effect
 }
@@ -723,13 +656,8 @@ capture_command() {
     shift
     kernel=$(profile_value KWIN_COMPOSITOR_EXPERIMENT_KERNEL_RELEASE)
     kernel=${kernel:-$(uname -r)}
-    while (( $# )); do
-        case $1 in
-            --kernel) [[ $# -ge 2 ]] || die "--kernel needs a release"; kernel=$2; shift 2 ;;
-            *) die "unknown capture option: $1" ;;
-        esac
-    done
-    capture_policy "$kernel" "$capture"
+    parse_kernel_option kernel capture "$@"
+    write_policy "$kernel" "$capture"
 }
 
 test_command() {
@@ -739,8 +667,8 @@ test_command() {
     elif (( $# )); then
         die "test accepts only --source-only"
     fi
-    note "Running reference-model and analyzer tests..."
-    (cd "$ROOT" && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests)
+    note "Running every feature's tests..."
+    "$ROOT/scripts/test-full" -q
     note "Checking generated README graphs..."
     (cd "$ROOT" && python3 scripts/generate_readme_graphs.py --check)
     note "Verifying pristine and fully patched source references..."
@@ -750,8 +678,8 @@ test_command() {
         return 0
     fi
     local package candidate_name
-    package=$(newest_package || true)
-    candidate_name=$(awk -F= '$1 == "CANDIDATE_PACKAGE" { print $2; exit }' "$RELEASE_FILE")
+    package=$(candidate_package || true)
+    candidate_name=$(release_field CANDIDATE_PACKAGE)
     [[ -n $package ]] || die "release package $candidate_name has not been built"
     verify_package "$package"
     note "All project tests passed. No system state was changed."
@@ -785,9 +713,11 @@ snapshot_thread_schedstats() {
 # the exact KWin build and kernel release that produced it.
 snapshot_system_identity() {
     uname -a
-    pacman -Q kwin linux-cachyos linux-cachyos-lts 2>&1 || true
+    # The package that owns the running kernel, whatever the distribution names it.
+    pacman -Q kwin 2>&1 || true
+    pacman -Qo "/usr/lib/modules/$(uname -r)" 2>&1 || true
     printf '\nInstalled kernel module trees:\n'
-    find /usr/lib/modules -mindepth 1 -maxdepth 1 -printf '%f\n' 2>/dev/null | sort -V
+    installed_kernels
 }
 
 # Thread scheduling state for the compositor and the audio graph, plus the
@@ -797,9 +727,9 @@ snapshot_scheduling() {
     printf 'Process and thread scheduling state:\n'
     ps -eLo user,pid,tid,cls,rtprio,pri,ni,psr,pcpu,stat,time,comm,args --sort=-pcpu
     printf '\nKWin task scheduler counters:\n'
-    snapshot_thread_schedstats "$(pgrep -n -x kwin_wayland 2>/dev/null || true)"
+    snapshot_thread_schedstats "$(kwin_pid)"
     printf '\nPipeWire task scheduler counters:\n'
-    snapshot_thread_schedstats "$(pgrep -x pipewire 2>/dev/null | head -n 1 || true)"
+    snapshot_thread_schedstats "$(pgrep -n -u "$UID" -x pipewire 2>/dev/null || true)"
     printf '\nsched_ext state:\n'
     cat /sys/kernel/sched_ext/state 2>/dev/null || printf 'unavailable\n'
     printf '\nCPU frequency policy:\n'
@@ -823,10 +753,10 @@ snapshot_audio() {
     printf '\nPipeWire graph settings:\n'
     command -v pw-metadata >/dev/null && pw-metadata -n settings 2>&1 || true
     printf '\nPipeWire graph snapshot:\n'
-    command -v pw-top >/dev/null && timeout 3 pw-top -b -n 2 2>&1 || true
+    pipewire_snapshot
     printf '\nRecent audio faults:\n'
     journalctl --user --since '-30 min' --no-pager -o short-precise 2>/dev/null \
-        | grep -Ei 'overrun|underrun|xrun|out of buffers|pipewire.*error|goxlr.*recover' || true
+        | grep -Ei "$AUDIO_FAULT_PATTERN" || true
 }
 
 # USB topology, per-device power policy, and interrupt counters. Input latency
@@ -881,13 +811,25 @@ snapshot_output_and_drm() {
             cat "${connector%/status}/modes"
         fi
     done
-    printf '\nNVIDIA kernel driver:\n'
-    cat /proc/driver/nvidia/version 2>/dev/null || true
-    printf '\nNVIDIA module parameters:\n'
-    for parameter in /sys/module/nvidia_drm/parameters/*; do
-        [[ -r $parameter ]] || continue
-        print_attribute "${parameter##*/}" "$parameter"
+    local card driver module
+    for card in /sys/class/drm/card[0-9]*; do
+        [[ ${card##*/} =~ ^card[0-9]+$ ]] || continue
+        driver=$(drm_driver "$card")
+        printf '\n%s driver: %s\n' "${card##*/}" "$driver"
+        # NVIDIA's PCI driver, its KMS module and its modeset module (nvidia,
+        # nvidia_drm, nvidia_modeset) keep separate parameters; other drivers
+        # have one module, and the names that do not exist are skipped.
+        for module in "$driver" "${driver}_drm" "${driver}_modeset"; do
+            for parameter in /sys/module/"$module"/parameters/*; do
+                [[ -r $parameter ]] || continue
+                print_attribute "$module.${parameter##*/}" "$parameter"
+            done
+        done
     done
+    if [[ -r /proc/driver/nvidia/version ]]; then
+        printf '\nNVIDIA kernel driver:\n'
+        cat /proc/driver/nvidia/version
+    fi
 }
 
 # Compositor and kernel display logs for the last ten minutes. Bounded on
@@ -898,17 +840,24 @@ snapshot_journals() {
     journalctl --user --since '-10 min' --no-pager _COMM=kwin_wayland 2>/dev/null || true
     printf '\nKernel display journal:\n'
     journalctl --since '-10 min' --no-pager -k 2>/dev/null \
-        | grep -Ei 'drm|vrr|atomic|page.?flip|nvidia' || true
+        | grep -Ei 'drm|vrr|atomic|page.?flip|nvidia|amdgpu|i915|\bxe\b|nouveau' || true
+}
+
+# Print the results directory for a labelled run of KIND ("snapshot" or
+# "trace"), named by the start time. The label becomes part of a path.
+result_destination() {
+    local kind=$1 label=$2 suffix=${3:-}
+    [[ $label =~ ^[A-Za-z0-9._-]+$ ]] \
+        || die "$kind label may contain only letters, numbers, dot, underscore, and dash"
+    printf '%s\n' "$RESULTS_DIR/$(date +%Y%m%d-%H%M%S)-$label$suffix"
 }
 
 # Collect read-only evidence from every stage of the interactive pipeline into
 # one timestamped directory. Enables no telemetry and changes no system state,
 # so it is safe to run at any time, including while reproducing a fault.
 snapshot_command() {
-    local label=${1:-manual} stamp destination
-    [[ $label =~ ^[A-Za-z0-9._-]+$ ]] || die "snapshot label may contain only letters, numbers, dot, underscore, and dash"
-    stamp=$(date +%Y%m%d-%H%M%S)
-    destination="$RESULTS_DIR/$stamp-$label"
+    local label=${1:-manual} destination
+    destination=$(result_destination snapshot "$label")
     if (( DRY_RUN )); then
         run mkdir -p "$destination"
         note "Would capture the complete input, render, output, audio, USB, and scheduler state in $destination"
@@ -931,26 +880,20 @@ snapshot_command() {
 }
 
 trace_command() {
-    local label=${1:-manual} stamp destination kwin_pid kwin_start_epoch telemetry_file telemetry_mtime header
+    local label=${1:-manual} destination live_pid kwin_start_epoch telemetry_file telemetry_mtime header
     local live_telemetry=0 exact_compositor=0 exact_drm=0
-    [[ $label =~ ^[A-Za-z0-9._-]+$ ]] || die "trace label may contain only letters, numbers, dot, underscore, and dash"
-    stamp=$(date +%Y%m%d-%H%M%S)
-    destination="$RESULTS_DIR/$stamp-$label-trace"
+    destination=$(result_destination trace "$label" -trace)
     if (( DRY_RUN )); then
-        note "Would measure a 10-second precision window plus a separate 10-second GPU/audio state window in $destination"
+        note "Would measure a ${CAPTURE_WINDOW_SECONDS}-second precision window plus a separate ${CAPTURE_STATE_WINDOW_SECONDS}-second GPU/audio state window in $destination"
         return 0
     fi
-    kwin_pid=$(pgrep -n -x kwin_wayland 2>/dev/null || true)
-    [[ -n $kwin_pid && -d /proc/$kwin_pid ]] || die "KWin is not running"
+    live_pid=$(kwin_pid)
+    [[ -n $live_pid && -d /proc/$live_pid ]] || die "KWin is not running"
     "$ROOT/scripts/check_trace_safety.sh"
-    kwin_start_epoch=$(stat -c %Y "/proc/$kwin_pid")
-    shopt -s nullglob
-    for telemetry_file in \
-        "$HOME"/kwin\ perf\ statistics\ *.csv \
-        "$HOME"/kwin\ input\ latency.csv \
-        "$HOME"/kwin\ drm\ timing\ *.csv; do
+    kwin_start_epoch=$("$ROOT/scripts/process_start_epoch" "$live_pid")
+    while IFS= read -r telemetry_file; do
         telemetry_mtime=$(stat -c %Y "$telemetry_file")
-        if (( telemetry_mtime + 1 >= kwin_start_epoch )); then
+        if (( telemetry_mtime >= kwin_start_epoch )); then
             live_telemetry=1
             IFS= read -r header < "$telemetry_file" || true
             if [[ $telemetry_file == *"kwin perf statistics "* \
@@ -964,15 +907,14 @@ trace_command() {
                 exact_drm=1
             fi
         fi
-    done
-    shopt -u nullglob
+    done < <(telemetry_files "${TIMING_TELEMETRY_GLOBS[@]}")
     (( live_telemetry )) || die "KWin telemetry predates the live compositor. Run capture-on, then fully log out/in or reboot before tracing."
-    (( exact_compositor && exact_drm )) || die "Live KWin telemetry is not the corrected revision 15 schema. Install revision 15 with capture staged, then restart before tracing."
-    note "Precision capture starts in 5 seconds. Return to the target game or test pattern now."
-    sleep 5
+    (( exact_compositor && exact_drm )) || die "Live KWin telemetry lacks the exact-capture schema. Install the release candidate with install --capture, then restart before tracing."
+    note "Precision capture starts in $TRACE_START_DELAY_SECONDS seconds. Return to the target game or test pattern now."
+    sleep "$TRACE_START_DELAY_SECONDS"
     "$ROOT/scripts/capture_pipeline_window.sh" "$destination"
-    python3 "$ROOT/tools/analyze_capture.py" "$destination" > "$destination/summary.md"
-    python3 "$ROOT/tools/analyze_capture.py" --json "$destination" > "$destination/summary.json"
+    python3 "$ROOT/tools/analyze_capture.py" --json "$destination/summary.json" "$destination" \
+        > "$destination/summary.md"
     note "Capture summary: $destination/summary.md"
 }
 
@@ -980,33 +922,24 @@ build_command() {
     command -v makepkg >/dev/null || die "makepkg is required"
     local kernel
     kernel=$(uname -r)
-    while (( $# )); do
-        case $1 in
-            --kernel) [[ $# -ge 2 ]] || die "--kernel needs a release"; kernel=$2; shift 2 ;;
-            *) die "unknown build option: $1" ;;
-        esac
-    done
-    [[ -n $kernel && $kernel != *$'\n'* ]] || die "invalid kernel release"
+    parse_kernel_option kernel build "$@"
+    require_kernel_release "$kernel"
     # The gate is an exact string match at KWin startup. A release with no
     # module tree cannot be booted, so a package gated on it is stock forever.
     [[ -d /usr/lib/modules/$kernel ]] \
         || warn "no module tree for '$kernel' in /usr/lib/modules; the gate will never match unless that kernel is installed"
     note "Baking kernel gate: $kernel"
-    local dependencies=(extra-cmake-modules plasma-wayland-protocols wayland-protocols) missing
-    missing=$(pacman -T "${dependencies[@]}" 2>/dev/null || true)
-    if [[ -n $missing ]]; then
-        printf 'Missing build dependencies:\n%s\n' "$missing" >&2
-        printf 'Install them with: sudo pacman -S --needed %s\n' "${dependencies[*]}" >&2
-        exit 1
-    fi
     run mkdir -p "$PACKAGE_DIR" "$PACKAGE_DIR/history" "$SOURCE_DIR" "$BUILD_DIR"
-    local candidate previous_revision archived
-    candidate="$PACKAGE_DIR/$(awk -F= '$1 == "CANDIDATE_PACKAGE" { print $2; exit }' "$RELEASE_FILE")"
+    local candidate previous_revision archived stem
+    candidate="$PACKAGE_DIR/$(release_field CANDIDATE_PACKAGE)"
     if [[ -f $candidate ]]; then
-        previous_revision=$(bsdtar -xOf "$candidate" .PKGINFO \
-            | sed -n 's/^xdata = kwin-latency-revision=//p' | head -n 1)
+        previous_revision=$(package_revision "$candidate")
         previous_revision=${previous_revision:-unknown}
-        archived="$PACKAGE_DIR/history/kwin-$(release_version)-revision${previous_revision}-x86_64.pkg.tar.zst"
+        # NAME-VERSION-revisionN-ARCH, keeping the package's own architecture
+        # and compression.
+        stem=$(basename "$candidate")
+        stem=${stem%.pkg.tar.*}
+        archived="$PACKAGE_DIR/history/${stem%-*}-revision${previous_revision}-${stem##*-}.pkg.tar.${candidate##*.pkg.tar.}"
         if [[ ! -e $archived ]]; then
             run cp -a "$candidate" "$archived"
         fi
@@ -1020,6 +953,7 @@ build_command() {
         [[ $source == file://* ]] || continue
         run rm -f "$SOURCE_DIR/${source##*/}"
     done < <(bash -c 'cd "$1" && source PKGBUILD && printf "%s\n" "${source[@]}"' _ "$ROOT")
+    # --syncdeps installs whatever depends and makedepends in PKGBUILD lack.
     run env \
         "PKGDEST=$PACKAGE_DIR" \
         "SRCDEST=$SOURCE_DIR" \
@@ -1033,13 +967,6 @@ rollback_command() {
     clear_policy
     run sudo pacman -S kwin
     note "Repository rollback staged. Reboot or fully log out/in to start the restored compositor."
-}
-
-remove_command() {
-    confirm "Disable this experiment and reinstall repository KWin?"
-    clear_policy
-    run sudo pacman -S kwin
-    note "Repository KWin restoration staged. Reboot or fully log out/in."
 }
 
 # "game" is a passthrough, so its arguments belong to the wrapped title and must
@@ -1067,9 +994,11 @@ case $command in
     help|-h|--help) usage ;;
     status) (( $# == 0 )) || die "status takes no options"; status_command ;;
     install) install_command "$@" ;;
+    # Only reached with an option before "game"; the wrapped command gets
+    # every argument, so no option may be read here.
+    game) die "game takes no options before it; run: $0 game [--off] -- COMMAND" ;;
     enable) enable_command "$@" ;;
     esports) esports_command "$@" ;;
-    game) game_command "$@" ;;
     capture-on) capture_command 1 "$@" ;;
     capture-off) capture_command 0 "$@" ;;
     disable) (( $# == 0 )) || die "disable takes no options"; disable_policy ;;
@@ -1079,6 +1008,5 @@ case $command in
     color-test) (( $# == 0 )) || die "color-test takes no options"; "$ROOT/scripts/run_color_validation.sh" ;;
     build) build_command "$@" ;;
     rollback) (( $# == 0 )) || die "rollback takes no options"; rollback_command ;;
-    remove) (( $# == 0 )) || die "remove takes no options"; remove_command ;;
     *) die "unknown command: $command (run '$0 help')" ;;
 esac

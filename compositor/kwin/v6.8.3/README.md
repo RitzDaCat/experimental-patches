@@ -2,7 +2,7 @@
 
 An experimental KWin build that wakes the compositor later and more precisely,
 so a frame carries fresher input. KWin package 6.8.3-3.1, experiment revision
-33, Arch Linux.
+34, Arch Linux.
 
 Warning: This replaces a core desktop component. Do not install it without a rollback
 path you have tested. `install.sh` refuses to run unless a signed stock `kwin`
@@ -21,10 +21,11 @@ project replaces that allowance with a reserve learned per output and per
 presentation path, so the compositor stops overshooting and can be scheduled
 later.
 
-Revision 32 is on KWin 6.8.3-3. It builds and its patched-path tests pass.
-It ran on the development machine on 2026-11-25, where one session ended in
-a hard freeze whose cause is not yet known; the last validated release is
-revision 25 on KWin 6.7.5 (`artifacts/RELEASE`).
+Revision 34 is on KWin 6.8.3-3.1. It carries the compositor patches of
+revision 33 unchanged; the pacman hook and the tools changed. Revision 33
+builds and its patched-path tests pass. Neither has run in a desktop
+session; the last validated release is revision 25 on KWin 6.7.5
+(`artifacts/RELEASE`).
 
 It is a research package, not a general KWin performance preset.
 
@@ -49,7 +50,7 @@ plan to close the measurement gap is in
 The full tester path -- install, verify, activate globally or per game, run a
 fair comparison, report, recover -- is in [TESTING.md](TESTING.md).
 
-Read-only checks first. Neither changes system state.
+A read-only look at the machine first. It changes no system state.
 
 ```bash
 ./bin/kwin-latencyctl status
@@ -57,7 +58,8 @@ Read-only checks first. Neither changes system state.
 ```
 
 Build and install. The guided script runs the preflight safety checks, the
-build, and the install in one pass. A Wayland compositor cannot be replaced in
+build, and the install in one pass, and `makepkg` installs the build
+dependencies that are missing. A Wayland compositor cannot be replaced in
 place, so a reboot or a full logout follows.
 
 ```bash
@@ -107,13 +109,6 @@ sets it. And
 Flatpak Steam cannot see `/usr/bin` or the host `kwinrc`, so the wrapper works
 from native Steam only. On Flatpak, prefix it with `flatpak-spawn --host`.
 
-The opposite direction also works. In a session that opted in with `enable`,
-force stock policy for one game:
-
-```text
-kwin-latency-game --off -- %command%
-```
-
 From a repo checkout without the installed package, the same wrapper runs as
 `./bin/kwin-latencyctl game -- COMMAND`.
 
@@ -127,17 +122,18 @@ which paces the game process itself; see
 Three exits, deliberately distinct.
 
 ```bash
-./bin/kwin-latencyctl disable    # stock policy values, live on revision 22
+./bin/kwin-latencyctl disable    # stock policy values, live immediately
 ./bin/kwin-latencyctl rollback   # restore signed repository KWin (reboot)
-./bin/kwin-latencyctl remove     # reinstall repository KWin (reboot)
 ```
 
 If the desktop will not start at all, switch to a text console with
 `Ctrl+Alt+F3`, log in, and run:
 
 ```bash
-sudo pacman -U "$(ls -t /var/cache/pacman/pkg/kwin-[0-9]*.pkg.tar.zst | head -n 1)"
+sudo pacman -U "$(ls -t /var/cache/pacman/pkg/kwin-[0-9]*.pkg.tar.* | grep -v '\.sig$' | head -n 1)"
 ```
+
+If `pacman-conf CacheDir` names another directory, use that one instead.
 
 Then reboot. The `kwin-[0-9]*` pattern matters: a bare `kwin-*` also matches
 `kwin-x11` and every older cached version at once, and pacman then fails on
@@ -155,7 +151,7 @@ Run it from the repository root, or prefix the path with wherever you cloned the
 
 ## What this project changes
 
-Twenty-one behaviours across twenty-four patches, in `patches/` order. Patch
+The behaviours below, in `patches/` order. Patch
 numbers are stable IDs: 0001/0002 (the timerfd wakeup) are part of KWin 6.8,
 0013 is obsolete in 6.8, and 0015 waits for a benchmark on 6.8. 0025 moves the
 kernel gate and the runtime policy into one module and changes no behaviour.
@@ -250,7 +246,7 @@ Colour pipeline and direct scanout
     composited after all waits for it on the GPU. The display never waits on
     an unsignaled fence, and fixed refresh keeps the stock path. While it
     tears or runs VRR, the commit thread sleeps on the fences instead of
-    checking every 50 µs. kwinrc key `EarlyBufferApply`; boot-time default
+    checking every 50 us. kwinrc key `EarlyBufferApply`; boot-time default
     `KWIN_EARLY_BUFFER_APPLY=1`.
 
 Observation
@@ -298,6 +294,9 @@ off. Turning it off and on, per game or per session, applies live through
 | Per-output, per-path wake reserve | Adaptive | Stock fixed 1 ms allowance |
 | Adaptive per-path render budget | Adaptive | Stock prediction |
 | VRR unrelated-damage fallback | Cadence aligned; foreground damage stays immediate | Stock 30 Hz fallback |
+| DRM commit allowance | Learned from page-flip outcomes, stock as the ceiling | Stock vblank time plus 1 ms |
+| Tearing while another plane updates | Decided per commit; frames that touch only the game's plane tear | Stock: no tearing while the cursor plane is in use |
+| Early buffer apply | A directly scanned-out tearing or VRR surface is applied on commit | Stock: applied at the next composite cycle |
 | DRM plane colour pipelines | Off unless `KWIN_DRM_USE_COLOR_PIPELINE=1` (stock switch) | Off unless `KWIN_DRM_USE_COLOR_PIPELINE=1` |
 | Bounded compositor, DRM, and input capture | Disabled unless staged with `--capture` | Disabled |
 
@@ -315,9 +314,8 @@ Two conditions must both hold before any policy value changes:
    `kwinrc`, which defaults to the boot-time `KWIN_LATENCY_EXPERIMENT`, itself
    on unless set to `0`.
 
-A kernel mismatch uses stock KWin 6.8.3 behaviour throughout: the fixed
-scheduler allowance, stock render prediction, stock VRR fallback, and no
-experiment telemetry. `Enabled=false` keeps the stock policy values.
+A kernel mismatch uses stock KWin 6.8.3 behaviour for every row of the table
+above, and no experiment telemetry. `Enabled=false` keeps the stock policy values.
 
 That makes a differently versioned LTS or recovery kernel a fail-closed path. It
 does not replace the need to preserve a known-good KWin package.
@@ -328,8 +326,11 @@ Targets the official KWin 6.8.3 release tarball on an Arch-based Plasma system.
 Do not install it over a different KWin release; port and rebuild the patches
 instead, because internal render-loop APIs change.
 
-Requires `makepkg`, a working Arch build environment, Python 3, `patch`, and
-`bsdtar`. The PKGBUILD declares the KWin build dependencies.
+Building and installing requires `makepkg` with the `base-devel` group and
+`pacman-contrib` (for `checkupdates`). The PKGBUILD declares the KWin build
+dependencies, and `makepkg` installs the missing ones. The `test` command and
+the analyzers also need Python 3, `python-pytest`, `python-pytest-xdist`, and
+`curl`.
 
 The package uses the same pacman-visible version as its repository base, so future
 repository KWin updates remain eligible. See
@@ -374,7 +375,8 @@ adaptive render budget to its active mode:
 ./bin/kwin-latencyctl test
 ```
 
-`test` changes no system state. It runs the controller and analyzer tests,
+`test` needs the package `build` or `install.sh` produced, so it fails on a
+fresh clone. It changes no system state. It runs the controller and analyzer tests,
 checks the generated graphs, verifies the official archive SHA-256, reapplies
 the patch series from the PKGBUILD source list, byte-compares the patched
 overlay (every file the series touches), and
@@ -420,13 +422,13 @@ archive hash, the file boundary, and the comparison commands.
 |-- bin/          Lifecycle command and the per-game Steam wrapper
 |-- patches/      Patch series in PKGBUILD order
 |-- models/       Executable timing reference models
-|-- tools/        Offline analyzers, replay, benchmarks, and bounded probes
+|-- tools/        Offline analyzers and bounded probes
 |-- scripts/      Provenance and graph verification
 |-- tests/        Deterministic policy and lifecycle tests
+|-- packaging/    Pacman hooks the package installs
 |-- reference/    Patched overlay; pristine trees are re-vendored locally
 |-- docs/         Design, audit, graph data, and SVGs
 |-- bench/        Observer-cost microbenchmark
-|-- config/       Minimal generated-profile reference
 |-- artifacts/    Ignored packages, sources, and test snapshots
 |-- Makefile      Short aliases for lifecycle commands
 `-- PKGBUILD      Arch package recipe
@@ -465,7 +467,6 @@ Colour pipeline and NVIDIA
 | [HDR_SDR_COLOR_PIPELINE_AUDIT](docs/HDR_SDR_COLOR_PIPELINE_AUDIT.md) | HDR/SDR math reconstruction and the inverse-sRGB defect |
 | [NVIDIA_FENCE_AND_COMMIT_QUEUE](docs/NVIDIA_FENCE_AND_COMMIT_QUEUE.md) | Explicit-fence workaround and outstanding-commit queue |
 | [NVIDIA_SDR_HDR_DIRECT_SCANOUT_UPSTREAM_REPORT](docs/NVIDIA_SDR_HDR_DIRECT_SCANOUT_UPSTREAM_REPORT_2026-07-22.md) | Reproduction, matcher failure, upstream relationship |
-| [PURPLE_TINT_COLOR_PIPELINE_REVIEW](docs/PURPLE_TINT_COLOR_PIPELINE_REVIEW_2026-08-08.md) | Negative visual result and ranked colour-error hypotheses |
 
 Input, observation, incidents
 
@@ -484,15 +485,8 @@ updated afterwards.
 | Document | Covers |
 | --- | --- |
 | [WHOLE_SYSTEM_LATENCY_RESEARCH](docs/WHOLE_SYSTEM_LATENCY_RESEARCH_2026-08-23.md) | Ranked latency levers across games, browsers, and the OS |
-| [DIRECT_SCANOUT_NVIDIA_INVESTIGATION](docs/DIRECT_SCANOUT_NVIDIA_INVESTIGATION_2026-08-23.md) | Earlier purple tint theory and the patch 0021 live test; superseded by revision 30 |
 | [END_TO_END_INTERACTIVE_PIPELINE](docs/END_TO_END_INTERACTIVE_PIPELINE.md) | Early whole-pipeline latency and efficiency policy |
-| [PATCH_REVIEW_6.7.4](docs/PATCH_REVIEW_6.7.4_2026-08-06.md) | Patches 0001-0018 checked against KWin 6.7.4 |
-| [PATCH_REVIEW_0021](docs/PATCH_REVIEW_0021_2026-08-27.md) | Review of the selectable CSC PQ scale patch, removed in revision 30 |
-| [PATCH_REVIEW_6.8](docs/PATCH_REVIEW_6.8_2026-10-07.md) | Upstream status of each patch against KWin 6.8 and the rebase plan |
-| [CODE_REVIEW](docs/CODE_REVIEW_2026-08-07.md) | Findings from a full-tree review and their disposition |
 | [HARDENING_FLAG_COST](docs/HARDENING_FLAG_COST_2026-08-07.md) | Runtime cost of the Arch hardening compiler flags |
-| [REVISION_14_TEST_PROTOCOL](docs/REVISION_14_TEST_PROTOCOL.md) | HDR direct-scanout test protocol, superseded |
-| [REVISION_15_TEST_PROTOCOL](docs/REVISION_15_TEST_PROTOCOL.md) | Corrected capture test protocol, superseded |
 | [GOXLR_AUDIO_EFFICIENCY](docs/GOXLR_AUDIO_EFFICIENCY.md) | Unrelated audio-capture candidate; now in [audio/goxlr-utility](../../../audio/goxlr-utility/v1.2.4/) |
 
 ## Reporting a result

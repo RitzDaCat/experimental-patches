@@ -1,0 +1,17 @@
+#!/usr/bin/env python3
+"""Run every feature's tests.
+
+usage: scripts/test-full [PYTEST-ARGS...]
+
+Run once before a merge to main or a release; day to day, scripts/test-changed
+runs only what a change touched.
+"""
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tests"))
+import suite  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(suite.run(None, sys.argv[1:]))

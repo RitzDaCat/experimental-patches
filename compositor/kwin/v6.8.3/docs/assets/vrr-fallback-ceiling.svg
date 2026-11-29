@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="960" height="430" viewBox="0 0 960 430" role="img" aria-labelledby="title desc">
 <title id="title">Stock versus cadence-derived VRR repaint fallback ceiling</title>
-<desc id="desc">Stock KWin uses a 33.33 millisecond fallback. On a 240 hertz output, the candidate ceiling follows measured foreground cadence down to the 4.17 millisecond physical output interval. Foreground game damage remains immediate in both designs.</desc>
+<desc id="desc">Stock KWin uses a 33 millisecond fallback. On a 240 hertz output, the candidate ceiling follows measured foreground cadence down to the 4.17 millisecond physical output interval. Foreground game damage remains immediate in both designs.</desc>
 <style>
     .bg { fill: #ffffff; }
     .text { fill: #1f2328; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }

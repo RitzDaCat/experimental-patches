@@ -7,7 +7,6 @@
 /artifacts/sources/*
 /artifacts/results/*
 /artifacts/build/*
-/artifacts/observer-bench/
 # Stock-package stash for offline recovery; machine-local by nature.
 /artifacts/rollback/
 !/artifacts/packages/.gitkeep

@@ -1,13 +1,16 @@
-#!/usr/bin/env python3
-
 import unittest
 
 from models.adaptive_margin import AdaptiveMarginController
+import pytest
+
+import support
+
+pytestmark = pytest.mark.feature("adaptive-margin", 34)
 
 
 class AdaptiveMarginControllerTest(unittest.TestCase):
     def setUp(self):
-        self.controller = AdaptiveMarginController()
+        self.controller = AdaptiveMarginController(1_000_000_000 // 240)
 
     def feed_window(self, path="vsync", values=None):
         values = values or [10_000] * self.controller.window_size
@@ -23,6 +26,19 @@ class AdaptiveMarginControllerTest(unittest.TestCase):
     # starts at the 1_000_000 ns stock allowance, so one clean window decays by
     # (1_000_000 - 16_276) // 4 = 245_931 ns to 754_069 ns.
     ONE_CLEAN_WINDOW_MARGIN_NS = 754_069
+
+    def test_constants_match_the_compositor(self):
+        # The model restates renderloop.cpp. A constant changed there alone
+        # leaves every other test here simulating a controller nobody runs.
+        controller = self.controller
+        self.assertEqual(controller.window_size,
+                         support.renderloop_constant("s_adaptiveMarginWindowSize"))
+        self.assertEqual(controller.external_stall_fallback_count,
+                         support.renderloop_constant("s_adaptiveExternalStallFallbackCount"))
+        for bound in ("Floor", "Guard", "Hysteresis", "Ceiling"):
+            self.assertEqual(getattr(controller, f"{bound.lower()}_ns"),
+                             support.renderloop_bound(f"adaptiveMargin{bound}", controller.refresh_ns),
+                             bound)
 
     def test_clean_windows_reduce_only_one_bounded_step(self):
         self.assertEqual(self.controller.ceiling_ns, 1_041_666)
@@ -97,6 +113,3 @@ class AdaptiveMarginControllerTest(unittest.TestCase):
             self.assertFalse(self.controller.sample("vsync", 10_000, eligible=False))
         self.assertEqual(self.controller.states["vsync"].sample_count, 0)
 
-
-if __name__ == "__main__":
-    unittest.main()

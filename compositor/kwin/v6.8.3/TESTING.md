@@ -14,13 +14,14 @@ as an improvement. The claims table is in
 ## Requirements
 
 - An Arch-based system whose repository KWin is 6.8.3, with Plasma on Wayland.
-- `makepkg`, Python 3, `pacman-contrib` (for `checkupdates`).
+- `makepkg` with the `base-devel` group, and `pacman-contrib` (for
+  `checkupdates`). `makepkg` installs the missing KWin build dependencies.
 - A tested way back: the install refuses to run without a stock `kwin` package
   in the pacman cache, and stashes a copy in `artifacts/rollback/`.
 
 ## Install
 
-Read-only checks first. Neither changes system state.
+A read-only look at the machine first. It changes no system state.
 
 ```bash
 ./bin/kwin-latencyctl status
@@ -100,6 +101,12 @@ Optional evidence to attach:
 ./bin/kwin-latencyctl snapshot mytest
 ```
 
+With capture staged (`capture-on`, then a fresh login), `trace mytest` also
+records a 10 second timing window, then samples every GPU for 10 seconds:
+amdgpu, i915, xe and nouveau from their sysfs files, NVIDIA with
+`nvidia-smi`. Its percentiles are nearest rank, so each p99 is a frame or
+event that really happened.
+
 Caution: Snapshots collect USB device lists, monitor EDID data, and package state.
 Those can carry device serial numbers and your hostname. Read the files and
 remove what you do not want public before attaching them.
@@ -117,15 +124,16 @@ Three exits, from mildest to full removal:
 ```bash
 ./bin/kwin-latencyctl disable    # stock policy values, live immediately
 ./bin/kwin-latencyctl rollback   # restore signed repository KWin (reboot)
-./bin/kwin-latencyctl remove     # reinstall repository KWin (reboot)
 ```
 
 If the desktop will not start at all: switch to a text console with
 `Ctrl+Alt+F3`, log in, and run:
 
 ```bash
-sudo pacman -U "$(ls -t /var/cache/pacman/pkg/kwin-[0-9]*.pkg.tar.zst | head -n 1)"
+sudo pacman -U "$(ls -t /var/cache/pacman/pkg/kwin-[0-9]*.pkg.tar.* | grep -v '\.sig$' | head -n 1)"
 ```
+
+If `pacman-conf CacheDir` names another directory, use that one instead.
 
 Then reboot. If the cache is empty, use the copy the installer stashed in the
 repo's `artifacts/rollback/` directory instead.

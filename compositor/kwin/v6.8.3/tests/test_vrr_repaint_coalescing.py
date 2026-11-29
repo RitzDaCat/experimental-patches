@@ -5,6 +5,9 @@ from models.vrr_repaint_coalescing import (
     decide_repaint,
     frame_interval_ns,
 )
+import pytest
+
+pytestmark = pytest.mark.feature("vrr-repaint-coalescing", 34)
 
 
 def decision(game_hz: float, output_hz: float = 240, **overrides):

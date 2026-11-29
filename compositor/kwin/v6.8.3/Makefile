@@ -1,4 +1,4 @@
-.PHONY: help status install enable esports disable test snapshot build rollback remove
+.PHONY: help status install enable esports disable test snapshot build rollback
 
 CTL := ./bin/kwin-latencyctl
 
@@ -32,5 +32,3 @@ build:
 rollback:
 	@$(CTL) rollback
 
-remove:
-	@$(CTL) remove

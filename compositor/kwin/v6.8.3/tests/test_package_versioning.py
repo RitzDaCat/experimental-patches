@@ -1,44 +1,32 @@
+import hashlib
 import shutil
-import subprocess
 import unittest
-from pathlib import Path
+import pytest
+
+import support
+
+pytestmark = pytest.mark.feature("package-versioning", 34)
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = support.ROOT
 
 
-class PackageVersioningTest(unittest.TestCase):
+class PackageVersioningTest(support.TestCase):
     def values(self):
         script = """
             source PKGBUILD
             printf '%s\n' "$pkgver-$pkgrel" "$_kwin_latency_revision"
         """
-        output = subprocess.run(
+        output = support.run(
             ["bash", "-c", script],
             cwd=ROOT,
             check=True,
-            text=True,
             capture_output=True,
         ).stdout.splitlines()
         return output[0], output[1]
 
-    def repository_version(self):
-        # The literal boundary went stale twice when CachyOS rebuilt KWin
-        # without touching the source, so read it from pacman instead.
-        output = subprocess.run(
-            ["pacman", "-Si", "kwin"],
-            check=True,
-            text=True,
-            capture_output=True,
-        ).stdout
-        return next(
-            line.split(":", 1)[1].strip()
-            for line in output.splitlines()
-            if line.startswith("Version")
-        )
-
     def future_versions(self, version):
-        # The base is a CachyOS rebuild (6.8.3-2.1) or, when CachyOS carries
+        # The base is a CachyOS rebuild (6.8.3-3.1) or, when CachyOS carries
         # none, the Arch package (6.8.3-3); a later release of either wins.
         pkgver, pkgrel = version.split("-", 1)
         distro, _, local = pkgrel.partition(".")
@@ -52,31 +40,16 @@ class PackageVersioningTest(unittest.TestCase):
             f"{major}.{minor + 1}.0-1{suffix}",
         )
 
-    def release_values(self):
-        values = {}
-        for line in (ROOT / "artifacts" / "RELEASE").read_text().splitlines():
-            if "=" in line and not line.startswith("#"):
-                key, value = line.split("=", 1)
-                values[key] = value
-        return values
-
     def test_source_revision_is_not_pacman_pkgrel(self):
         version, revision = self.values()
         self.assertRegex(version, r"^\d+\.\d+\.\d+-\d+(\.\d+)?$")
         self.assertGreater(int(revision), 0)
         self.assertNotIn(revision, version)
 
-    @unittest.skipUnless(shutil.which("pacman"), "pacman is required to read the repository version")
-    def test_candidate_matches_repository_version(self):
-        version, _ = self.values()
-        # Equal, never greater: the patched package must not outrank a later
-        # repository release during a normal system upgrade.
-        self.assertEqual(version, self.repository_version())
-
     @unittest.skipUnless(shutil.which("bsdtar"), "bsdtar is required to inspect the package")
     def test_promoted_revision_matches_source_and_candidate_package(self):
         _, source_revision = self.values()
-        release = self.release_values()
+        release = support.release_fields(ROOT)
         package = ROOT / "artifacts" / "packages" / release["CANDIDATE_PACKAGE"]
         if not package.is_file():
             # Built packages are deliberately not committed, so a fresh clone or
@@ -84,11 +57,10 @@ class PackageVersioningTest(unittest.TestCase):
             # below still runs; only the package pairing is unprovable here.
             self.assertGreaterEqual(int(source_revision), int(release["PROJECT_REVISION"]))
             self.skipTest(f"candidate package not built: {package.name}")
-        metadata = subprocess.run(
+        metadata = support.run(
             ["bsdtar", "-xOf", package, ".PKGINFO"],
             cwd=ROOT,
             check=True,
-            text=True,
             capture_output=True,
         ).stdout
         package_revision = next(
@@ -107,14 +79,30 @@ class PackageVersioningTest(unittest.TestCase):
     def test_future_repository_releases_supersede_candidate(self):
         version, _ = self.values()
         for future in self.future_versions(version):
-            result = subprocess.run(
+            result = support.run(
                 ["vercmp", version, future],
                 check=True,
-                text=True,
                 capture_output=True,
             )
             self.assertLess(int(result.stdout), 0, future)
 
+    # An edit to a packaging file without its PKGBUILD sum makes makepkg
+    # refuse every build, and CI's makepkg --nobuild is the first to see it.
+    def test_every_local_source_matches_its_pinned_sum(self):
+        script = """
+            startdir=$PWD
+            source PKGBUILD
+            for index in "${!source[@]}"; do
+                [[ ${source[index]} == file://* ]] || continue
+                path=${source[index]#file://$startdir/}
+                printf '%s %s\\n' "$path" "${sha256sums[index]}"
+            done
+        """
+        output = support.run(["bash", "-c", script], cwd=ROOT, check=True, capture_output=True).stdout
+        mismatched = []
+        for line in output.splitlines():
+            path, pinned = line.split()
+            if hashlib.sha256((ROOT / path).read_bytes()).hexdigest() != pinned:
+                mismatched.append(path)
+        self.assertEqual(mismatched, [])
 
-if __name__ == "__main__":
-    unittest.main()

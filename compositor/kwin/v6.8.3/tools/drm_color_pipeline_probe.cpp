@@ -7,7 +7,6 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
-#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -19,7 +18,6 @@
 #include <string>
 #include <unordered_set>
 #include <unistd.h>
-#include <vector>
 
 namespace
 {
@@ -37,7 +35,8 @@ struct LutComponent32
 
 struct Options
 {
-    std::string device = "/dev/dri/card1";
+    // Required: card numbering depends on probe order, so no card is a default.
+    std::string device;
     std::optional<std::filesystem::path> blobDirectory;
 };
 
@@ -397,9 +396,13 @@ Options parseOptions(int argc, char **argv)
         } else if (!argument.starts_with("-")) {
             options.device = argument;
         } else {
-            std::fprintf(stderr, "usage: %s [--device PATH] [--blob-dir DIRECTORY]\n", argv[0]);
-            std::exit(64);
+            options.device.clear();
+            break;
         }
+    }
+    if (options.device.empty()) {
+        std::fprintf(stderr, "usage: %s --device /dev/dri/cardN [--blob-dir DIRECTORY]\n", argv[0]);
+        std::exit(64);
     }
     return options;
 }
@@ -420,11 +423,15 @@ int main(int argc, char **argv)
         std::printf("blob-directory: %s\n", options.blobDirectory->c_str());
     }
     if (setCapability(fd, DRM_CLIENT_CAP_UNIVERSAL_PLANES, "universal-planes") != 0
-        || setCapability(fd, DRM_CLIENT_CAP_ATOMIC, "atomic") != 0
-        || setCapability(fd, DRM_CLIENT_CAP_PLANE_COLOR_PIPELINE, "plane-color-pipeline") != 0) {
+        || setCapability(fd, DRM_CLIENT_CAP_ATOMIC, "atomic") != 0) {
         close(fd);
         return 2;
     }
+    /*
+     * A kernel or driver without plane colour pipelines still has the CRTC
+     * LUTs. Each plane then reports COLOR_PIPELINE as unavailable.
+     */
+    setCapability(fd, DRM_CLIENT_CAP_PLANE_COLOR_PIPELINE, "plane-color-pipeline");
 
     DrmPtr<drmModePlaneRes, drmModeFreePlaneResources> planes(
         drmModeGetPlaneResources(fd),

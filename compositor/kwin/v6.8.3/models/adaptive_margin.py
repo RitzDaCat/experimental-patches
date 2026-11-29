@@ -1,11 +1,8 @@
-#!/usr/bin/env python3
-
 """Executable reference model for the KWin adaptive wake-margin controller."""
 
 from dataclasses import dataclass, field
 
-
-PATHS = ("vsync", "adaptive-sync", "async", "adaptive-async")
+from models import PATHS
 
 
 @dataclass
@@ -20,7 +17,7 @@ class MarginState:
 
 @dataclass
 class AdaptiveMarginController:
-    refresh_ns: int = 1_000_000_000_000 // 240_000
+    refresh_ns: int
     window_size: int = 256
     external_stall_fallback_count: int = 2
     stock_margin_ns: int = 1_000_000
@@ -54,6 +51,9 @@ class AdaptiveMarginController:
     def reset(self):
         self.states = {path: MarginState(self.initial_ns) for path in PATHS}
 
+    def _target(self, value_ns: int):
+        return min(max(value_ns + self.guard_ns, self.floor_ns), self.ceiling_ns)
+
     def sample(self, path: str, lateness_ns: int, *, eligible: bool = True):
         if path not in self.states:
             raise ValueError(f"unknown presentation path: {path}")
@@ -73,7 +73,7 @@ class AdaptiveMarginController:
         elif lateness_ns > state.second_largest_ns:
             state.second_largest_ns = lateness_ns
 
-        repeated_tail_ns = min(max(state.second_largest_ns + self.guard_ns, self.floor_ns), self.ceiling_ns)
+        repeated_tail_ns = self._target(state.second_largest_ns)
         if repeated_tail_ns > state.margin_ns:
             state.margin_ns = repeated_tail_ns
 
@@ -83,7 +83,7 @@ class AdaptiveMarginController:
         if state.external_stalls >= self.external_stall_fallback_count:
             target_ns = self.ceiling_ns
         else:
-            target_ns = min(max(state.second_largest_ns + self.guard_ns, self.floor_ns), self.ceiling_ns)
+            target_ns = self._target(state.second_largest_ns)
 
         if target_ns > state.margin_ns:
             state.margin_ns = target_ns

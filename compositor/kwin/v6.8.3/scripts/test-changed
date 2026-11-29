@@ -1,0 +1,53 @@
+#!/usr/bin/env python3
+"""Run the tests of the features touched since origin/main.
+
+usage: scripts/test-changed [--feature NAME]... [PYTEST-ARGS...]
+
+Changed files are those in commits since the merge base with origin/main,
+edits not yet committed, and new untracked files. tests/features.toml maps
+them to features; a changed shared file runs every feature. Naming features
+with --feature runs those instead.
+"""
+
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tests"))
+import suite  # noqa: E402
+
+UPSTREAM = "origin/main"
+
+
+def git_lines(*args: str) -> list[str]:
+    output = subprocess.run(["git", *args], cwd=suite.ROOT, check=True,
+                            capture_output=True, text=True).stdout
+    return [line for line in output.splitlines() if line]
+
+
+def changed_paths() -> list[str]:
+    base = git_lines("merge-base", "HEAD", UPSTREAM)[0]
+    paths = set(git_lines("diff", "--name-only", base))
+    paths |= set(git_lines("ls-files", "--others", "--exclude-standard"))
+    return sorted(paths)
+
+
+def main() -> int:
+    if any(arg == "--feature" or arg.startswith("--feature=") for arg in sys.argv[1:]):
+        # The named features are passed through to pytest as they are.
+        return suite.run(set(), sys.argv[1:])
+    features, uncovered = suite.features_for(changed_paths())
+    if uncovered:
+        print("no feature covers: " + " ".join(uncovered), flush=True)
+    if features is None:
+        print("features: all (a shared test file changed)", flush=True)
+    elif not features:
+        print("features: none changed", flush=True)
+        return 0
+    else:
+        print("features: " + " ".join(sorted(features)), flush=True)
+    return suite.run(features, sys.argv[1:])
+
+
+if __name__ == "__main__":
+    sys.exit(main())

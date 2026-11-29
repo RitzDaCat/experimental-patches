@@ -11,13 +11,14 @@ from it by tens of ppm. KWin receives the timestamp truncated to microseconds.
 
 Capture, as a user in the wheel group with perf_event_paranoid <= -1:
 
-    irq=$(awk '/nvidia/ {print $1 + 0; exit}' /proc/interrupts)
+    card=card1    # the card driving the display, from /sys/class/drm
+    irq=$(cat /sys/class/drm/$card/device/irq)
     perf record -a -k CLOCK_MONOTONIC -o flip.data \
         -e irq:irq_handler_entry --filter "irq == $irq" \
         -e drm:drm_vblank_event_delivered -- sleep 20
     perf script --ns -i flip.data -F tid,time,event,trace > flip.txt
 
-Mode timings come from `modetest -M nvidia-drm -p`, CRTC section:
+Mode timings come from `modetest -D /dev/dri/$card -p`, CRTC section:
 
     analyze_flip_timing.py flip.txt --mode 0:4000,2429,2160,2332000 \
         --mode 1:2080,1124,1080,140250 [--csv events.csv]
@@ -26,11 +27,16 @@ Mode timings come from `modetest -M nvidia-drm -p`, CRTC section:
 import argparse
 import bisect
 import csv
-import math
 import re
-import statistics
 import sys
 from dataclasses import dataclass
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from tools.stats import nearest_rank  # noqa: E402
 
 LINE_PATTERN = re.compile(r"\s*\d+\s+(\d+)\.(\d{9}):\s+(\S+):(.*)")
 CRTC_PATTERN = re.compile(r"crtc=(\d+)")
@@ -111,7 +117,7 @@ def measured_frame_ps(events: list[int], nominal_ps: int) -> int:
             per_gap.append(gap_ps // frames)
     if not per_gap:
         raise ValueError("flip events are closer than one frame")
-    first_estimate = statistics.median_low(per_gap)
+    first_estimate = nearest_rank(sorted(per_gap), 0.5)
     span_ps = (events[-1] - events[0]) * PS_PER_NS
     return span_ps // round(span_ps / first_estimate)
 
@@ -135,8 +141,8 @@ def report(crtc: int, mode: ModeTiming, interrupts: list[int], events: list[int]
     print(f"  vblank: {mode.vblank_lines()} lines x {line_ps / PS_PER_NS:.1f} ns = {mode.vblank_lines() * line_ps / PS_PER_NS / 1000:.1f} us")
     print(f"  event phase spread: {phase_spread_ps(events, frame_ps) / PS_PER_NS / 1000:.1f} us")
     if gaps_ns:
-        p90 = gaps_ns[math.ceil(len(gaps_ns) * 9 / 10) - 1]
-        print(f"  interrupt to timestamp: min {gaps_ns[0]} ns, median {statistics.median_low(gaps_ns)} ns,"
+        p90 = nearest_rank(gaps_ns, 0.9)
+        print(f"  interrupt to timestamp: min {gaps_ns[0]} ns, median {nearest_rank(gaps_ns, 0.5)} ns,"
               f" p90 {p90} ns, max {gaps_ns[-1]} ns ({len(gaps_ns)} events, {skipped} without an earlier interrupt)")
 
 

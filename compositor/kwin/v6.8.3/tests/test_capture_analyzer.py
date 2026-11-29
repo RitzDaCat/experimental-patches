@@ -1,19 +1,24 @@
 import csv
-import importlib.util
 import json
 import os
 import re
-import subprocess
+import sys
 import tempfile
-import unittest
 from pathlib import Path
+import pytest
+
+import support
+from tools import analyze_capture
+
+pytestmark = pytest.mark.feature("capture-analyzer", 34)
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = support.ROOT
 ANALYZER = ROOT / "tools" / "analyze_capture.py"
 
 
 OVERLAY = ROOT / "reference" / "patched-overlay" / "src" / "core"
+DRM_OVERLAY = ROOT / "reference" / "patched-overlay" / "src" / "backends" / "drm"
 
 
 def enum_codes(header: Path, name: str) -> dict[int, str]:
@@ -27,25 +32,18 @@ def squashed(table: dict[int, str]) -> dict[int, str]:
     return {code: label.replace("_", "") for code, label in table.items()}
 
 
-class CaptureAnalyzerTest(unittest.TestCase):
+class CaptureAnalyzerTest(support.TestCase):
     def test_reason_tables_match_compositor_enums(self):
         # A code the compositor writes but the analyzer lacks is reported as
         # unknown_<n>; 6.8 added two scanout reasons that way.
-        spec = importlib.util.spec_from_file_location("analyze_capture", ANALYZER)
-        analyzer = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(analyzer)
-        self.assertEqual(squashed(analyzer.DIRECT_SCANOUT_REASONS),
+        self.assertEqual(squashed(analyze_capture.DIRECT_SCANOUT_REASONS),
                          enum_codes(OVERLAY / "renderbackend.h", "DirectScanoutTelemetryReason"))
-        self.assertEqual(squashed(analyzer.REPAINT_DECISIONS),
+        self.assertEqual(squashed(analyze_capture.REPAINT_DECISIONS),
                          enum_codes(OVERLAY / "renderloop_p.h", "RepaintTelemetryDecision"))
 
     def test_revision15_flushes_each_output_by_its_own_row_count(self):
-        renderloop = (
-            ROOT / "reference" / "patched-overlay" / "src" / "core" / "renderloop.cpp"
-        ).read_text()
-        private_header = (
-            ROOT / "reference" / "patched-overlay" / "src" / "core" / "renderloop_p.h"
-        ).read_text()
+        renderloop = (OVERLAY / "renderloop.cpp").read_text()
+        private_header = (OVERLAY / "renderloop_p.h").read_text()
         self.assertIn("++latencyRowsSinceFlush == 256", renderloop)
         self.assertIn("uint64_t latencyRowsSinceFlush = 0;", private_header)
         self.assertNotIn("frameTelemetry.frameSequence % 256", renderloop)
@@ -76,9 +74,9 @@ class CaptureAnalyzerTest(unittest.TestCase):
                 writer.writerow({"success": 1, "vrr": 1, "ioctl_ns": 6000,
                                  "queue_age_ns": 7000, "callback_after_submit_ns": 8000,
                                  "readiness_retries": 2, "queue_depth": 1})
-            result = subprocess.run(
-                ["python3", str(ANALYZER), str(Path(directory))],
-                check=True, text=True, capture_output=True,
+            result = support.run(
+                [sys.executable, str(ANALYZER), str(Path(directory))],
+                check=True, capture_output=True,
             )
             self.assertIn("accepted", result.stdout)
             self.assertIn("IOCTL p50/p95/p99", result.stdout)
@@ -111,11 +109,12 @@ class CaptureAnalyzerTest(unittest.TestCase):
                                  "raw render duration": 20000, "presentation test duration": 4000,
                                  "present queue duration": 5000, "direct scanout reason": 1,
                                  "repaint decision": 1, "presentation fallbacks": 0})
-            result = subprocess.run(
-                ["python3", str(ANALYZER), str(Path(directory)), "--json"],
-                check=True, text=True, capture_output=True,
+            summary = Path(directory) / "summary.json"
+            support.run(
+                [sys.executable, str(ANALYZER), str(Path(directory)), "--json", str(summary)],
+                check=True, capture_output=True,
             )
-            report = json.loads(result.stdout)
+            report = json.loads(summary.read_text())
             compositor_report = report["compositor"][0]
             self.assertEqual(compositor_report["sampled_frames"], 3)
             self.assertEqual(compositor_report["wake_samples"], 2)
@@ -139,9 +138,9 @@ class CaptureAnalyzerTest(unittest.TestCase):
                 writer.writeheader()
                 writer.writerow({"actual wake timestamp": 1, "direct scanout reason": 12})
                 writer.writerow({"actual wake timestamp": 2, "direct scanout reason": 13})
-            result = subprocess.run(
-                ["python3", str(ANALYZER), str(Path(directory))],
-                check=True, text=True, capture_output=True,
+            result = support.run(
+                [sys.executable, str(ANALYZER), str(Path(directory))],
+                check=True, capture_output=True,
             )
             self.assertIn("shadow_buffer_required", result.stdout)
             self.assertIn("color_pipeline_unsupported", result.stdout)
@@ -164,9 +163,9 @@ class CaptureAnalyzerTest(unittest.TestCase):
                 writer.writeheader()
                 writer.writerow({"actual wake timestamp": 105000000000, "direct scanout reason": 13})
             os.utime(compositor, (850, 850))
-            result = subprocess.run(
-                ["python3", str(ANALYZER), str(capture)],
-                check=True, text=True, capture_output=True,
+            result = support.run(
+                [sys.executable, str(ANALYZER), str(capture)],
+                check=True, capture_output=True,
             )
             self.assertIn("Rejected stale KWin telemetry", result.stdout)
             self.assertIn("No valid KWin telemetry", result.stdout)
@@ -246,9 +245,9 @@ class CaptureAnalyzerTest(unittest.TestCase):
                 "\tmonotonic_raw_ns\tboottime_ns\n"
                 "start\t0\t1\t190\t210\t20\t200\t1200\t202\t198\t203\n"
             )
-            result = subprocess.run(
-                ["python3", str(ANALYZER), str(capture)],
-                check=True, text=True, capture_output=True,
+            result = support.run(
+                [sys.executable, str(ANALYZER), str(capture)],
+                check=True, capture_output=True,
             )
             self.assertIn("Exact frame IDs / window flush proven: yes / yes", result.stdout)
             self.assertIn("Window selector / post-window rows: completion callback timestamp / 1", result.stdout)
@@ -261,12 +260,8 @@ class CaptureAnalyzerTest(unittest.TestCase):
         # read as zero it would count as a fence that signaled at boot. The
         # columns come from the compositor's own header, so a renamed column
         # fails here instead of reporting n/a.
-        source = (ROOT / "reference" / "patched-overlay" / "src" / "backends" / "drm"
-                  / "drm_commit_thread.cpp").read_text()
+        source = (DRM_OVERLAY / "drm_commit_thread.cpp").read_text()
         header = re.search(r'<< "(sequence,[a-z_,]+)\\n";', source).group(1).split(",")
-        spec = importlib.util.spec_from_file_location("analyze_capture", ANALYZER)
-        analyzer = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(analyzer)
         with tempfile.TemporaryDirectory() as directory:
             drm = Path(directory) / "kwin drm timing DP-1.csv"
             with drm.open("w", newline="") as output:
@@ -276,7 +271,7 @@ class CaptureAnalyzerTest(unittest.TestCase):
                                  "success": 1, "buffer_ready_ns": 300})
                 writer.writerow({"sequence": 2, "submit_start_ns": 1400, "pageflip_timestamp_ns": 1800,
                                  "success": 1, "buffer_ready_ns": ""})
-            result = analyzer.analyze_drm(drm, None)
+            result = analyze_capture.analyze_drm(drm, None)
         self.assertEqual(result["buffer_ready_to_submit"]["count"], 1)
         self.assertEqual(result["buffer_ready_to_submit"]["p50_ns"], 100)
         self.assertEqual(result["buffer_ready_to_pageflip"]["p50_ns"], 500)
@@ -301,9 +296,9 @@ class CaptureAnalyzerTest(unittest.TestCase):
                     "completion callback timestamp": 800,
                     "pageflip timestamp": 750,
                 })
-            result = subprocess.run(
-                ["python3", str(ANALYZER), str(capture)],
-                check=True, text=True, capture_output=True,
+            result = support.run(
+                [sys.executable, str(ANALYZER), str(capture)],
+                check=True, capture_output=True,
             )
             self.assertIn("Exact frame IDs / window flush proven: yes / no", result.stdout)
             self.assertIn("buffered tail reached disk", result.stdout)
@@ -334,9 +329,9 @@ class CaptureAnalyzerTest(unittest.TestCase):
                     "submit_start_ns": 400,
                     "pageflip_timestamp_ns": 801,
                 })
-            result = subprocess.run(
-                ["python3", str(ANALYZER), str(capture)],
-                check=True, text=True, capture_output=True,
+            result = support.run(
+                [sys.executable, str(ANALYZER), str(capture)],
+                check=True, capture_output=True,
             )
             self.assertIn("0 / 1 / 1 (0.00% coverage)", result.stdout)
             self.assertIn("did not join to a DRM record", result.stdout)
@@ -354,14 +349,11 @@ class CaptureAnalyzerTest(unittest.TestCase):
                 "residual_inverse_scaling=0\n"
                 "requested_pipeline=x\nend_record\n"
             )
-            result = subprocess.run(
-                ["python3", str(ANALYZER), str(Path(directory))],
-                check=True, text=True, capture_output=True,
+            result = support.run(
+                [sys.executable, str(ANALYZER), str(Path(directory))],
+                check=True, capture_output=True,
             )
             self.assertIn("Color telemetry: kwin color pipeline.log", result.stdout)
             self.assertIn("Duration p50/p95/p99/max: 120 ns", result.stdout)
             self.assertIn("Matched / residual inverse scaling: 1 / 0", result.stdout)
 
-
-if __name__ == "__main__":
-    unittest.main()

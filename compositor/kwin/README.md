@@ -2,7 +2,7 @@
 
 Current target: KWin 6.8.3-3. The series applies with no fuzz and the
 patched KWin compiles and passes its patched-path tests; no package has been
-built, installed or run yet (revision 33). See the
+built, installed or run yet (revision 34). See the
 [compatibility matrix](../../compatibility/).
 
 The complete [KWin 6.8.3 bundle](v6.8.3/) is included here: all 25 patches,

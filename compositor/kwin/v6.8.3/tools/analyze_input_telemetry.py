@@ -5,8 +5,14 @@
 import argparse
 import csv
 import json
-import math
+import sys
 from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from tools.stats import nearest_rank_index  # noqa: E402
 
 
 SCHEMA_VERSIONS = (1, 2)
@@ -80,7 +86,7 @@ def percentile_upper_us(distribution, percentile):
     count = distribution["count"]
     if count == 0:
         return None
-    target = max(1, math.ceil(count * percentile / 100))
+    target = nearest_rank_index(count, percentile / 100) + 1
     cumulative = 0
     for bucket_count, (_, upper_us) in zip(distribution["histogram"], BUCKETS):
         cumulative += bucket_count
@@ -151,7 +157,7 @@ def summarize(rows):
 def _format_percentile(value, count):
     if count == 0:
         return "n/a"
-    return ">16000" if value is None else f"<={value:g}"
+    return f">{BUCKETS[-2][1]}" if value is None else f"<={value:g}"
 
 
 def format_text(summary):

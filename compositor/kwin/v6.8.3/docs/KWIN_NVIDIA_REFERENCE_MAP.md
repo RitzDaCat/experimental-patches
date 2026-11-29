@@ -407,13 +407,13 @@ This series' controllers run only when the kernel release matches and kwinrc
 | --- | --- | --- |
 | Wake margin | timer lateness (actual minus armed wake): second-largest plus a guard, per presentation mode, window 256; floor refresh/256, ceiling refresh/4 | `renderloop.cpp:259-373` (P04, P06, P18, P24) |
 | Render budget | raw render span without the stock 2 ms floor; floor refresh/64, ceiling 2 x refresh, window 128 | `renderloop.cpp:84-221` (P09) |
-| Commit allowance | whole DRM safety base from fixed-refresh page flip timestamps, hit or miss within interval/8; floor refresh/2048, ceiling stock | `drm_commit_thread.cpp:178-180`, `486-508`; `drm_safety_margin.cpp:16-62` (P26) |
+| Commit allowance | whole DRM safety base from fixed-refresh page flip timestamps, hit or miss within interval/8; floor refresh/2048, ceiling stock | `drm_commit_thread.cpp:553`, `589-606`; `drm_safety_margin.cpp:16-62` (P26) |
 | VRR repaint coalescing | defer non-driver damage to the game's cadence instead of 33.3 ms | `renderloop.cpp:228-238` (P10) |
 
 The stock DRM safety margin is a base of vblank time plus 1 ms (overridable
 with `KWIN_DRM_OVERRIDE_SAFETY_MARGIN`) plus an extra of up to
-min(3 ms, interval/2) learned from lateness (`drm_commit_thread.cpp:201-215`,
-`426-434`, U).
+min(3 ms, interval/2) learned from lateness (`drm_commit_thread.cpp:228-244`,
+`534`, U).
 
 ### 2.7 Compositor frame and DRM commit
 

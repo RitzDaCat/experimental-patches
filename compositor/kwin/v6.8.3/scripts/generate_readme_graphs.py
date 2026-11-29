@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 
-"""Generate deterministic, theme-aware SVG charts used by the GitHub README."""
+"""Generate the deterministic, theme-aware SVG charts in docs/assets."""
 
 import argparse
 import html
@@ -18,6 +18,8 @@ from models.vrr_repaint_coalescing import STOCK_DELAY_NS, frame_interval_ns  # n
 
 ASSETS = ROOT / "docs" / "assets"
 METRICS = ROOT / "docs" / "data" / "readme-metrics.json"
+# The example display the controller and VRR graphs are drawn for.
+GRAPH_REFRESH_HZ = 240
 
 
 STYLE = """
@@ -78,7 +80,9 @@ def reserve_replay(metrics):
         width,
         height,
         "Fixed compositor reserve versus offline adaptive replay",
-        "The fixed reserve is 1000 microseconds. Offline replay settles at 160 microseconds for the primary trace and 231 microseconds for the secondary trace.",
+        f"The fixed reserve is {maximum} microseconds. Offline replay settles at "
+        f"{metrics['primary_replay_margin_us']} microseconds for the primary trace and "
+        f"{metrics['secondary_replay_margin_us']} microseconds for the secondary trace.",
     )
     out += [
         text_node(40, 42, "Compositor wake reserve", size=24, weight=500),
@@ -104,7 +108,7 @@ def reserve_replay(metrics):
 
 
 def controller_response():
-    controller = AdaptiveMarginController()
+    controller = AdaptiveMarginController(frame_interval_ns(GRAPH_REFRESH_HZ))
     state = controller.states["vsync"]
     sample = 0
     changes = [(sample, state.margin_ns / 1000)]
@@ -143,7 +147,7 @@ def controller_response():
         width,
         height,
         "Synthetic adaptive controller response",
-        "At 240 hertz, the refresh-relative reserve removes one quarter of excess after each clean 256-sample window, ignores one isolated 500 microsecond spike, and rises just above 400 microseconds after a repeated tail.",
+        f"At {GRAPH_REFRESH_HZ} hertz, the refresh-relative reserve removes one quarter of excess after each clean 256-sample window, ignores one isolated 500 microsecond spike, and rises just above 400 microseconds after a repeated tail.",
     )
     out += [
         text_node(40, 42, "Adaptive controller response", size=24, weight=500),
@@ -193,7 +197,7 @@ def scheduling_opportunity(metrics):
         width,
         height,
         "Estimated scheduling opportunity relative to frame intervals",
-        "The estimated 1340 microsecond scheduling opportunity combines a theoretical 500 microsecond timer quantization mean and an 840 microsecond offline adaptive replay reduction. It is shown against 2083 and 4167 microsecond frame intervals.",
+        f"The estimated {combined} microsecond scheduling opportunity combines a theoretical {timer} microsecond timer quantization mean and an {adaptive} microsecond offline adaptive replay reduction. It is shown against {metrics['game_480fps_interval_us']} and {metrics['display_240hz_interval_us']} microsecond frame intervals.",
     )
     out += [
         text_node(40, 42, "Scheduling opportunity and frame intervals", size=24, weight=500),
@@ -212,8 +216,8 @@ def scheduling_opportunity(metrics):
             adaptive_width = plot_width * adaptive / maximum
             out.append(f'<rect class="timer" x="{left}" y="{y}" width="{timer_width:.1f}" height="34" rx="4"/>')
             out.append(f'<rect class="adaptive" x="{left + timer_width:.1f}" y="{y}" width="{adaptive_width:.1f}" height="34" rx="4"/>')
-            out.append(text_node(left + timer_width / 2, y + 22, "500", size=12, anchor="middle", weight=500))
-            out.append(text_node(left + timer_width + adaptive_width / 2, y + 22, "840", size=12, anchor="middle", weight=500))
+            out.append(text_node(left + timer_width / 2, y + 22, timer, size=12, anchor="middle", weight=500))
+            out.append(text_node(left + timer_width + adaptive_width / 2, y + 22, adaptive, size=12, anchor="middle", weight=500))
         else:
             out.append(f'<rect class="frame" x="{left}" y="{y}" width="{plot_width * value / maximum:.1f}" height="34" rx="4"/>')
         out.append(text_node(left + plot_width * value / maximum + 10, y + 22, f"{value / 1000:.2f} ms", size=13, weight=500))
@@ -226,11 +230,8 @@ def scheduling_opportunity(metrics):
 
 def vrr_fallback_ceiling():
     rates = [30, 60, 120, 144, 240, 360, 480]
-    output_interval_ms = frame_interval_ns(240) / 1_000_000
-    # Not frame_interval_ns(30). Stock KWin's fallback is
-    # `constexpr std::chrono::milliseconds stockDelay = 1'000ms / 30` --
-    # integer millisecond division, so 33.00 ms, not 1e9/30 = 33.33 ms.
-    # Plotting 33.33 overstated the stock baseline this patch improves on.
+    output_interval_ms = frame_interval_ns(GRAPH_REFRESH_HZ) / 1_000_000
+    # Not frame_interval_ns(30): see STOCK_DELAY_NS for why it is 33.00 ms.
     stock_ms = STOCK_DELAY_NS / 1_000_000
     candidate = [max(frame_interval_ns(rate) / 1_000_000, output_interval_ms) for rate in rates]
 
@@ -249,11 +250,14 @@ def vrr_fallback_ceiling():
         width,
         height,
         "Stock versus cadence-derived VRR repaint fallback ceiling",
-        "Stock KWin uses a 33.33 millisecond fallback. On a 240 hertz output, the candidate ceiling follows measured foreground cadence down to the 4.17 millisecond physical output interval. Foreground game damage remains immediate in both designs.",
+        f"Stock KWin uses a {stock_ms:g} millisecond fallback. On a {GRAPH_REFRESH_HZ} hertz output, "
+        f"the candidate ceiling follows measured foreground cadence down to the "
+        f"{output_interval_ms:.2f} millisecond physical output interval. Foreground game "
+        f"damage remains immediate in both designs.",
     )
     out += [
         text_node(40, 42, "VRR unrelated-damage fallback ceiling", size=24, weight=500),
-        text_node(40, 70, "240 Hz output; actual foreground damage is immediate in both designs", css="muted", size=15),
+        text_node(40, 70, f"{GRAPH_REFRESH_HZ} Hz output; actual foreground damage is immediate in both designs", css="muted", size=15),
     ]
     for value in [0, 5, 10, 15, 20, 25, 30, 35]:
         y = px_y(value)
@@ -272,7 +276,7 @@ def vrr_fallback_ceiling():
         out.append(f'<circle class="adaptive" cx="{px_x(index):.1f}" cy="{px_y(value):.1f}" r="4"/>')
     out += [
         text_node(width - right - 5, px_y(stock_ms) - 10, f"Stock: {stock_ms:.2f} ms", css="muted", size=13, anchor="end", weight=500),
-        text_node(width - right - 5, px_y(candidate[-1]) - 10, "Candidate: 4.17 ms floor", size=13, anchor="end", weight=500),
+        text_node(width - right - 5, px_y(candidate[-1]) - 10, f"Candidate: {candidate[-1]:.2f} ms floor", size=13, anchor="end", weight=500),
         text_node(left + plot_width / 2, bottom + 58, "Measured active-surface cadence (FPS)", css="muted", size=13, anchor="middle"),
         f'<text class="muted" x="25" y="{(top + bottom) / 2:.1f}" font-size="13" text-anchor="middle" transform="rotate(-90 25 {(top + bottom) / 2:.1f})">Fallback ceiling (ms)</text>',
         text_node(40, height - 18, "Continuous game damage normally cancels either fallback before it expires; this targets stalls and transition tails.", css="muted", size=12),

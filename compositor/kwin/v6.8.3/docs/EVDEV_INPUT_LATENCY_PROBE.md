@@ -1,6 +1,6 @@
 # Evdev input-latency probe
 
-The current hardware and OS baseline on 2026-07-15 is already strong:
+The author's baseline on 2026-07-15 (one machine, measured with this probe):
 
 - Logitech X2 SUPERSTRIKE reports an active 8000 Hz profile.
 - The receiver is directly attached to USB controller `0000:0c:00.0` at 480 Mb/s.
@@ -13,22 +13,23 @@ The current hardware and OS baseline on 2026-07-15 is already strong:
 - KWin's libinput thread and main thread run as `SCHED_RR` priority 1.
 - The kernel is fully preemptible and configured at 1000 Hz.
 
-Run the non-grabbing evdev probe from a terminal, then continuously move the
-mouse in circles and click several times:
+Run the non-grabbing evdev probe from a terminal on any evdev device (mouse,
+keyboard, tablet, gamepad), then use the device continuously. Pick the device
+by path or by part of its name (`libinput list-devices` lists both):
 
 ```bash
-python3 tools/evdev_latency_probe.py --start-delay 5 --duration 15
+python3 tools/evdev_latency_probe.py --name "<device name>" --start-delay 5 --duration 15
 ```
 
-The probe applies the same exact-release gate as the compositor experiment and
-refuses to run on an LTS or upgraded kernel. It sets the evdev clock to
+It sets the evdev clock to
 `CLOCK_MONOTONIC`, then measures time from the kernel event timestamp to the
 diagnostic reader. It does not measure sensor, wireless, game-loop, GPU, scanout,
 or display latency.
 
 Linux evdev filters unchanged state. Therefore `SYN_REPORT` cadence is a changed-
 report cadence, not proof that the USB host sent a transaction on every poll.
-Continuous fast movement is required for a meaningful active-rate sample.
+Continuous use is required for a meaningful active-rate sample. Intervals are
+binned by the USB polling periods, 125 us doubled up to 16 ms.
 
 ## KWin source finding
 

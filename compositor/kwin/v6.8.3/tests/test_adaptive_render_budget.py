@@ -1,8 +1,11 @@
-#!/usr/bin/env python3
-
 import unittest
 
 from models.adaptive_render_budget import AdaptiveRenderBudgetController
+import pytest
+
+import support
+
+pytestmark = pytest.mark.feature("adaptive-render-budget", 34)
 
 
 class AdaptiveRenderBudgetControllerTest(unittest.TestCase):
@@ -13,6 +16,19 @@ class AdaptiveRenderBudgetControllerTest(unittest.TestCase):
     def warm(self, path="vsync", duration_ns=400_000):
         for _ in range(self.controller.window_size):
             self.assertTrue(self.controller.sample(path, duration_ns))
+
+    def test_constants_match_the_compositor(self):
+        # The model restates renderloop.cpp. A constant changed there alone
+        # leaves every other test here simulating a controller nobody runs.
+        controller = self.controller
+        self.assertEqual(controller.window_size,
+                         support.renderloop_constant("s_adaptiveRenderBudgetWindowSize"))
+        self.assertEqual(controller.emergency_frames,
+                         support.renderloop_constant("s_adaptiveRenderEmergencyFrames"))
+        for bound in ("Floor", "Guard", "Hysteresis", "Ceiling", "Bootstrap"):
+            self.assertEqual(getattr(controller, f"{bound.lower()}_ns"),
+                             support.renderloop_bound(f"renderBudget{bound}", controller.refresh_ns),
+                             bound)
 
     def test_bounds_scale_from_refresh_duration(self):
         sixty = AdaptiveRenderBudgetController(1_000_000_000 // 60)
@@ -80,7 +96,6 @@ class AdaptiveRenderBudgetControllerTest(unittest.TestCase):
         self.assertEqual(state.sample_count, 1)
 
     def test_direct_scanout_frames_clear_a_latched_emergency_budget(self):
-        # Regression for the BLOCKER in docs/CODE_REVIEW_2026-08-07.md section 2.
         # queryRenderTime() reports nothing on a fully direct-scanout frame. When
         # the zero-duration guard returned before ageing the emergency budget, one
         # spike latched renderPrediction() for as long as scanout continued, so the
@@ -114,6 +129,3 @@ class AdaptiveRenderBudgetControllerTest(unittest.TestCase):
         self.controller.reset()
         self.assertTrue(all(not state.warmed_up for state in self.controller.states.values()))
 
-
-if __name__ == "__main__":
-    unittest.main()

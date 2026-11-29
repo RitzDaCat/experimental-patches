@@ -1,11 +1,8 @@
-#!/usr/bin/env python3
-
 """Executable model for the gated per-path KWin render-budget controller."""
 
 from dataclasses import dataclass, field
 
-
-PATHS = ("vsync", "adaptive-sync", "async", "adaptive-async")
+from models import PATHS
 
 
 @dataclass

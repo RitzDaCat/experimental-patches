@@ -88,7 +88,8 @@ with KWin-side implementation (C4) this is the structural answer to
 ### C1: Direct scanout live discrimination (staged, ready)
 
 One logout, three states, protocol in
-`DIRECT_SCANOUT_NVIDIA_INVESTIGATION_2026-08-23.md` section 5. Removes the measured
+`DIRECT_SCANOUT_NVIDIA_INVESTIGATION_2026-08-23.md` section 5 (in this
+collection's Git history up to revision 33). Removes the measured
 291,623 ns p50 / 1,545,012 ns p95 DP-2 render stage for every fullscreen
 game on the HDR output.
 

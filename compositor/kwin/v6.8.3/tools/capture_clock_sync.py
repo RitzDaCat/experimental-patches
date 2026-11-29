@@ -41,12 +41,34 @@ def sample(label: str, sequence: int) -> str:
     )
 
 
+def window_keys(prefix: str) -> str:
+    # One read of every clock as key=value lines for a capture's window.txt,
+    # so a window edge costs one interpreter start instead of one per clock.
+    values = {name: time.clock_gettime_ns(clock_id) for name, clock_id in CLOCKS}
+    return "\n".join(
+        (
+            f"{prefix}_epoch_ns={values['realtime']}",
+            f"{prefix}_monotonic_ns={values['monotonic']}",
+            f"{prefix}_monotonic_raw_ns={values['monotonic_raw']}",
+            f"{prefix}_boottime_ns={values['boottime']}",
+        )
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("label")
     parser.add_argument("--samples", type=int, default=8)
     parser.add_argument("--header", action="store_true")
+    parser.add_argument(
+        "--window-keys",
+        action="store_true",
+        help="print LABEL_epoch_ns, LABEL_monotonic_ns, ... once and exit",
+    )
     args = parser.parse_args()
+    if args.window_keys:
+        print(window_keys(args.label))
+        return 0
     if args.samples < 1 or args.samples > 1024:
         parser.error("--samples must be in [1, 1024]")
     if args.header:

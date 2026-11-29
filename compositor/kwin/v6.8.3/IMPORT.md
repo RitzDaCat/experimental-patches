@@ -44,7 +44,14 @@ testUnsignaledReadFenceHoldsCommit and testReadFenceWaitNeedsAtomic, which
 `check()` runs; the built package is unchanged. Moved to the CachyOS
 6.8.3-3.1 base (`8ac49df8de29a6f9610305498128e2dbce99d6fa`) on 2026-11-27:
 CachyOS's x86-64-v4 rebuild of Arch's 6.8.3-3, with the same file list,
-dependencies and exported KWin symbols, so only pkgrel moves.
+dependencies and exported KWin symbols, so only pkgrel moves. Synced to
+revision 34 (`19ebad84eb99b721699c3c5228ebdc24dcc25a8b`) on 2026-11-28: the
+patches are unchanged. The pacman hook and `kwin-latencyctl` read the baked
+kernel release for every kernel naming, `install.sh` compares the package
+version with the repository before it builds and picks the rollback package
+by version, `trace` samples every GPU, and the tests moved to pytest. The
+superseded reviews, test protocols, replay tools and colour harness are
+removed.
 The files required to build, verify, install, activate, compare, capture and
 recover are included in this directory. The development repository is not a
 tester dependency.
@@ -67,13 +74,13 @@ Standalone adaptations:
   The installer still requires that equality at install time; future
   repository version changes need a recipe update before testing.
 - `kwin-latencyctl test --source-only` verifies the source/model/graph gates
-  without requiring an already-built package. Model tests use standard-library
-  unittest and do not create Python or pytest caches.
+  without requiring an already-built package. The tests need `python-pytest`
+  and `python-pytest-xdist` and run without a pytest cache.
 - Local package hashes start empty and are recorded by `install.sh` after a
   build. No author's binary packages, source archives or machine captures are
   included.
 - The observer microbenchmark's source is included; its helper writes only
-  to the ignored `artifacts/observer-bench/` folder.
+  to the ignored `artifacts/build/` folder.
 - `docs/KWIN_NVIDIA_REFERENCE_MAP.md` names the author's development tree
   instead of its local path. The hardware dumps it cites under
   `docs/data/nvidia-620.73.04/` are machine captures and are not included,

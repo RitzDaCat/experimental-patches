@@ -5,15 +5,13 @@ set -euo pipefail
 
 project_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 
-# Derive the version from PKGBUILD instead of hardcoding it. A 6.7.3 literal here
-# meant this script kept printing "reference verification passed" while PKGBUILD
-# built 6.7.4 -- the 18-patch chain was only ever proven against a tree nobody
-# installs. Reading pkgver and the tarball hash from PKGBUILD ties the proof to
-# the artifact. Sourcing matches how tests/test_package_versioning.py reads it.
-eval "$(bash -c 'source "$1"/PKGBUILD; printf "pkgver=%s\nexpected_archive_sha=%s\n" \
-    "$pkgver" "${sha256sums[0]}"' _ "$project_root")"
-[[ -n ${pkgver-} && -n ${expected_archive_sha-} ]] \
-    || { printf 'could not read pkgver/sha256sums from PKGBUILD\n' >&2; exit 1; }
+# Read pkgver and the tarball hash from PKGBUILD, never a literal: a literal
+# keeps passing against a release nobody installs once PKGBUILD moves on.
+# Sourcing matches how tests/test_package_versioning.py reads it.
+eval "$(bash -c 'source "$1"/PKGBUILD; printf "pkgver=%q\nexpected_archive_sha=%q\narchive_url=%q\n" \
+    "$pkgver" "${sha256sums[0]}" "${source[0]}"' _ "$project_root")"
+[[ -n ${pkgver-} && -n ${expected_archive_sha-} && -n ${archive_url-} ]] \
+    || { printf 'could not read pkgver, source or sha256sums from PKGBUILD\n' >&2; exit 1; }
 
 # The series is the PKGBUILD source list, in its order, so this proof cannot
 # drift from what makepkg applies.
@@ -30,14 +28,13 @@ mapfile -t distribution_patches < <(bash -c 'source "$1"/PKGBUILD; for i in "${!
     printf "%s %s %s\n" "$name" "$url" "${sha256sums[i]}"; done' _ "$project_root")
 
 archive="$project_root/artifacts/sources/kwin-$pkgver.tar.xz"
-archive_url="https://download.kde.org/stable/plasma/$pkgver/kwin-$pkgver.tar.xz"
 upstream="$project_root/reference/upstream/kwin-$pkgver"
 overlay="$project_root/reference/patched-overlay"
 
 # The vendored pristine tree is optional. Every proof below runs against the
 # tree extracted from the archive whose SHA-256 already matched PKGBUILD, so a
-# local copy only re-proves that the copy equals that archive. It is 55 MB and
-# 3245 files, which is why it is not carried in Git. Check it when it is here
+# local copy only re-proves that the copy equals that archive. It is about
+# 55 MB, which is why it is not carried in Git. Check it when it is here
 # and skip it when it is not; never verify a tree vendored for another release.
 verify_vendored_tree=0
 if [[ -d $upstream ]]; then
@@ -65,7 +62,10 @@ clean="$workdir/kwin-$pkgver"
 pristine_file_count=$(find "$clean" -type f | wc -l)
 
 if (( verify_vendored_tree )); then
-    diff -qr "$clean" "$upstream" >/dev/null
+    if ! diff -qr "$clean" "$upstream" >&2; then
+        printf 'vendored tree %s differs from the release archive\n' "$upstream" >&2
+        exit 1
+    fi
 fi
 
 distribution_files=()
