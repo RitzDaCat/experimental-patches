@@ -14,8 +14,8 @@ using namespace std::chrono_literals;
 // 240 Hz with a 461.4 us vblank and the stock 1 ms allowance on top
 static constexpr std::chrono::nanoseconds s_refresh = 4'166'666ns;
 static constexpr std::chrono::nanoseconds s_ceiling = 1'461'400ns;
-static constexpr std::chrono::nanoseconds s_guard = s_refresh / 2048;
-static constexpr std::chrono::nanoseconds s_headroom = s_refresh / 256;
+static constexpr std::chrono::nanoseconds s_guard = s_refresh / DrmSafetyMargin::s_guardDivisor;
+static constexpr std::chrono::nanoseconds s_headroom = s_refresh / DrmSafetyMargin::s_headroomDivisor;
 
 class DrmSafetyMarginTest : public QObject
 {
@@ -44,7 +44,7 @@ void DrmSafetyMarginTest::testCleanWindowsDescendToFloor()
     QCOMPARE(margin.allowance().count(), s_ceiling.count());
 
     runCleanWindows(margin, 1);
-    QCOMPARE(margin.allowance().count(), (s_ceiling - (s_ceiling - s_guard) / 4).count());
+    QCOMPARE(margin.allowance().count(), (s_ceiling - (s_ceiling - s_guard) / DrmSafetyMargin::s_stepDivisor).count());
 
     runCleanWindows(margin, 64);
     QCOMPARE(margin.allowance().count(), s_guard.count());

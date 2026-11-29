@@ -176,11 +176,6 @@ std::chrono::nanoseconds OutputFrame::predictedRenderTime() const
     return m_predictedRenderTime;
 }
 
-uint64_t OutputFrame::latencyFrameSequence() const
-{
-    return m_latencyTelemetry.frameSequence;
-}
-
 void OutputFrame::recordCompositeStart(std::chrono::steady_clock::time_point timestamp)
 {
     m_latencyTelemetry.compositeStart = timestamp;

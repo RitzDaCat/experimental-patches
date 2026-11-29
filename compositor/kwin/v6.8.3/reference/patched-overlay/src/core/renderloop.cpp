@@ -11,7 +11,6 @@
 #include "renderloop_p.h"
 #include "scene/surfaceitem.h"
 #include "scene/windowitem.h"
-#include "utils/envvar.h"
 #include "window.h"
 #include "workspace.h"
 
@@ -27,8 +26,7 @@ RenderLoopPrivate *RenderLoopPrivate::get(RenderLoop *loop)
 
 static const bool s_latencyCapture = LatencyExperiment::captureEnabled();
 static const bool s_printDebugInfo = LatencyExperiment::kernelAllowed() && (s_latencyCapture || qEnvironmentVariableIntValue("KWIN_LOG_PERFORMANCE_DATA") != 0);
-static const uint64_t s_compositorTelemetrySampleDivisor = static_cast<uint64_t>(std::clamp(
-    environmentVariableIntValue("KWIN_COMPOSITOR_TELEMETRY_SAMPLE_DIVISOR").value_or(16), 1, 4096));
+static const uint64_t s_compositorTelemetrySampleDivisor = LatencyExperiment::telemetrySampleDivisor("KWIN_COMPOSITOR_TELEMETRY_SAMPLE_DIVISOR", 16);
 
 static constexpr unsigned int s_adaptiveMarginWindowSize = 256;
 static constexpr unsigned int s_adaptiveExternalStallFallbackCount = 2;
@@ -554,7 +552,7 @@ void RenderLoopPrivate::notifyFrameCompleted(std::chrono::nanoseconds timestamp,
                            << "," << frameTelemetry.frameSequence << "," << frameTelemetry.frameCreated.time_since_epoch().count() << "," << frameTelemetry.compositeStart.time_since_epoch().count()
                            << "," << frameTelemetry.completionCallback.time_since_epoch().count() << "," << frameTelemetry.prePaintDuration.count() << "," << frameTelemetry.layerSetupDuration.count()
                            << "," << frameTelemetry.directScanoutPrepareDuration.count() << "," << frameTelemetry.cpuRenderLayersDuration.count() << "," << frameTelemetry.postPaintDuration.count() << "\n";
-            if (s_latencyCapture && ++latencyRowsSinceFlush == 256) {
+            if (s_latencyCapture && ++latencyRowsSinceFlush == LatencyExperiment::s_captureFlushRows) {
                 m_debugOutput->flush();
                 latencyRowsSinceFlush = 0;
             }

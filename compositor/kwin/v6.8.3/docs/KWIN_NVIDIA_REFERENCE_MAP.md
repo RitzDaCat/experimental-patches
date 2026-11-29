@@ -234,7 +234,7 @@ no retry with the next pipeline. Derived from the matcher
 
 | Output | Post-blend ops | NVIDIA output LUT | Location |
 | --- | --- | --- | --- |
-| HDR, offload on | multiplier, inverse PQ | TF PQ, divisor = range / scale | `drm_colorop.cpp:521-646` (P27) |
+| HDR, offload on | multiplier, inverse PQ | TF PQ, divisor = range / scale | `drm_colorop.cpp:521-645` (P27) |
 | HDR, offload off | gamma 2.2 TF, inverse PQ | TF Default, uniform LUT | same |
 | SDR, offload on | multiplier, inverse gamma 2.2 | TF Default, uniform LUT | same |
 
@@ -315,12 +315,12 @@ sequenceDiagram
 
 ```mermaid
 flowchart TD
-    FD["libinput fd readable<br/>connection.cpp:241-242"] --> HE["handleEvent: QRecursiveMutex,<br/>libinput_dispatch, queue<br/>connection.cpp:266-300"]
+    FD["libinput fd readable<br/>connection.cpp:233-234"] --> HE["handleEvent: QRecursiveMutex,<br/>libinput_dispatch, queue<br/>connection.cpp:258-292"]
     HE --> Q{"queue was empty?"}
     Q -- "yes" --> ER["emit eventsRead<br/>queued to main thread"]
     Q -- "no" --> W["already pending drain"]
-    ER --> PE["processEvents on main thread<br/>drains whole queue under mutex<br/>connection.cpp:394-412"]
-    PE --> CO["coalesce relative motion<br/>connection.cpp:516-537"]
+    ER --> PE["processEvents on main thread<br/>drains whole queue under mutex<br/>connection.cpp:386-404"]
+    PE --> CO["coalesce relative motion<br/>connection.cpp:508-529"]
     CO --> PM["PointerInputRedirection::processMotion<br/>pointer_input.cpp:250-289"]
     CO --> KB["KeyboardInputRedirection::processKey<br/>keyboard_input.cpp:279"]
     PM --> CU["Cursors::setPos, CursorItem::setPosition<br/>cursor.cpp:57-60, workspacescene.cpp:173"]
@@ -343,7 +343,7 @@ flowchart TD
     PA --> TT["TEST_ONLY of the full state on main thread,<br/>then a cursor-only partial commit<br/>drm_pipeline.cpp:490-527"]
     TT --> AC["addCommit to commit thread"]
     AC --> MG{"primary commit ready?"}
-    MG -- "yes" --> ME["merged with it<br/>drm_commit_thread.cpp:264-296"]
+    MG -- "yes" --> ME["merged with it<br/>drm_commit_thread.cpp:235-265"]
     MG -- "no, VRR + game driving" --> HD["held until lastFlip + delay<br/>delay = 1 s / max(min VRR Hz + 2, 30)"]
     MG -- "no, VRR, no repaint driver" --> NW["no delay: goes now if<br/>lastFlip + 1/max Hz has passed<br/>compositor.cpp:810-817"]
     MG -- "no, fixed refresh" --> OW["own commit at next target"]
@@ -382,38 +382,38 @@ All upstream.
 
 ```mermaid
 flowchart TD
-    SR["scheduleRepaint<br/>renderloop.cpp:685-720"] --> VD{"VRR or tearing, an active window<br/>on this output at 33.3 ms or faster,<br/>and damage not from it?<br/>renderloop.cpp:733-750"}
-    VD -- "yes" --> DF["defer: stock 33.3 ms timer;<br/>P0010 coalescer: max(lastFlip + cadence, now)<br/>renderloop.cpp:228-247"]
+    SR["scheduleRepaint<br/>renderloop.cpp:683-718"] --> VD{"VRR or tearing, an active window<br/>on this output at 33.3 ms or faster,<br/>and damage not from it?<br/>renderloop.cpp:731-748"}
+    VD -- "yes" --> DF["defer: stock 33.3 ms timer;<br/>P0010 coalescer: max(lastFlip + cadence, now)<br/>renderloop.cpp:226-245"]
     VD -- "no" --> PF{"pending frames<br/>below cap? (1 VRR/tearing, 2 else)"}
     DF --> PF
     PF -- "no" --> RS["pendingReschedule"]
-    PF -- "yes" --> EX["expected = min(render prediction +<br/>DRM safety + scheduler margin, 2 vblank)<br/>renderloop.cpp:405-407"]
+    PF -- "yes" --> EX["expected = min(render prediction +<br/>DRM safety + scheduler margin, 2 vblank)<br/>renderloop.cpp:403-405"]
     EX --> TG{"mode"}
-    TG -- "VSync" --> VS["whole vblanks from last flip,<br/>double/triple hysteresis<br/>renderloop.cpp:409-463"]
+    TG -- "VSync" --> VS["whole vblanks from last flip,<br/>double/triple hysteresis<br/>renderloop.cpp:407-461"]
     TG -- "tearing" --> TE["target = presentNotBefore"]
     TG -- "VRR" --> VR["target = max(presentNotBefore,<br/>lastFlip + 1/max Hz)"]
-    VS --> WK["wake = target - expected<br/>absolute timerfd PreciseTimer<br/>renderloop.cpp:496-499"]
+    VS --> WK["wake = target - expected<br/>absolute timerfd PreciseTimer<br/>renderloop.cpp:494-497"]
     TE --> WK
     VR --> WK
-    WK --> DI["dispatch: stamp wake,<br/>train margin, frameRequested<br/>renderloop.cpp:613-619"]
+    WK --> DI["dispatch: stamp wake,<br/>train margin, frameRequested<br/>renderloop.cpp:611-617"]
     DI --> CM["Compositor::composite"]
 ```
 
 This series' controllers run only when the kernel release matches and kwinrc
-`[LatencyExperiment] Enabled` is set (`src/core/latencyexperiment.cpp:26-43`,
-`63-99`, P20 and P25); otherwise the stock values run on the same paths.
+`[LatencyExperiment] Enabled` is set (`src/core/latencyexperiment.cpp:33-50`,
+`70-106`, P20 and P25); otherwise the stock values run on the same paths.
 
 | Controller | What it learns | Location |
 | --- | --- | --- |
-| Wake margin | timer lateness (actual minus armed wake): second-largest plus a guard, per presentation mode, window 256; floor refresh/256, ceiling refresh/4 | `renderloop.cpp:259-373` (P04, P06, P18, P24) |
-| Render budget | raw render span without the stock 2 ms floor; floor refresh/64, ceiling 2 x refresh, window 128 | `renderloop.cpp:84-221` (P09) |
-| Commit allowance | whole DRM safety base from fixed-refresh page flip timestamps, hit or miss within interval/8; floor refresh/2048, ceiling stock | `drm_commit_thread.cpp:553`, `589-606`; `drm_safety_margin.cpp:16-62` (P26) |
-| VRR repaint coalescing | defer non-driver damage to the game's cadence instead of 33.3 ms | `renderloop.cpp:228-238` (P10) |
+| Wake margin | timer lateness (actual minus armed wake): second-largest plus a guard, per presentation mode, window 256; floor refresh/256, ceiling refresh/4 | `renderloop.cpp:257-371` (P04, P06, P18, P24) |
+| Render budget | raw render span without the stock 2 ms floor; floor refresh/64, ceiling 2 x refresh, window 128 | `renderloop.cpp:82-219` (P09) |
+| Commit allowance | whole DRM safety base from fixed-refresh page flip timestamps, hit or miss within interval/8; floor refresh/2048, ceiling stock | `drm_commit_thread.cpp:522`, `578-595`; `drm_safety_margin.cpp:16-62` (P26) |
+| VRR repaint coalescing | defer non-driver damage to the game's cadence instead of 33.3 ms | `renderloop.cpp:226-236` (P10) |
 
 The stock DRM safety margin is a base of vblank time plus 1 ms (overridable
 with `KWIN_DRM_OVERRIDE_SAFETY_MARGIN`) plus an extra of up to
-min(3 ms, interval/2) learned from lateness (`drm_commit_thread.cpp:228-244`,
-`534`, U).
+min(3 ms, interval/2) learned from lateness (`drm_commit_thread.cpp:213-229`,
+`503`, U).
 
 ### 2.7 Compositor frame and DRM commit
 
@@ -423,7 +423,7 @@ flowchart TD
     PN --> SL["setupLayers: import scanout buffers,<br/>TEST_ONLY on main thread<br/>drm_pipeline.cpp:120-184"]
     SL --> RN["renderLayers: GL per composited layer"]
     RN --> ER["endRendering: glFlush, EGL native fence<br/>(glFinish if none, or with<br/>KWIN_DRM_FORCE_GL_FINISH_PRESENT)<br/>drm_egl_layer_surface.cpp:269-287"]
-    ER --> PR["present, addCommit<br/>target: tearing now; VRR now if<br/>lastFlip + 1/max Hz passed; else next vblank<br/>drm_commit_thread.cpp:391-410"]
+    ER --> PR["present, addCommit<br/>target: tearing now; VRR now if<br/>lastFlip + 1/max Hz passed; else next vblank<br/>drm_commit_thread.cpp:360-379"]
     PR --> DL["SYNC_IOC_SET_DEADLINE = target - safety<br/>drm_commit.cpp:261-268"]
     PR --> FC["frame callbacks, FIFO clear"]
     DL --> TH["commit thread"]
@@ -435,7 +435,7 @@ flowchart TD
     RY -- "not ready" --> RT["retry: +50 us VRR/tearing,<br/>+1 vblank VSync"]
     RY -- "ready" --> SB["DRM_IOCTL_MODE_ATOMIC<br/>NONBLOCK, PAGE_FLIP_EVENT,<br/>ASYNC for tearing"]
     SB --> PF["page flip event on main thread<br/>drm_gpu.cpp:587-632"]
-    PF --> PFD["presentation feedback,<br/>notifyFrameCompleted,<br/>queued commits re-targeted to next vblank,<br/>commit thread may go again<br/>drm_commit_thread.cpp:446-468"]
+    PF --> PFD["presentation feedback,<br/>notifyFrameCompleted,<br/>queued commits re-targeted to next vblank,<br/>commit thread may go again<br/>drm_commit_thread.cpp:415-437"]
 ```
 
 `IN_FENCE_FD` is now set for every driver (`drm_commit.cpp:129-130`, U), but
@@ -447,12 +447,12 @@ the main thread to handle the previous page flip.
 
 | Wait | Location | Bound |
 | --- | --- | --- |
-| libinput mutex, reader vs drain | `connection.cpp:273`, `394` | none |
+| libinput mutex, reader vs drain | `connection.cpp:265`, `386` | none |
 | Wayland flush | `display.cpp:128` | end of the current loop pass |
 | Transaction fence notifier | `transaction.cpp:22-31` | none |
 | Commit timing and FIFO fallback timer | `surface.cpp:1263-1279`, `surface_p.h:220` | ceil ms of max(target minus now when commit timing waits, FIFO interval when the FIFO barrier waits); FIFO interval 50 ms until the first frame, then max(1.25 x refresh, 33.3 ms) |
-| VRR deferral | `renderloop.cpp:238`, `246` | stock 33.3 ms; coalescer max(cadence, refresh) |
-| Compositor wake | `renderloop.cpp:499` | expected time, at most 2 vblanks |
+| VRR deferral | `renderloop.cpp:236`, `244` | stock 33.3 ms; coalescer max(cadence, refresh) |
+| Compositor wake | `renderloop.cpp:497` | expected time, at most 2 vblanks |
 | Cursor timer | `compositor.cpp:794-798` | 0 ms |
 | Commit thread, flip in flight | `drm_commit_thread.cpp:50` | 1 s |
 | Commit thread, idle | `drm_commit_thread.cpp:52` | none |
@@ -580,7 +580,7 @@ likely reading is that the `vblank=N` stamp marks the blank start, one blank
 length before the first active line. If so:
 
 - KWin's stock commit allowance is the blank time plus 1 ms
-  (`drm_commit_thread.cpp:426-436`, `drm_connector.cpp:83-86`), which
+  (`drm_commit_thread.cpp:395-405`, `drm_connector.cpp:83-86`), which
   assumes stamps at the first active line. On `vblank=N` stock KWin then
   commits one blank length earlier than it needs to: 461.4 us on DP-2,
   653.7 us on DP-3.
@@ -638,8 +638,8 @@ later than these if the reading is right.
 ### 2.14 Real refresh period
 
 The mode's refresh rate sets both KWin's vblank interval
-(`renderloop.cpp:397`, `459-462`) and the commit thread's
-(`drm_commit_thread.cpp:428-431`, `516-521`). Both place the next vblank at
+(`renderloop.cpp:395`, `457-460`) and the commit thread's
+(`drm_commit_thread.cpp:397-400`, `485-490`). Both place the next vblank at
 the last flip plus whole intervals. The interval is 1e12 divided by the
 refresh rate in whole mHz. On DP-3 the real frame is 29.8 us longer than
 that interval (+1786 ppm, measured from the flip times in 2.10). Each idle
@@ -649,7 +649,7 @@ frame without a flip moves KWin's guess 29.8 us early:
   that much longer for the latch: 1.78 ms after 1 s idle on DP-3, 6.9 us on
   DP-2.
 - P26 scores a flip against its target with a tolerance of 1/8 of the
-  interval (`drm_commit_thread.cpp:491-508`). The drift can land in the
+  interval (`drm_commit_thread.cpp:460-477`). The drift can land in the
   "one frame late" band without any commit being late:
 
 ```mermaid
@@ -679,8 +679,8 @@ Found while mapping; none is changed by revision 30. Colour items are in 1.6.
    outputs, and the `vblank=Y` capture that places the interrupt in the frame.
 2. Cursor-only commits get an immediate event stamped now. KWin takes it as
    the last presentation and the commit thread's last page flip
-   (`drm_pipeline.cpp:547-552`, `renderloop.cpp:590-593`,
-   `drm_commit_thread.cpp:458`), which moves the VSync grid off the real
+   (`drm_pipeline.cpp:547-552`, `renderloop.cpp:588-591`,
+   `drm_commit_thread.cpp:427`), which moves the VSync grid off the real
    vblank. P26 also trains on these commits and scores them as hits.
 3. A cursor move wakes a full composite as well as the cursor commit under
    VSync; with nothing else to update the frame re-adds the primary plane

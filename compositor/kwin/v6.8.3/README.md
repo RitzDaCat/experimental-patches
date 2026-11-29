@@ -21,9 +21,10 @@ project replaces that allowance with a reserve learned per output and per
 presentation path, so the compositor stops overshooting and can be scheduled
 later.
 
-Revision 34 is on KWin 6.8.3-3.1. It carries the compositor patches of
-revision 33 unchanged; the pacman hook and the tools changed. Revision 33
-builds and its patched-path tests pass. Neither has run in a desktop
+Revision 34 is on KWin 6.8.3-3.1. It adds patch 0033 to the compositor patches of
+revision 33, a cleanup that changes no behaviour, and changes the pacman
+hook and the tools. The patched KWin compiles and its patched-path tests
+pass; no revision 34 package has been built. Neither has run in a desktop
 session; the last validated release is revision 25 on KWin 6.7.5
 (`artifacts/RELEASE`).
 

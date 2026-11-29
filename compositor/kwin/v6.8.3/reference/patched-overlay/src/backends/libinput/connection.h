@@ -136,12 +136,12 @@ private:
     std::unique_ptr<Context> m_input;
     std::unique_ptr<Udev> m_udev;
     bool m_inputTelemetryEnabled = false;
-    uint64_t m_inputTelemetrySampleDivisor = 64;
+    uint64_t m_inputTelemetrySampleDivisor;
     uint64_t m_inputTelemetryProducerSampleCountdown = 1;
     uint64_t m_inputTelemetryConsumerSampleCountdown = 1;
     uint64_t m_inputTelemetryEventSampleCountdown = 1;
     uint64_t m_inputTelemetryQueuedSamples = 0;
-    std::chrono::nanoseconds m_inputTelemetryInterval = std::chrono::seconds(5);
+    std::chrono::nanoseconds m_inputTelemetryInterval;
     std::chrono::nanoseconds m_inputTelemetryWindowStart = std::chrono::nanoseconds::zero();
     InputTelemetryWindow m_inputTelemetryWindow;
     std::optional<std::fstream> m_inputTelemetryOutput;

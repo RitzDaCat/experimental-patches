@@ -44,12 +44,8 @@ namespace LibInput
 
 static bool inputTelemetryEnabled()
 {
-    if (qEnvironmentVariableIntValue("KWIN_LATENCY_CAPTURE") != 1
-        && qEnvironmentVariableIntValue("KWIN_INPUT_LATENCY_TELEMETRY") == 0) {
-        return false;
-    }
-
-    return LatencyExperiment::kernelAllowed();
+    return LatencyExperiment::captureEnabled()
+        || (LatencyExperiment::kernelAllowed() && qEnvironmentVariableIntValue("KWIN_INPUT_LATENCY_TELEMETRY") != 0);
 }
 
 static std::chrono::nanoseconds inputTelemetryInterval()
@@ -57,13 +53,6 @@ static std::chrono::nanoseconds inputTelemetryInterval()
     bool ok = false;
     const int configuredIntervalMs = qEnvironmentVariableIntValue("KWIN_INPUT_LATENCY_TELEMETRY_INTERVAL_MS", &ok);
     return std::chrono::milliseconds(std::clamp(ok ? configuredIntervalMs : 5000, 1000, 60'000));
-}
-
-static uint64_t inputTelemetrySampleDivisor()
-{
-    bool ok = false;
-    const int configuredDivisor = qEnvironmentVariableIntValue("KWIN_INPUT_LATENCY_TELEMETRY_SAMPLE_DIVISOR", &ok);
-    return static_cast<uint64_t>(std::clamp(ok ? configuredDivisor : 64, 1, 4096));
 }
 
 static bool inputTelemetryAlwaysSamples(libinput_event_type type)
@@ -96,7 +85,8 @@ static constexpr std::array<const char *, 4> s_inputTelemetryEventClassNames = {
     "other",
 };
 
-static constexpr std::array<const char *, 16> s_inputTelemetryAgeBucketNames = {
+// one bucket per threshold and one above the last
+static constexpr std::array<const char *, s_inputTelemetryAgeThresholds.size() + 1> s_inputTelemetryAgeBucketNames = {
     "le_1us",
     "le_2us",
     "le_4us",
@@ -119,6 +109,8 @@ static uint64_t nanosecondsCount(std::chrono::nanoseconds duration)
 {
     return static_cast<uint64_t>(std::max(duration, std::chrono::nanoseconds::zero()).count());
 }
+
+static constexpr int s_inputTelemetrySchemaVersion = 2;
 
 static std::size_t inputTelemetryAgeBucket(std::chrono::nanoseconds age)
 {
@@ -205,7 +197,7 @@ Connection::Connection(std::unique_ptr<Context> &&input)
     , m_connectionAdaptor(std::make_unique<ConnectionAdaptor>(this))
     , m_input(std::move(input))
     , m_inputTelemetryEnabled(inputTelemetryEnabled())
-    , m_inputTelemetrySampleDivisor(inputTelemetrySampleDivisor())
+    , m_inputTelemetrySampleDivisor(LatencyExperiment::telemetrySampleDivisor("KWIN_INPUT_LATENCY_TELEMETRY_SAMPLE_DIVISOR", 64))
     , m_inputTelemetryInterval(inputTelemetryInterval())
 {
     Q_ASSERT(m_input);
@@ -815,6 +807,7 @@ void Connection::recordInputTelemetryEvent(const Event *event, std::chrono::nano
 
 void Connection::writeInputTelemetry(const InputTelemetryWindow &window, std::chrono::nanoseconds intervalEnd, std::chrono::nanoseconds intervalDuration)
 {
+    static_assert(s_inputTelemetryAgeBucketNames.size() == s_inputTelemetryAgeBucketCount);
     if (!m_inputTelemetryOutput) {
         m_inputTelemetryOutput.emplace("kwin input latency.csv", std::ios::out);
         *m_inputTelemetryOutput << "schema_version,sample_divisor,interval_end_ns,interval_duration_ns,producer_batches,events_queued,motions_queued,consumer_batches,events_processed,motions_coalesced,max_queue_depth";
@@ -833,7 +826,7 @@ void Connection::writeInputTelemetry(const InputTelemetryWindow &window, std::ch
         *m_inputTelemetryOutput << "\n";
     }
 
-    *m_inputTelemetryOutput << 2 << "," << m_inputTelemetrySampleDivisor << "," << intervalEnd.count() << "," << intervalDuration.count()
+    *m_inputTelemetryOutput << s_inputTelemetrySchemaVersion << "," << m_inputTelemetrySampleDivisor << "," << intervalEnd.count() << "," << intervalDuration.count()
                             << "," << window.producerBatches << "," << window.eventsQueued << "," << window.motionsQueued
                             << "," << window.consumerBatches << "," << window.eventsProcessed
                             << "," << window.motionsCoalesced << "," << window.maxQueueDepth;

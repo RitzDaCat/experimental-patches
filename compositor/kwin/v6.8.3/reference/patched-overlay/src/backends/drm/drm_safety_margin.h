@@ -31,6 +31,13 @@ class DrmSafetyMargin
 {
 public:
     static constexpr unsigned int s_windowSize = 256;
+    // the refresh duration is divided by these for the guard and the headroom
+    static constexpr int s_guardDivisor = 2048;
+    static constexpr int s_headroomDivisor = 256;
+    // a clean window closes this fraction of the distance to the floor
+    static constexpr int s_stepDivisor = 4;
+    // misses in one window that restore the ceiling
+    static constexpr unsigned int s_restoreMisses = 2;
 
     /**
      * Starts over at @p ceiling, the stock allowance for this mode.

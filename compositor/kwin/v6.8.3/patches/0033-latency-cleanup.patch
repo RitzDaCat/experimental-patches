@@ -1,0 +1,536 @@
+From ce51812e4e6c8a2755b1318d2573a7f3b9875b74 Mon Sep 17 00:00:00 2001
+From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
+Date: Sat, 28 Nov 2026 23:52:59 -0600
+Subject: [PATCH] latency: name the repeated numbers and share the duplicated
+ code
+
+No behaviour changes.
+
+- LatencyExperiment names the highest policy mode, the stock and the
+  largest scheduler margin and the capture flush interval, which the
+  environment reader, apply(), the render loop and the DRM commit thread
+  each spelled out. The numbers are bounded once, in apply().
+- LatencyExperiment::telemetrySampleDivisor() replaces the two copies of
+  the sample divisor reader in the render loop and the libinput
+  connection.
+- DrmCommitThread::commitTelemetry() builds the capture row that
+  submit() built in two places.
+- DrmSafetyMargin names its guard, headroom and step divisors and its
+  restore threshold; its test uses them instead of a second copy.
+- drm_colorop keeps one LUT-only NVIDIA config instead of two.
+- The input telemetry gate uses LatencyExperiment::captureEnabled(), the
+  bucket name table takes its size from the threshold table, and the
+  schema version is named.
+- OutputFrame::latencyFrameSequence() had no caller and is removed.
+---
+ autotests/drm/drmSafetyMarginTest.cpp  |  6 +--
+ src/backends/drm/drm_colorop.cpp       | 23 +++++------
+ src/backends/drm/drm_commit_thread.cpp | 57 +++++++++++---------------
+ src/backends/drm/drm_commit_thread.h   |  2 +
+ src/backends/drm/drm_safety_margin.cpp |  8 ++--
+ src/backends/drm/drm_safety_margin.h   |  7 ++++
+ src/backends/libinput/connection.cpp   | 25 ++++-------
+ src/backends/libinput/connection.h     |  4 +-
+ src/core/latencyexperiment.cpp         | 21 ++++++----
+ src/core/latencyexperiment.h           | 17 +++++++-
+ src/core/renderbackend.cpp             |  5 ---
+ src/core/renderbackend.h               |  1 -
+ src/core/renderloop.cpp                |  6 +--
+ 13 files changed, 93 insertions(+), 89 deletions(-)
+
+diff --git a/autotests/drm/drmSafetyMarginTest.cpp b/autotests/drm/drmSafetyMarginTest.cpp
+index a0e06d7d52..968a161d8a 100644
+--- a/autotests/drm/drmSafetyMarginTest.cpp
++++ b/autotests/drm/drmSafetyMarginTest.cpp
+@@ -14,8 +14,8 @@ using namespace std::chrono_literals;
+ // 240 Hz with a 461.4 us vblank and the stock 1 ms allowance on top
+ static constexpr std::chrono::nanoseconds s_refresh = 4'166'666ns;
+ static constexpr std::chrono::nanoseconds s_ceiling = 1'461'400ns;
+-static constexpr std::chrono::nanoseconds s_guard = s_refresh / 2048;
+-static constexpr std::chrono::nanoseconds s_headroom = s_refresh / 256;
++static constexpr std::chrono::nanoseconds s_guard = s_refresh / DrmSafetyMargin::s_guardDivisor;
++static constexpr std::chrono::nanoseconds s_headroom = s_refresh / DrmSafetyMargin::s_headroomDivisor;
+ 
+ class DrmSafetyMarginTest : public QObject
+ {
+@@ -44,7 +44,7 @@ void DrmSafetyMarginTest::testCleanWindowsDescendToFloor()
+     QCOMPARE(margin.allowance().count(), s_ceiling.count());
+ 
+     runCleanWindows(margin, 1);
+-    QCOMPARE(margin.allowance().count(), (s_ceiling - (s_ceiling - s_guard) / 4).count());
++    QCOMPARE(margin.allowance().count(), (s_ceiling - (s_ceiling - s_guard) / DrmSafetyMargin::s_stepDivisor).count());
+ 
+     runCleanWindows(margin, 64);
+     QCOMPARE(margin.allowance().count(), s_guard.count());
+diff --git a/src/backends/drm/drm_colorop.cpp b/src/backends/drm/drm_colorop.cpp
+index 3b1b325502..6f50dd441f 100644
+--- a/src/backends/drm/drm_colorop.cpp
++++ b/src/backends/drm/drm_colorop.cpp
+@@ -546,12 +546,14 @@ static bool isPerChannelAffine(const ColorOp::Operation &op)
+ static constexpr double s_nvidiaDivisorOne = 4294967296.0;
+ static constexpr double s_nvidiaDivisorLimit = 2147483648.0;
+ 
++// the LUT alone, with no hardware transfer function ahead of it
++static constexpr NvidiaOutputLutConfig s_nvidiaOutputLutOnly{
++    .transferFunction = NvidiaRegammaTransferFunction::Default,
++    .divisor = 1.0,
++};
++
+ NvidiaOutputLutConfig nvidiaOutputLutConfig(const std::deque<ColorOp::Operation> &operations)
+ {
+-    constexpr NvidiaOutputLutConfig lutOnly{
+-        .transferFunction = NvidiaRegammaTransferFunction::Default,
+-        .divisor = 1.0,
+-    };
+     // track where the affine prefix maps 0 and 1, to find its scale
+     QVector3D zero(0, 0, 0);
+     QVector3D one(1, 1, 1);
+@@ -561,13 +563,13 @@ NvidiaOutputLutConfig nvidiaOutputLutConfig(const std::deque<ColorOp::Operation>
+             const QVector3D slope = one - zero;
+             const double scale = std::max({slope.x(), slope.y(), slope.z()});
+             if (!std::isfinite(scale) || scale <= 0) {
+-                return lutOnly;
++                return s_nvidiaOutputLutOnly;
+             }
+             // the PQ curve takes luminance normalized to its range; the LUT
+             // after it corrects the remaining offset and per-channel scale
+             const double divisor = (inverseTf->tf.maxLuminance - inverseTf->tf.minLuminance) / scale;
+             if (!std::isfinite(divisor) || divisor >= s_nvidiaDivisorLimit) {
+-                return lutOnly;
++                return s_nvidiaOutputLutOnly;
+             }
+             return NvidiaOutputLutConfig{
+                 .transferFunction = NvidiaRegammaTransferFunction::PQ,
+@@ -576,12 +578,12 @@ NvidiaOutputLutConfig nvidiaOutputLutConfig(const std::deque<ColorOp::Operation>
+         }
+         if (!isPerChannelAffine(op)) {
+             // the input isn't linear light, a uniformly spaced LUT fits it better
+-            return lutOnly;
++            return s_nvidiaOutputLutOnly;
+         }
+         zero = ColorOp::applyOperation(op, zero);
+         one = ColorOp::applyOperation(op, one);
+     }
+-    return lutOnly;
++    return s_nvidiaOutputLutOnly;
+ }
+ 
+ double nvidiaOutputLutSample(const NvidiaOutputLutConfig &config, uint32_t index, uint32_t size)
+@@ -602,10 +604,7 @@ NvidiaOutputLutColorOp::NvidiaOutputLutColorOp(DrmAbstractColorOp *next, DrmEnum
+     : DrmLutColorOp16(next, lut, nullptr, lutSize, nullptr)
+     , m_transferFunction(transferFunction)
+     , m_divisor(divisor)
+-    , m_config{
+-          .transferFunction = NvidiaRegammaTransferFunction::Default,
+-          .divisor = 1.0,
+-      }
++    , m_config(s_nvidiaOutputLutOnly)
+ {
+ }
+ 
+diff --git a/src/backends/drm/drm_commit_thread.cpp b/src/backends/drm/drm_commit_thread.cpp
+index 9409f532c3..798581bf49 100644
+--- a/src/backends/drm/drm_commit_thread.cpp
++++ b/src/backends/drm/drm_commit_thread.cpp
+@@ -207,22 +207,7 @@ void DrmCommitThread::submit()
+         m_committedLead = m_targetPageflipTime - m_lastCommitTime;
+         m_committedTrains = LatencyExperiment::adaptiveSafetyMargin() && !m_vrr && !m_tearing;
+         if (s_latencyCaptureEnabled) {
+-            m_pendingCommitTelemetry = PendingCommitTelemetry{
+-                .sequence = ++m_latencySequence,
+-                .target = m_targetPageflipTime,
+-                .queuedAt = m_oldestQueuedAt,
+-                .submitStart = telemetryStart,
+-                .submitEnd = m_lastCommitTime,
+-                .queueAge = m_oldestQueuedAt == TimePoint{} ? 0ns : std::max(telemetryStart - m_oldestQueuedAt, 0ns),
+-                .safetyMargin = m_safetyMargin,
+-                .baseSafetyMargin = m_baseSafetyMargin,
+-                .provenUnsafeLead = m_learnedSafetyMargin.provenUnsafeLead(),
+-                .readinessRetries = m_readinessRetries,
+-                .buffersReady = commit->buffersReadyTime(),
+-                .queueDepth = telemetryQueueDepth,
+-                .vrr = vrr.value_or(m_vrr),
+-                .tearing = commit->isTearing(),
+-            };
++            m_pendingCommitTelemetry = commitTelemetry(*commit, telemetryStart, m_lastCommitTime, telemetryQueueDepth);
+             m_readinessRetries = 0;
+             m_oldestQueuedAt = m_commits.empty() ? TimePoint{} : m_lastCommitTime;
+         }
+@@ -245,23 +230,7 @@ void DrmCommitThread::submit()
+     } else {
+         if (s_latencyCaptureEnabled) {
+             const auto telemetryEnd = std::chrono::steady_clock::now();
+-            writeCommitTelemetry(PendingCommitTelemetry{
+-                                     .sequence = ++m_latencySequence,
+-                                     .target = m_targetPageflipTime,
+-                                     .queuedAt = m_oldestQueuedAt,
+-                                     .submitStart = telemetryStart,
+-                                     .submitEnd = telemetryEnd,
+-                                     .queueAge = m_oldestQueuedAt == TimePoint{} ? 0ns : std::max(telemetryStart - m_oldestQueuedAt, 0ns),
+-                                     .safetyMargin = m_safetyMargin,
+-                                     .baseSafetyMargin = m_baseSafetyMargin,
+-                                     .provenUnsafeLead = m_learnedSafetyMargin.provenUnsafeLead(),
+-                                     .readinessRetries = m_readinessRetries,
+-                                     .buffersReady = commit->buffersReadyTime(),
+-                                     .queueDepth = telemetryQueueDepth,
+-                                     .vrr = vrr.value_or(m_vrr),
+-                                     .tearing = commit->isTearing(),
+-                                 },
+-                                 false, 0ns, telemetryEnd);
++            writeCommitTelemetry(commitTelemetry(*commit, telemetryStart, telemetryEnd, telemetryQueueDepth), false, 0ns, telemetryEnd);
+         }
+         if (m_commits.size() > 1) {
+             // the failure may have been because of the reordering of commits
+@@ -561,6 +530,26 @@ std::chrono::nanoseconds DrmCommitThread::pageFlipped(std::chrono::nanoseconds t
+     return m_safetyMargin;
+ }
+ 
++DrmCommitThread::PendingCommitTelemetry DrmCommitThread::commitTelemetry(const DrmAtomicCommit &commit, TimePoint submitStart, TimePoint submitEnd, uint64_t queueDepth)
++{
++    return PendingCommitTelemetry{
++        .sequence = ++m_latencySequence,
++        .target = m_targetPageflipTime,
++        .queuedAt = m_oldestQueuedAt,
++        .submitStart = submitStart,
++        .submitEnd = submitEnd,
++        .queueAge = m_oldestQueuedAt == TimePoint{} ? 0ns : std::max(submitStart - m_oldestQueuedAt, 0ns),
++        .safetyMargin = m_safetyMargin,
++        .baseSafetyMargin = m_baseSafetyMargin,
++        .provenUnsafeLead = m_learnedSafetyMargin.provenUnsafeLead(),
++        .readinessRetries = m_readinessRetries,
++        .buffersReady = commit.buffersReadyTime(),
++        .queueDepth = queueDepth,
++        .vrr = commit.isVrr().value_or(m_vrr),
++        .tearing = commit.isTearing(),
++    };
++}
++
+ void DrmCommitThread::writeCommitTelemetry(const PendingCommitTelemetry &sample, bool success, std::chrono::nanoseconds pageflipTimestamp, TimePoint callbackTime)
+ {
+     if (!m_latencyOutput) {
+@@ -575,7 +564,7 @@ void DrmCommitThread::writeCommitTelemetry(const PendingCommitTelemetry &sample,
+         *m_latencyOutput << sample.buffersReady->count();
+     }
+     *m_latencyOutput << "\n";
+-    if (++m_latencyRowsSinceFlush == 256) {
++    if (++m_latencyRowsSinceFlush == LatencyExperiment::s_captureFlushRows) {
+         m_latencyOutput->flush();
+         m_latencyRowsSinceFlush = 0;
+     }
+diff --git a/src/backends/drm/drm_commit_thread.h b/src/backends/drm/drm_commit_thread.h
+index 58e6aaede6..6b4511bc54 100644
+--- a/src/backends/drm/drm_commit_thread.h
++++ b/src/backends/drm/drm_commit_thread.h
+@@ -82,6 +82,8 @@ private:
+     void handlePing();
+     std::chrono::nanoseconds currentBaseSafetyMargin() const;
+     void learnFromPageflip(TimePoint pageflip);
++    // the capture row of the commit that submit() has just sent
++    PendingCommitTelemetry commitTelemetry(const DrmAtomicCommit &commit, TimePoint submitStart, TimePoint submitEnd, uint64_t queueDepth);
+     void writeCommitTelemetry(const PendingCommitTelemetry &sample, bool success, std::chrono::nanoseconds pageflipTimestamp, TimePoint callbackTime);
+ 
+     DrmGpu *const m_gpu;
+diff --git a/src/backends/drm/drm_safety_margin.cpp b/src/backends/drm/drm_safety_margin.cpp
+index c6536452fa..a5892b24f4 100644
+--- a/src/backends/drm/drm_safety_margin.cpp
++++ b/src/backends/drm/drm_safety_margin.cpp
+@@ -16,8 +16,8 @@ namespace KWin
+ void DrmSafetyMargin::reset(std::chrono::nanoseconds refreshDuration, std::chrono::nanoseconds ceiling)
+ {
+     m_ceiling = std::max(ceiling, 0ns);
+-    m_guard = std::max(refreshDuration / 2048, 1ns);
+-    m_headroom = std::max(refreshDuration / 256, 1ns);
++    m_guard = std::max(refreshDuration / s_guardDivisor, 1ns);
++    m_headroom = std::max(refreshDuration / s_headroomDivisor, 1ns);
+     m_allowance = m_ceiling;
+     m_provenUnsafeLead = -1ns;
+     m_windowOutcomes = 0;
+@@ -36,7 +36,7 @@ void DrmSafetyMargin::addOutcome(std::chrono::nanoseconds lead, bool hit)
+         // Only a commit that honoured the allowance can blame it; one that
+         // arrived late has already been accounted for by the bound above.
+         if (lead + m_guard >= m_allowance) {
+-            if (++m_windowMisses >= 2) {
++            if (++m_windowMisses >= s_restoreMisses) {
+                 m_allowance = m_ceiling;
+             } else {
+                 m_allowance = std::min(m_ceiling, std::max(m_allowance, lead + (m_ceiling - lead) / 2));
+@@ -54,7 +54,7 @@ void DrmSafetyMargin::closeWindow()
+         const auto floor = m_provenUnsafeLead < 0ns ? m_guard : std::max(m_guard, m_provenUnsafeLead + m_headroom);
+         const auto target = std::min(m_ceiling, floor);
+         if (m_allowance > target) {
+-            m_allowance = std::max(target, m_allowance - std::max((m_allowance - target) / 4, m_guard));
++            m_allowance = std::max(target, m_allowance - std::max((m_allowance - target) / s_stepDivisor, m_guard));
+         }
+     }
+     m_windowOutcomes = 0;
+diff --git a/src/backends/drm/drm_safety_margin.h b/src/backends/drm/drm_safety_margin.h
+index 1aa19c9019..6d383fc5b8 100644
+--- a/src/backends/drm/drm_safety_margin.h
++++ b/src/backends/drm/drm_safety_margin.h
+@@ -31,6 +31,13 @@ class DrmSafetyMargin
+ {
+ public:
+     static constexpr unsigned int s_windowSize = 256;
++    // the refresh duration is divided by these for the guard and the headroom
++    static constexpr int s_guardDivisor = 2048;
++    static constexpr int s_headroomDivisor = 256;
++    // a clean window closes this fraction of the distance to the floor
++    static constexpr int s_stepDivisor = 4;
++    // misses in one window that restore the ceiling
++    static constexpr unsigned int s_restoreMisses = 2;
+ 
+     /**
+      * Starts over at @p ceiling, the stock allowance for this mode.
+diff --git a/src/backends/libinput/connection.cpp b/src/backends/libinput/connection.cpp
+index 09b59f94e9..929ad58caa 100644
+--- a/src/backends/libinput/connection.cpp
++++ b/src/backends/libinput/connection.cpp
+@@ -44,12 +44,8 @@ namespace LibInput
+ 
+ static bool inputTelemetryEnabled()
+ {
+-    if (qEnvironmentVariableIntValue("KWIN_LATENCY_CAPTURE") != 1
+-        && qEnvironmentVariableIntValue("KWIN_INPUT_LATENCY_TELEMETRY") == 0) {
+-        return false;
+-    }
+-
+-    return LatencyExperiment::kernelAllowed();
++    return LatencyExperiment::captureEnabled()
++        || (LatencyExperiment::kernelAllowed() && qEnvironmentVariableIntValue("KWIN_INPUT_LATENCY_TELEMETRY") != 0);
+ }
+ 
+ static std::chrono::nanoseconds inputTelemetryInterval()
+@@ -59,13 +55,6 @@ static std::chrono::nanoseconds inputTelemetryInterval()
+     return std::chrono::milliseconds(std::clamp(ok ? configuredIntervalMs : 5000, 1000, 60'000));
+ }
+ 
+-static uint64_t inputTelemetrySampleDivisor()
+-{
+-    bool ok = false;
+-    const int configuredDivisor = qEnvironmentVariableIntValue("KWIN_INPUT_LATENCY_TELEMETRY_SAMPLE_DIVISOR", &ok);
+-    return static_cast<uint64_t>(std::clamp(ok ? configuredDivisor : 64, 1, 4096));
+-}
+-
+ static bool inputTelemetryAlwaysSamples(libinput_event_type type)
+ {
+     return type == LIBINPUT_EVENT_POINTER_BUTTON || type == LIBINPUT_EVENT_KEYBOARD_KEY;
+@@ -96,7 +85,8 @@ static constexpr std::array<const char *, 4> s_inputTelemetryEventClassNames = {
+     "other",
+ };
+ 
+-static constexpr std::array<const char *, 16> s_inputTelemetryAgeBucketNames = {
++// one bucket per threshold and one above the last
++static constexpr std::array<const char *, s_inputTelemetryAgeThresholds.size() + 1> s_inputTelemetryAgeBucketNames = {
+     "le_1us",
+     "le_2us",
+     "le_4us",
+@@ -120,6 +110,8 @@ static uint64_t nanosecondsCount(std::chrono::nanoseconds duration)
+     return static_cast<uint64_t>(std::max(duration, std::chrono::nanoseconds::zero()).count());
+ }
+ 
++static constexpr int s_inputTelemetrySchemaVersion = 2;
++
+ static std::size_t inputTelemetryAgeBucket(std::chrono::nanoseconds age)
+ {
+     const auto it = std::ranges::lower_bound(s_inputTelemetryAgeThresholds, age);
+@@ -205,7 +197,7 @@ Connection::Connection(std::unique_ptr<Context> &&input)
+     , m_connectionAdaptor(std::make_unique<ConnectionAdaptor>(this))
+     , m_input(std::move(input))
+     , m_inputTelemetryEnabled(inputTelemetryEnabled())
+-    , m_inputTelemetrySampleDivisor(inputTelemetrySampleDivisor())
++    , m_inputTelemetrySampleDivisor(LatencyExperiment::telemetrySampleDivisor("KWIN_INPUT_LATENCY_TELEMETRY_SAMPLE_DIVISOR", 64))
+     , m_inputTelemetryInterval(inputTelemetryInterval())
+ {
+     Q_ASSERT(m_input);
+@@ -815,6 +807,7 @@ void Connection::recordInputTelemetryEvent(const Event *event, std::chrono::nano
+ 
+ void Connection::writeInputTelemetry(const InputTelemetryWindow &window, std::chrono::nanoseconds intervalEnd, std::chrono::nanoseconds intervalDuration)
+ {
++    static_assert(s_inputTelemetryAgeBucketNames.size() == s_inputTelemetryAgeBucketCount);
+     if (!m_inputTelemetryOutput) {
+         m_inputTelemetryOutput.emplace("kwin input latency.csv", std::ios::out);
+         *m_inputTelemetryOutput << "schema_version,sample_divisor,interval_end_ns,interval_duration_ns,producer_batches,events_queued,motions_queued,consumer_batches,events_processed,motions_coalesced,max_queue_depth";
+@@ -833,7 +826,7 @@ void Connection::writeInputTelemetry(const InputTelemetryWindow &window, std::ch
+         *m_inputTelemetryOutput << "\n";
+     }
+ 
+-    *m_inputTelemetryOutput << 2 << "," << m_inputTelemetrySampleDivisor << "," << intervalEnd.count() << "," << intervalDuration.count()
++    *m_inputTelemetryOutput << s_inputTelemetrySchemaVersion << "," << m_inputTelemetrySampleDivisor << "," << intervalEnd.count() << "," << intervalDuration.count()
+                             << "," << window.producerBatches << "," << window.eventsQueued << "," << window.motionsQueued
+                             << "," << window.consumerBatches << "," << window.eventsProcessed
+                             << "," << window.motionsCoalesced << "," << window.maxQueueDepth;
+diff --git a/src/backends/libinput/connection.h b/src/backends/libinput/connection.h
+index 7d307318a9..ef3b1abbeb 100644
+--- a/src/backends/libinput/connection.h
++++ b/src/backends/libinput/connection.h
+@@ -136,12 +136,12 @@ private:
+     std::unique_ptr<Context> m_input;
+     std::unique_ptr<Udev> m_udev;
+     bool m_inputTelemetryEnabled = false;
+-    uint64_t m_inputTelemetrySampleDivisor = 64;
++    uint64_t m_inputTelemetrySampleDivisor;
+     uint64_t m_inputTelemetryProducerSampleCountdown = 1;
+     uint64_t m_inputTelemetryConsumerSampleCountdown = 1;
+     uint64_t m_inputTelemetryEventSampleCountdown = 1;
+     uint64_t m_inputTelemetryQueuedSamples = 0;
+-    std::chrono::nanoseconds m_inputTelemetryInterval = std::chrono::seconds(5);
++    std::chrono::nanoseconds m_inputTelemetryInterval;
+     std::chrono::nanoseconds m_inputTelemetryWindowStart = std::chrono::nanoseconds::zero();
+     InputTelemetryWindow m_inputTelemetryWindow;
+     std::optional<std::fstream> m_inputTelemetryOutput;
+diff --git a/src/core/latencyexperiment.cpp b/src/core/latencyexperiment.cpp
+index 7be4422eba..3968859c3f 100644
+--- a/src/core/latencyexperiment.cpp
++++ b/src/core/latencyexperiment.cpp
+@@ -23,6 +23,13 @@ namespace KWin::LatencyExperiment
+ 
+ Policy policy;
+ 
++static constexpr int s_maxTelemetrySampleDivisor = 4096;
++
++uint64_t telemetrySampleDivisor(const char *variable, int fallback)
++{
++    return static_cast<uint64_t>(std::clamp(environmentVariableIntValue(variable).value_or(fallback), 1, s_maxTelemetrySampleDivisor));
++}
++
+ static bool computeKernelAllowed()
+ {
+     QByteArray expectedRelease = qgetenv("KWIN_COMPOSITOR_EXPERIMENT_KERNEL_RELEASE");
+@@ -60,7 +67,7 @@ bool captureEnabled()
+ // The requested policy, before the kernel gate is applied. The boot-time
+ // defaults come from the environment, so every KWIN_* variable already
+ // documented keeps working, and each kwinrc key overrides its default. None
+-// of this is read on a frame path.
++// of this is read on a frame path. apply() bounds the numbers.
+ struct PolicySettings
+ {
+     bool enabled;
+@@ -78,10 +85,10 @@ static PolicySettings readEnvironmentDefaults()
+ {
+     return PolicySettings{
+         .enabled = environmentVariableIntValue("KWIN_LATENCY_EXPERIMENT").value_or(1) == 1,
+-        .schedulerMarginMode = std::clamp(environmentVariableIntValue("KWIN_ADAPTIVE_COMPOSITOR_MARGIN").value_or(2), 0, 2),
+-        .renderBudgetMode = std::clamp(environmentVariableIntValue("KWIN_ADAPTIVE_RENDER_BUDGET").value_or(2), 0, 2),
++        .schedulerMarginMode = environmentVariableIntValue("KWIN_ADAPTIVE_COMPOSITOR_MARGIN").value_or(s_maxPolicyMode),
++        .renderBudgetMode = environmentVariableIntValue("KWIN_ADAPTIVE_RENDER_BUDGET").value_or(s_maxPolicyMode),
+         .vrrRepaintCoalescing = environmentVariableIntValue("KWIN_VRR_REPAINT_COALESCING").value_or(1) == 1,
+-        .schedulerMarginUs = std::clamp(environmentVariableIntValue("KWIN_COMPOSITOR_SCHEDULING_MARGIN_US").value_or(1000), 0, 10'000),
++        .schedulerMarginUs = environmentVariableIntValue("KWIN_COMPOSITOR_SCHEDULING_MARGIN_US").value_or(s_stockSchedulerMarginUs),
+         .adaptiveSafetyMargin = environmentVariableIntValue("KWIN_ADAPTIVE_DRM_SAFETY_MARGIN").value_or(1) == 1,
+         .tearingWithOtherPlanes = environmentVariableIntValue("KWIN_TEARING_WITH_OTHER_PLANES").value_or(1) == 1,
+         .earlyBufferApply = environmentVariableIntValue("KWIN_EARLY_BUFFER_APPLY").value_or(1) == 1,
+@@ -100,10 +107,10 @@ static const PolicySettings &environmentDefaults()
+ static void apply(const PolicySettings &settings)
+ {
+     const bool active = kernelAllowed() && settings.enabled;
+-    policy.schedulerMarginMode.store(active ? std::clamp(settings.schedulerMarginMode, 0, 2) : 0, std::memory_order_relaxed);
+-    policy.renderBudgetMode.store(active ? std::clamp(settings.renderBudgetMode, 0, 2) : 0, std::memory_order_relaxed);
++    policy.schedulerMarginMode.store(active ? std::clamp(settings.schedulerMarginMode, 0, s_maxPolicyMode) : 0, std::memory_order_relaxed);
++    policy.renderBudgetMode.store(active ? std::clamp(settings.renderBudgetMode, 0, s_maxPolicyMode) : 0, std::memory_order_relaxed);
+     policy.vrrRepaintCoalescing.store(active && settings.vrrRepaintCoalescing, std::memory_order_relaxed);
+-    policy.schedulerMarginUs.store(active ? std::clamp(settings.schedulerMarginUs, 0, 10'000) : 1000, std::memory_order_relaxed);
++    policy.schedulerMarginUs.store(active ? std::clamp(settings.schedulerMarginUs, 0, s_maxSchedulerMarginUs) : s_stockSchedulerMarginUs, std::memory_order_relaxed);
+     policy.adaptiveSafetyMargin.store(active && settings.adaptiveSafetyMargin, std::memory_order_relaxed);
+     policy.tearingWithOtherPlanes.store(active && settings.tearingWithOtherPlanes, std::memory_order_relaxed);
+     policy.earlyBufferApply.store(active && settings.earlyBufferApply, std::memory_order_relaxed);
+diff --git a/src/core/latencyexperiment.h b/src/core/latencyexperiment.h
+index 47cf6ffb0a..8654f47bba 100644
+--- a/src/core/latencyexperiment.h
++++ b/src/core/latencyexperiment.h
+@@ -10,6 +10,7 @@
+ 
+ #include <atomic>
+ #include <chrono>
++#include <cstdint>
+ 
+ namespace KWin::LatencyExperiment
+ {
+@@ -34,6 +35,20 @@ KWIN_EXPORT bool captureEnabled();
+  */
+ KWIN_EXPORT void ensureLoaded();
+ 
++// The margin and render budget modes run from 0, stock, to this, adaptive.
++inline constexpr int s_maxPolicyMode = 2;
++// The scheduler margin of stock KWin, and the largest one that can be requested.
++inline constexpr int s_stockSchedulerMarginUs = 1000;
++inline constexpr int s_maxSchedulerMarginUs = 10'000;
++// A capture file is flushed every time this many rows were written to it.
++inline constexpr uint64_t s_captureFlushRows = 256;
++
++/**
++ * Reads from @p variable how many samples a telemetry writer takes per row it
++ * writes, or returns @p fallback when the variable is not a number.
++ */
++KWIN_EXPORT uint64_t telemetrySampleDivisor(const char *variable, int fallback);
++
+ /**
+  * The effective live policy: the kernel gate, the master switch and each knob
+  * are already combined, so readers never combine them. The main thread is the
+@@ -44,7 +59,7 @@ struct Policy
+     std::atomic<int> schedulerMarginMode{0};
+     std::atomic<int> renderBudgetMode{0};
+     std::atomic<bool> vrrRepaintCoalescing{false};
+-    std::atomic<int> schedulerMarginUs{1000};
++    std::atomic<int> schedulerMarginUs{s_stockSchedulerMarginUs};
+     std::atomic<bool> adaptiveSafetyMargin{false};
+     std::atomic<bool> tearingWithOtherPlanes{false};
+     std::atomic<bool> earlyBufferApply{false};
+diff --git a/src/core/renderbackend.cpp b/src/core/renderbackend.cpp
+index 1380dd943f..ed5bab905c 100644
+--- a/src/core/renderbackend.cpp
++++ b/src/core/renderbackend.cpp
+@@ -176,11 +176,6 @@ std::chrono::nanoseconds OutputFrame::predictedRenderTime() const
+     return m_predictedRenderTime;
+ }
+ 
+-uint64_t OutputFrame::latencyFrameSequence() const
+-{
+-    return m_latencyTelemetry.frameSequence;
+-}
+-
+ void OutputFrame::recordCompositeStart(std::chrono::steady_clock::time_point timestamp)
+ {
+     m_latencyTelemetry.compositeStart = timestamp;
+diff --git a/src/core/renderbackend.h b/src/core/renderbackend.h
+index 57b4e023e9..bfadad4337 100644
+--- a/src/core/renderbackend.h
++++ b/src/core/renderbackend.h
+@@ -141,7 +141,6 @@ public:
+     std::chrono::nanoseconds refreshDuration() const;
+     std::chrono::nanoseconds predictedRenderTime() const;
+ 
+-    uint64_t latencyFrameSequence() const;
+     void recordCompositeStart(std::chrono::steady_clock::time_point timestamp);
+     void recordPrePaint(std::chrono::nanoseconds duration);
+     void recordLayerSetup(std::chrono::nanoseconds duration);
+diff --git a/src/core/renderloop.cpp b/src/core/renderloop.cpp
+index 6db1adee48..61aacb6bfa 100644
+--- a/src/core/renderloop.cpp
++++ b/src/core/renderloop.cpp
+@@ -11,7 +11,6 @@
+ #include "renderloop_p.h"
+ #include "scene/surfaceitem.h"
+ #include "scene/windowitem.h"
+-#include "utils/envvar.h"
+ #include "window.h"
+ #include "workspace.h"
+ 
+@@ -27,8 +26,7 @@ RenderLoopPrivate *RenderLoopPrivate::get(RenderLoop *loop)
+ 
+ static const bool s_latencyCapture = LatencyExperiment::captureEnabled();
+ static const bool s_printDebugInfo = LatencyExperiment::kernelAllowed() && (s_latencyCapture || qEnvironmentVariableIntValue("KWIN_LOG_PERFORMANCE_DATA") != 0);
+-static const uint64_t s_compositorTelemetrySampleDivisor = static_cast<uint64_t>(std::clamp(
+-    environmentVariableIntValue("KWIN_COMPOSITOR_TELEMETRY_SAMPLE_DIVISOR").value_or(16), 1, 4096));
++static const uint64_t s_compositorTelemetrySampleDivisor = LatencyExperiment::telemetrySampleDivisor("KWIN_COMPOSITOR_TELEMETRY_SAMPLE_DIVISOR", 16);
+ 
+ static constexpr unsigned int s_adaptiveMarginWindowSize = 256;
+ static constexpr unsigned int s_adaptiveExternalStallFallbackCount = 2;
+@@ -554,7 +552,7 @@ void RenderLoopPrivate::notifyFrameCompleted(std::chrono::nanoseconds timestamp,
+                            << "," << frameTelemetry.frameSequence << "," << frameTelemetry.frameCreated.time_since_epoch().count() << "," << frameTelemetry.compositeStart.time_since_epoch().count()
+                            << "," << frameTelemetry.completionCallback.time_since_epoch().count() << "," << frameTelemetry.prePaintDuration.count() << "," << frameTelemetry.layerSetupDuration.count()
+                            << "," << frameTelemetry.directScanoutPrepareDuration.count() << "," << frameTelemetry.cpuRenderLayersDuration.count() << "," << frameTelemetry.postPaintDuration.count() << "\n";
+-            if (s_latencyCapture && ++latencyRowsSinceFlush == 256) {
++            if (s_latencyCapture && ++latencyRowsSinceFlush == LatencyExperiment::s_captureFlushRows) {
+                 m_debugOutput->flush();
+                 latencyRowsSinceFlush = 0;
+             }

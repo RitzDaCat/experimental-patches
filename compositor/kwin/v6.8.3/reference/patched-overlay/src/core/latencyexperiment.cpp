@@ -23,6 +23,13 @@ namespace KWin::LatencyExperiment
 
 Policy policy;
 
+static constexpr int s_maxTelemetrySampleDivisor = 4096;
+
+uint64_t telemetrySampleDivisor(const char *variable, int fallback)
+{
+    return static_cast<uint64_t>(std::clamp(environmentVariableIntValue(variable).value_or(fallback), 1, s_maxTelemetrySampleDivisor));
+}
+
 static bool computeKernelAllowed()
 {
     QByteArray expectedRelease = qgetenv("KWIN_COMPOSITOR_EXPERIMENT_KERNEL_RELEASE");
@@ -60,7 +67,7 @@ bool captureEnabled()
 // The requested policy, before the kernel gate is applied. The boot-time
 // defaults come from the environment, so every KWIN_* variable already
 // documented keeps working, and each kwinrc key overrides its default. None
-// of this is read on a frame path.
+// of this is read on a frame path. apply() bounds the numbers.
 struct PolicySettings
 {
     bool enabled;
@@ -78,10 +85,10 @@ static PolicySettings readEnvironmentDefaults()
 {
     return PolicySettings{
         .enabled = environmentVariableIntValue("KWIN_LATENCY_EXPERIMENT").value_or(1) == 1,
-        .schedulerMarginMode = std::clamp(environmentVariableIntValue("KWIN_ADAPTIVE_COMPOSITOR_MARGIN").value_or(2), 0, 2),
-        .renderBudgetMode = std::clamp(environmentVariableIntValue("KWIN_ADAPTIVE_RENDER_BUDGET").value_or(2), 0, 2),
+        .schedulerMarginMode = environmentVariableIntValue("KWIN_ADAPTIVE_COMPOSITOR_MARGIN").value_or(s_maxPolicyMode),
+        .renderBudgetMode = environmentVariableIntValue("KWIN_ADAPTIVE_RENDER_BUDGET").value_or(s_maxPolicyMode),
         .vrrRepaintCoalescing = environmentVariableIntValue("KWIN_VRR_REPAINT_COALESCING").value_or(1) == 1,
-        .schedulerMarginUs = std::clamp(environmentVariableIntValue("KWIN_COMPOSITOR_SCHEDULING_MARGIN_US").value_or(1000), 0, 10'000),
+        .schedulerMarginUs = environmentVariableIntValue("KWIN_COMPOSITOR_SCHEDULING_MARGIN_US").value_or(s_stockSchedulerMarginUs),
         .adaptiveSafetyMargin = environmentVariableIntValue("KWIN_ADAPTIVE_DRM_SAFETY_MARGIN").value_or(1) == 1,
         .tearingWithOtherPlanes = environmentVariableIntValue("KWIN_TEARING_WITH_OTHER_PLANES").value_or(1) == 1,
         .earlyBufferApply = environmentVariableIntValue("KWIN_EARLY_BUFFER_APPLY").value_or(1) == 1,
@@ -100,10 +107,10 @@ static const PolicySettings &environmentDefaults()
 static void apply(const PolicySettings &settings)
 {
     const bool active = kernelAllowed() && settings.enabled;
-    policy.schedulerMarginMode.store(active ? std::clamp(settings.schedulerMarginMode, 0, 2) : 0, std::memory_order_relaxed);
-    policy.renderBudgetMode.store(active ? std::clamp(settings.renderBudgetMode, 0, 2) : 0, std::memory_order_relaxed);
+    policy.schedulerMarginMode.store(active ? std::clamp(settings.schedulerMarginMode, 0, s_maxPolicyMode) : 0, std::memory_order_relaxed);
+    policy.renderBudgetMode.store(active ? std::clamp(settings.renderBudgetMode, 0, s_maxPolicyMode) : 0, std::memory_order_relaxed);
     policy.vrrRepaintCoalescing.store(active && settings.vrrRepaintCoalescing, std::memory_order_relaxed);
-    policy.schedulerMarginUs.store(active ? std::clamp(settings.schedulerMarginUs, 0, 10'000) : 1000, std::memory_order_relaxed);
+    policy.schedulerMarginUs.store(active ? std::clamp(settings.schedulerMarginUs, 0, s_maxSchedulerMarginUs) : s_stockSchedulerMarginUs, std::memory_order_relaxed);
     policy.adaptiveSafetyMargin.store(active && settings.adaptiveSafetyMargin, std::memory_order_relaxed);
     policy.tearingWithOtherPlanes.store(active && settings.tearingWithOtherPlanes, std::memory_order_relaxed);
     policy.earlyBufferApply.store(active && settings.earlyBufferApply, std::memory_order_relaxed);

@@ -546,12 +546,14 @@ static bool isPerChannelAffine(const ColorOp::Operation &op)
 static constexpr double s_nvidiaDivisorOne = 4294967296.0;
 static constexpr double s_nvidiaDivisorLimit = 2147483648.0;
 
+// the LUT alone, with no hardware transfer function ahead of it
+static constexpr NvidiaOutputLutConfig s_nvidiaOutputLutOnly{
+    .transferFunction = NvidiaRegammaTransferFunction::Default,
+    .divisor = 1.0,
+};
+
 NvidiaOutputLutConfig nvidiaOutputLutConfig(const std::deque<ColorOp::Operation> &operations)
 {
-    constexpr NvidiaOutputLutConfig lutOnly{
-        .transferFunction = NvidiaRegammaTransferFunction::Default,
-        .divisor = 1.0,
-    };
     // track where the affine prefix maps 0 and 1, to find its scale
     QVector3D zero(0, 0, 0);
     QVector3D one(1, 1, 1);
@@ -561,13 +563,13 @@ NvidiaOutputLutConfig nvidiaOutputLutConfig(const std::deque<ColorOp::Operation>
             const QVector3D slope = one - zero;
             const double scale = std::max({slope.x(), slope.y(), slope.z()});
             if (!std::isfinite(scale) || scale <= 0) {
-                return lutOnly;
+                return s_nvidiaOutputLutOnly;
             }
             // the PQ curve takes luminance normalized to its range; the LUT
             // after it corrects the remaining offset and per-channel scale
             const double divisor = (inverseTf->tf.maxLuminance - inverseTf->tf.minLuminance) / scale;
             if (!std::isfinite(divisor) || divisor >= s_nvidiaDivisorLimit) {
-                return lutOnly;
+                return s_nvidiaOutputLutOnly;
             }
             return NvidiaOutputLutConfig{
                 .transferFunction = NvidiaRegammaTransferFunction::PQ,
@@ -576,12 +578,12 @@ NvidiaOutputLutConfig nvidiaOutputLutConfig(const std::deque<ColorOp::Operation>
         }
         if (!isPerChannelAffine(op)) {
             // the input isn't linear light, a uniformly spaced LUT fits it better
-            return lutOnly;
+            return s_nvidiaOutputLutOnly;
         }
         zero = ColorOp::applyOperation(op, zero);
         one = ColorOp::applyOperation(op, one);
     }
-    return lutOnly;
+    return s_nvidiaOutputLutOnly;
 }
 
 double nvidiaOutputLutSample(const NvidiaOutputLutConfig &config, uint32_t index, uint32_t size)
@@ -602,10 +604,7 @@ NvidiaOutputLutColorOp::NvidiaOutputLutColorOp(DrmAbstractColorOp *next, DrmEnum
     : DrmLutColorOp16(next, lut, nullptr, lutSize, nullptr)
     , m_transferFunction(transferFunction)
     , m_divisor(divisor)
-    , m_config{
-          .transferFunction = NvidiaRegammaTransferFunction::Default,
-          .divisor = 1.0,
-      }
+    , m_config(s_nvidiaOutputLutOnly)
 {
 }
 

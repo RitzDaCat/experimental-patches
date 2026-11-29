@@ -44,9 +44,9 @@ class CaptureAnalyzerTest(support.TestCase):
     def test_revision15_flushes_each_output_by_its_own_row_count(self):
         renderloop = (OVERLAY / "renderloop.cpp").read_text()
         private_header = (OVERLAY / "renderloop_p.h").read_text()
-        self.assertIn("++latencyRowsSinceFlush == 256", renderloop)
+        self.assertIn("++latencyRowsSinceFlush == LatencyExperiment::s_captureFlushRows", renderloop)
         self.assertIn("uint64_t latencyRowsSinceFlush = 0;", private_header)
-        self.assertNotIn("frameTelemetry.frameSequence % 256", renderloop)
+        self.assertNotIn("frameTelemetry.frameSequence %", renderloop)
 
     def test_summarizes_compositor_and_drm_samples(self):
         with tempfile.TemporaryDirectory() as directory:

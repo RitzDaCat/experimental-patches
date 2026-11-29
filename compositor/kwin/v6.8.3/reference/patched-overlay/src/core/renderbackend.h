@@ -141,7 +141,6 @@ public:
     std::chrono::nanoseconds refreshDuration() const;
     std::chrono::nanoseconds predictedRenderTime() const;
 
-    uint64_t latencyFrameSequence() const;
     void recordCompositeStart(std::chrono::steady_clock::time_point timestamp);
     void recordPrePaint(std::chrono::nanoseconds duration);
     void recordLayerSetup(std::chrono::nanoseconds duration);

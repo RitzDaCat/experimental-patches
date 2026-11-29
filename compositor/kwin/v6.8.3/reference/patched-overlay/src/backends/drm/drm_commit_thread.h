@@ -82,6 +82,8 @@ private:
     void handlePing();
     std::chrono::nanoseconds currentBaseSafetyMargin() const;
     void learnFromPageflip(TimePoint pageflip);
+    // the capture row of the commit that submit() has just sent
+    PendingCommitTelemetry commitTelemetry(const DrmAtomicCommit &commit, TimePoint submitStart, TimePoint submitEnd, uint64_t queueDepth);
     void writeCommitTelemetry(const PendingCommitTelemetry &sample, bool success, std::chrono::nanoseconds pageflipTimestamp, TimePoint callbackTime);
 
     DrmGpu *const m_gpu;

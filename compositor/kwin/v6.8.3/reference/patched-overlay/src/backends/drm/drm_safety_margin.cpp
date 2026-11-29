@@ -16,8 +16,8 @@ namespace KWin
 void DrmSafetyMargin::reset(std::chrono::nanoseconds refreshDuration, std::chrono::nanoseconds ceiling)
 {
     m_ceiling = std::max(ceiling, 0ns);
-    m_guard = std::max(refreshDuration / 2048, 1ns);
-    m_headroom = std::max(refreshDuration / 256, 1ns);
+    m_guard = std::max(refreshDuration / s_guardDivisor, 1ns);
+    m_headroom = std::max(refreshDuration / s_headroomDivisor, 1ns);
     m_allowance = m_ceiling;
     m_provenUnsafeLead = -1ns;
     m_windowOutcomes = 0;
@@ -36,7 +36,7 @@ void DrmSafetyMargin::addOutcome(std::chrono::nanoseconds lead, bool hit)
         // Only a commit that honoured the allowance can blame it; one that
         // arrived late has already been accounted for by the bound above.
         if (lead + m_guard >= m_allowance) {
-            if (++m_windowMisses >= 2) {
+            if (++m_windowMisses >= s_restoreMisses) {
                 m_allowance = m_ceiling;
             } else {
                 m_allowance = std::min(m_ceiling, std::max(m_allowance, lead + (m_ceiling - lead) / 2));
@@ -54,7 +54,7 @@ void DrmSafetyMargin::closeWindow()
         const auto floor = m_provenUnsafeLead < 0ns ? m_guard : std::max(m_guard, m_provenUnsafeLead + m_headroom);
         const auto target = std::min(m_ceiling, floor);
         if (m_allowance > target) {
-            m_allowance = std::max(target, m_allowance - std::max((m_allowance - target) / 4, m_guard));
+            m_allowance = std::max(target, m_allowance - std::max((m_allowance - target) / s_stepDivisor, m_guard));
         }
     }
     m_windowOutcomes = 0;

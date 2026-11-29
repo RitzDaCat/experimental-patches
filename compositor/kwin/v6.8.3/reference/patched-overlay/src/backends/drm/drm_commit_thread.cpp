@@ -207,22 +207,7 @@ void DrmCommitThread::submit()
         m_committedLead = m_targetPageflipTime - m_lastCommitTime;
         m_committedTrains = LatencyExperiment::adaptiveSafetyMargin() && !m_vrr && !m_tearing;
         if (s_latencyCaptureEnabled) {
-            m_pendingCommitTelemetry = PendingCommitTelemetry{
-                .sequence = ++m_latencySequence,
-                .target = m_targetPageflipTime,
-                .queuedAt = m_oldestQueuedAt,
-                .submitStart = telemetryStart,
-                .submitEnd = m_lastCommitTime,
-                .queueAge = m_oldestQueuedAt == TimePoint{} ? 0ns : std::max(telemetryStart - m_oldestQueuedAt, 0ns),
-                .safetyMargin = m_safetyMargin,
-                .baseSafetyMargin = m_baseSafetyMargin,
-                .provenUnsafeLead = m_learnedSafetyMargin.provenUnsafeLead(),
-                .readinessRetries = m_readinessRetries,
-                .buffersReady = commit->buffersReadyTime(),
-                .queueDepth = telemetryQueueDepth,
-                .vrr = vrr.value_or(m_vrr),
-                .tearing = commit->isTearing(),
-            };
+            m_pendingCommitTelemetry = commitTelemetry(*commit, telemetryStart, m_lastCommitTime, telemetryQueueDepth);
             m_readinessRetries = 0;
             m_oldestQueuedAt = m_commits.empty() ? TimePoint{} : m_lastCommitTime;
         }
@@ -245,23 +230,7 @@ void DrmCommitThread::submit()
     } else {
         if (s_latencyCaptureEnabled) {
             const auto telemetryEnd = std::chrono::steady_clock::now();
-            writeCommitTelemetry(PendingCommitTelemetry{
-                                     .sequence = ++m_latencySequence,
-                                     .target = m_targetPageflipTime,
-                                     .queuedAt = m_oldestQueuedAt,
-                                     .submitStart = telemetryStart,
-                                     .submitEnd = telemetryEnd,
-                                     .queueAge = m_oldestQueuedAt == TimePoint{} ? 0ns : std::max(telemetryStart - m_oldestQueuedAt, 0ns),
-                                     .safetyMargin = m_safetyMargin,
-                                     .baseSafetyMargin = m_baseSafetyMargin,
-                                     .provenUnsafeLead = m_learnedSafetyMargin.provenUnsafeLead(),
-                                     .readinessRetries = m_readinessRetries,
-                                     .buffersReady = commit->buffersReadyTime(),
-                                     .queueDepth = telemetryQueueDepth,
-                                     .vrr = vrr.value_or(m_vrr),
-                                     .tearing = commit->isTearing(),
-                                 },
-                                 false, 0ns, telemetryEnd);
+            writeCommitTelemetry(commitTelemetry(*commit, telemetryStart, telemetryEnd, telemetryQueueDepth), false, 0ns, telemetryEnd);
         }
         if (m_commits.size() > 1) {
             // the failure may have been because of the reordering of commits
@@ -561,6 +530,26 @@ std::chrono::nanoseconds DrmCommitThread::pageFlipped(std::chrono::nanoseconds t
     return m_safetyMargin;
 }
 
+DrmCommitThread::PendingCommitTelemetry DrmCommitThread::commitTelemetry(const DrmAtomicCommit &commit, TimePoint submitStart, TimePoint submitEnd, uint64_t queueDepth)
+{
+    return PendingCommitTelemetry{
+        .sequence = ++m_latencySequence,
+        .target = m_targetPageflipTime,
+        .queuedAt = m_oldestQueuedAt,
+        .submitStart = submitStart,
+        .submitEnd = submitEnd,
+        .queueAge = m_oldestQueuedAt == TimePoint{} ? 0ns : std::max(submitStart - m_oldestQueuedAt, 0ns),
+        .safetyMargin = m_safetyMargin,
+        .baseSafetyMargin = m_baseSafetyMargin,
+        .provenUnsafeLead = m_learnedSafetyMargin.provenUnsafeLead(),
+        .readinessRetries = m_readinessRetries,
+        .buffersReady = commit.buffersReadyTime(),
+        .queueDepth = queueDepth,
+        .vrr = commit.isVrr().value_or(m_vrr),
+        .tearing = commit.isTearing(),
+    };
+}
+
 void DrmCommitThread::writeCommitTelemetry(const PendingCommitTelemetry &sample, bool success, std::chrono::nanoseconds pageflipTimestamp, TimePoint callbackTime)
 {
     if (!m_latencyOutput) {
@@ -575,7 +564,7 @@ void DrmCommitThread::writeCommitTelemetry(const PendingCommitTelemetry &sample,
         *m_latencyOutput << sample.buffersReady->count();
     }
     *m_latencyOutput << "\n";
-    if (++m_latencyRowsSinceFlush == 256) {
+    if (++m_latencyRowsSinceFlush == LatencyExperiment::s_captureFlushRows) {
         m_latencyOutput->flush();
         m_latencyRowsSinceFlush = 0;
     }

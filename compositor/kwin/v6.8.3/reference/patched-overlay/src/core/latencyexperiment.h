@@ -10,6 +10,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 
 namespace KWin::LatencyExperiment
 {
@@ -34,6 +35,20 @@ KWIN_EXPORT bool captureEnabled();
  */
 KWIN_EXPORT void ensureLoaded();
 
+// The margin and render budget modes run from 0, stock, to this, adaptive.
+inline constexpr int s_maxPolicyMode = 2;
+// The scheduler margin of stock KWin, and the largest one that can be requested.
+inline constexpr int s_stockSchedulerMarginUs = 1000;
+inline constexpr int s_maxSchedulerMarginUs = 10'000;
+// A capture file is flushed every time this many rows were written to it.
+inline constexpr uint64_t s_captureFlushRows = 256;
+
+/**
+ * Reads from @p variable how many samples a telemetry writer takes per row it
+ * writes, or returns @p fallback when the variable is not a number.
+ */
+KWIN_EXPORT uint64_t telemetrySampleDivisor(const char *variable, int fallback);
+
 /**
  * The effective live policy: the kernel gate, the master switch and each knob
  * are already combined, so readers never combine them. The main thread is the
@@ -44,7 +59,7 @@ struct Policy
     std::atomic<int> schedulerMarginMode{0};
     std::atomic<int> renderBudgetMode{0};
     std::atomic<bool> vrrRepaintCoalescing{false};
-    std::atomic<int> schedulerMarginUs{1000};
+    std::atomic<int> schedulerMarginUs{s_stockSchedulerMarginUs};
     std::atomic<bool> adaptiveSafetyMargin{false};
     std::atomic<bool> tearingWithOtherPlanes{false};
     std::atomic<bool> earlyBufferApply{false};

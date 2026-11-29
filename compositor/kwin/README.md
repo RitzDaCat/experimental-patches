@@ -5,7 +5,7 @@ patched KWin compiles and passes its patched-path tests; no package has been
 built, installed or run yet (revision 34). See the
 [compatibility matrix](../../compatibility/).
 
-The complete [KWin 6.8.3 bundle](v6.8.3/) is included here: all 25 patches,
+The complete [KWin 6.8.3 bundle](v6.8.3/) is included here: all 26 patches,
 the Arch package recipe, installer, policy switch and per-game wrappers, capture tools,
 tests and source references. No private repository is needed.
 
@@ -101,3 +101,4 @@ timer) are part of KWin 6.8, 13 is obsolete in 6.8, 15 is not ported yet, and
 | 30 | `0030-drm-tearing-with-other-planes` | Keeps the cursor plane enabled while a window tears; a commit that changes another plane is shown without tearing (`TearingWithOtherPlanes`) |
 | 31 | `0031-default-latency-policy-on` | Turns the policy on by default; `Enabled=false`, or one behaviour's own key, returns stock live |
 | 32 | `0032-early-buffer-apply` | On a tearing or VRR output with no cursor shown, applies a directly scanned out buffer before the game's GPU work on it ends; the DRM commit thread waits for the fence, the display never does (`EarlyBufferApply`) |
+| 33 | `0033-latency-cleanup` | Names the numbers the series repeated and shares its duplicated code; no behaviour change |

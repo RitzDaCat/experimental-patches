@@ -46,7 +46,7 @@ testUnsignaledReadFenceHoldsCommit and testReadFenceWaitNeedsAtomic, which
 CachyOS's x86-64-v4 rebuild of Arch's 6.8.3-3, with the same file list,
 dependencies and exported KWin symbols, so only pkgrel moves. Synced to
 revision 34 (`19ebad84eb99b721699c3c5228ebdc24dcc25a8b`) on 2026-11-28: the
-patches are unchanged. The pacman hook and `kwin-latencyctl` read the baked
+patches up to 0032 are unchanged. The pacman hook and `kwin-latencyctl` read the baked
 kernel release for every kernel naming, `install.sh` compares the package
 version with the repository before it builds and picks the rollback package
 by version, `trace` samples every GPU, and the tests moved to pytest. The
@@ -54,7 +54,10 @@ superseded reviews, test protocols, replay tools and colour harness are
 removed. Resynced at
 `b15de390833d16145c90fd68f1922401757a02bd` on 2026-11-28: four tests
 that another test already covered are removed; nothing a tester builds or
-runs changed.
+runs changed. Resynced at
+`45f9087e77176ef4216ed2a14d75b501afcbd040` on 2026-11-28: patch 0033
+names the numbers the series repeated and shares its duplicated code, with
+no behaviour change, and `check()` also runs testDrmSafetyMargin.
 The files required to build, verify, install, activate, compare, capture and
 recover are included in this directory. The development repository is not a
 tester dependency.

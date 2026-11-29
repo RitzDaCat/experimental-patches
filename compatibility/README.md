@@ -87,9 +87,9 @@ as revision 29. Revision 29 moved to 6.8.3, revision 30 dropped 16, 21 and
 revision 32 added 31 and moved to the Arch 6.8.3-3 base, a Qt 6.12.1 rebuild,
 and revision 33 added 32 and moved to the CachyOS 6.8.3-3.1 base, a rebuild
 of Arch's 6.8.3-3. Revision 34 changed the pacman hook and the tools and
-left the patches as they were.
+added 33, a cleanup with no behaviour change.
 Arch 6.8.3-3 applies the upstream input fixes 1940416 and 47f0382; the
-package applies them first, and the 25 patches follow in order with no
+package applies them first, and the 26 patches follow in order with no
 fuzz. The base hashes are those of the touched files after the two fixes.
 Patches 1/2 are upstream in 6.8 and were removed; 13 is obsolete because 6.8
 requests the DRM plane colour pipeline only with
