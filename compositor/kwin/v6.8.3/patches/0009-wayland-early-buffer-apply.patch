@@ -1,0 +1,1135 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 12:15:00 -0600
+Subject: [PATCH] wayland: apply direct-scanout buffers before acquire fence
+ signals
+
+For a lone surface previously scanned out directly on a tearing or VRR
+output with no cursor shown and no secondary consumer, export its
+acquire timeline point as a sync_file and apply the transaction at once
+([LatencyExperiment] EarlyBufferApply / KWIN_EARLY_BUFFER_APPLY).
+
+The DRM commit thread sleeps in ppoll() on the buffer fences and an
+eventfd instead of polling every 50 us, guarding against null bufferRef
+on released framebuffers, empty readiness fd sets, POLLERR/POLLHUP/POLLNVAL
+spins, and cursor-demoted tearing transitions.
+---
+ autotests/drm/mockDrmTest.cpp                |  90 +++++++++++
+ src/backends/drm/drm_buffer.cpp              |  71 ++++++++-
+ src/backends/drm/drm_buffer.h                |  19 +++
+ src/backends/drm/drm_commit.cpp              |  32 +++-
+ src/backends/drm/drm_commit.h                |  14 ++
+ src/backends/drm/drm_commit_thread.cpp       | 158 ++++++++++++++-----
+ src/backends/drm/drm_commit_thread.h         |  16 ++
+ src/backends/drm/drm_egl_layer.cpp           |   7 +-
+ src/backends/drm/drm_egl_layer.h             |   2 +-
+ src/backends/drm/drm_virtual_egl_layer.cpp   |   5 +-
+ src/backends/drm/drm_virtual_egl_layer.h     |   2 +-
+ src/backends/wayland/wayland_egl_backend.cpp |   5 +-
+ src/backends/wayland/wayland_egl_backend.h   |   2 +-
+ src/compositor.cpp                           |   2 +-
+ src/core/outputlayer.cpp                     |   2 +-
+ src/core/outputlayer.h                       |   8 +-
+ src/scene/surfaceitem_wayland.cpp            |  45 +++++-
+ src/scene/surfaceitem_wayland.h              |   1 +
+ src/wayland/surface.cpp                      |  20 ++-
+ src/wayland/surface.h                        |  18 +++
+ src/wayland/surface_p.h                      |   4 +
+ src/wayland/transaction.cpp                  |  29 +++-
+ src/wayland/transaction.h                    |   1 +
+ 23 files changed, 495 insertions(+), 58 deletions(-)
+
+diff --git a/autotests/drm/mockDrmTest.cpp b/autotests/drm/mockDrmTest.cpp
+index 535ab1ae1e3e..5c867c728b03 100644
+--- a/autotests/drm/mockDrmTest.cpp
++++ b/autotests/drm/mockDrmTest.cpp
+@@ -18,6 +18,7 @@
+ #include "core/outputlayer.h"
+ #include "core/session.h"
+ #include "drm_backend.h"
++#include "drm_buffer.h"
+ #include "drm_colorop.h"
+ #include "drm_commit.h"
+ #include "drm_connector.h"
+@@ -37,6 +38,8 @@
+ #include <array>
+ #include <drm_fourcc.h>
+ #include <fcntl.h>
++#include <poll.h>
++#include <sys/eventfd.h>
+ #include <sys/socket.h>
+ #include <sys/utsname.h>
+ 
+@@ -97,6 +100,9 @@ private Q_SLOTS:
+     void testNvidiaOutputLutReplacesGammaLut();
+     void testNvidiaOutputLutEncodesPq();
+     void testQueuedMergeTearing();
++    void testUnsignaledReadFenceHoldsCommit();
++    void testReadFenceWaitNeedsAtomic_data();
++    void testReadFenceWaitNeedsAtomic();
+ };
+ 
+ static void verifyCleanup(MockGpu *mockGpu)
+@@ -839,5 +845,89 @@ void DrmTest::testQueuedMergeTearing()
+     verifyCleanup(mockGpu.get());
+ }
+ 
++void DrmTest::testUnsignaledReadFenceHoldsCommit()
++{
++    // catches a buffer applied before its acquire fence signaled reaching the
++    // display while the client is still drawing it, and the fds the commit
++    // thread polls for that buffer not being its fence, so the wait misses
++    // the moment the buffer becomes ready
++    const auto mockGpu = findPrimaryDevice(1);
++    QVERIFY(mockGpu);
++    const auto session = Session::create(Session::Type::Noop);
++    const auto backend = std::make_unique<DrmBackend>(session.get());
++    auto gpu = std::make_unique<DrmGpu>(backend.get(), mockGpu->fd, DrmDevice::open(mockGpu->devNode));
++    auto plane = std::make_unique<DrmPlane>(gpu.get(), mockGpu->planes.front()->id);
++    QVERIFY(plane->init());
++
++    uint32_t framebufferId = 0;
++    QCOMPARE(drmModeAddFB2(mockGpu->fd, 64, 64, DRM_FORMAT_XRGB8888, nullptr, nullptr, nullptr, &framebufferId, 0), 0);
++    // An eventfd polls readable once written, as a sync_file does once its
++    // fence signals. Readiness is all this test reads: the mock plane has no
++    // IN_FENCE_FD, and the fence ioctls are not reached.
++    FileDescriptor fence(eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK));
++    QVERIFY(fence.isValid());
++    const int fenceFd = fence.get();
++    auto buffer = std::make_shared<DrmFramebuffer>(std::make_shared<DrmFramebufferData>(gpu.get(), framebufferId, nullptr), nullptr, std::move(fence));
++
++    auto commit = std::make_unique<DrmAtomicCommit>(gpu.get());
++    commit->setPresentationMode(PresentationMode::Async);
++    commit->addBuffer(plane.get(), buffer, nullptr);
++    QVERIFY(!commit->isReadyFor(std::chrono::steady_clock::now()));
++
++    std::vector<std::shared_ptr<DrmFramebuffer>> waiting;
++    commit->addUnreadableBuffers(waiting);
++    QCOMPARE(waiting.size(), size_t(1));
++    std::vector<pollfd> fds;
++    waiting.front()->addReadinessFds(fds);
++    QCOMPARE(fds.size(), size_t(1));
++    QCOMPARE(fds.front().fd, fenceFd);
++
++    QCOMPARE(eventfd_write(fenceFd, 1), 0);
++    QVERIFY(commit->isReadyFor(std::chrono::steady_clock::now()));
++
++    // A framebuffer without a sync_file or backing GraphicsBuffer must stay readable and not dereference null.
++    uint32_t emptyFbId = 0;
++    QCOMPARE(drmModeAddFB2(mockGpu->fd, 64, 64, DRM_FORMAT_XRGB8888, nullptr, nullptr, nullptr, &emptyFbId, 0), 0);
++    auto emptyBuffer = std::make_shared<DrmFramebuffer>(std::make_shared<DrmFramebufferData>(gpu.get(), emptyFbId, nullptr), nullptr, FileDescriptor{});
++    QVERIFY(emptyBuffer->isReadable());
++    fds.clear();
++    emptyBuffer->addReadinessFds(fds);
++    QVERIFY(fds.empty());
++    emptyBuffer.reset();
++
++    commit.reset();
++    waiting.clear();
++    buffer.reset();
++    plane.reset();
++    gpu.reset();
++    verifyCleanup(mockGpu.get());
++}
++
++void DrmTest::testReadFenceWaitNeedsAtomic_data()
++{
++    QTest::addColumn<int>("AMS");
++    QTest::newRow("atomic") << 1;
++    QTest::newRow("legacy") << 0;
++}
++
++void DrmTest::testReadFenceWaitNeedsAtomic()
++{
++    // catches a legacy GPU accepting a scanout buffer whose fence has not
++    // signaled: legacy commits don't wait for it, so the display would show
++    // the buffer before the client finished drawing it
++    QFETCH(int, AMS);
++    const auto mockGpu = findPrimaryDevice(1);
++    QVERIFY(mockGpu);
++    mockGpu->deviceCaps[MOCKDRM_DEVICE_CAP_ATOMIC] = AMS;
++    const auto session = Session::create(Session::Type::Noop);
++    const auto backend = std::make_unique<DrmBackend>(session.get());
++    auto gpu = std::make_unique<DrmGpu>(backend.get(), mockGpu->fd, DrmDevice::open(mockGpu->devNode));
++
++    QCOMPARE(DrmFramebuffer::commitsWaitForReadFence(gpu.get()), AMS == 1);
++
++    gpu.reset();
++    verifyCleanup(mockGpu.get());
++}
++
+ QTEST_GUILESS_MAIN(DrmTest)
+ #include "mockDrmTest.moc"
+diff --git a/src/backends/drm/drm_buffer.cpp b/src/backends/drm/drm_buffer.cpp
+index 0465da23a473..7788b4eb7301 100644
+--- a/src/backends/drm/drm_buffer.cpp
++++ b/src/backends/drm/drm_buffer.cpp
+@@ -14,6 +14,8 @@
+ #include "utils/envvar.h"
+ 
+ // system
++#include <algorithm>
++#include <string_view>
+ #include <sys/mman.h>
+ #if defined(Q_OS_LINUX)
+ #include <linux/dma-buf.h>
+@@ -31,6 +33,12 @@ namespace KWin
+ 
+ static std::optional<bool> s_disableBufferWait = environmentVariableBoolValue("KWIN_DRM_DISABLE_BUFFER_READABILITY_CHECKS");
+ 
++static bool readabilityChecksDisabled(DrmGpu *gpu)
++{
++    // buffer readability checks cause frames to be wrongly delayed on Virtual Machines running vmwgfx
++    return s_disableBufferWait.value_or(gpu->drmDevice()->isVmwgfx());
++}
++
+ DrmFramebufferData::DrmFramebufferData(DrmGpu *gpu, uint32_t fbid, GraphicsBuffer *buffer)
+     : m_gpu(gpu)
+     , m_framebufferId(fbid)
+@@ -52,13 +60,12 @@ DrmFramebuffer::DrmFramebuffer(const std::shared_ptr<DrmFramebufferData> &data,
+     : m_data(data)
+     , m_bufferRef(buffer)
+ {
+-    if (s_disableBufferWait.value_or(data->m_gpu->drmDevice()->isVmwgfx())) {
+-        // buffer readability checks cause frames to be wrongly delayed on Virtual Machines running vmwgfx
++    if (readabilityChecksDisabled(data->m_gpu)) {
+         m_readable = true;
+     }
+     m_syncFd = std::move(readFence);
+ #if defined(Q_OS_LINUX)
+-    if (!m_syncFd.isValid()) {
++    if (!m_syncFd.isValid() && buffer && buffer->dmabufAttributes() && buffer->dmabufAttributes()->fd[0].isValid()) {
+         dma_buf_export_sync_file req{
+             .flags = DMA_BUF_SYNC_READ,
+             .fd = -1,
+@@ -97,7 +104,11 @@ bool DrmFramebuffer::isReadable()
+     } else if (m_syncFd.isValid()) {
+         return m_readable = m_syncFd.isReadable();
+     } else {
+-        const auto &fds = m_bufferRef->dmabufAttributes()->fd;
++        const auto *dmabuf = m_bufferRef ? m_bufferRef->dmabufAttributes() : nullptr;
++        if (!dmabuf) {
++            return m_readable = true;
++        }
++        const auto &fds = dmabuf->fd;
+         m_readable = std::ranges::all_of(fds, [](const auto &fd) {
+             return !fd.isValid() || fd.isReadable();
+         });
+@@ -105,6 +116,58 @@ bool DrmFramebuffer::isReadable()
+     }
+ }
+ 
++std::optional<std::chrono::nanoseconds> DrmFramebuffer::readFenceSignalTime() const
++{
++#if defined(Q_OS_LINUX)
++    if (!m_syncFd.isValid()) {
++        return std::nullopt;
++    }
++    sync_file_info info{};
++    if (drmIoctl(m_syncFd.get(), SYNC_IOC_FILE_INFO, &info) != 0 || info.status != 1 || info.num_fences == 0) {
++        return std::nullopt;
++    }
++    std::vector<sync_fence_info> fences(info.num_fences);
++    info.sync_fence_info = reinterpret_cast<uintptr_t>(fences.data());
++    if (drmIoctl(m_syncFd.get(), SYNC_IOC_FILE_INFO, &info) != 0) {
++        return std::nullopt;
++    }
++    // A point or dma-buf that was idle when it was exported hands out the
++    // kernel's stub fence, whose timestamp is from boot, not from this frame.
++    std::optional<std::chrono::nanoseconds> latest;
++    for (const sync_fence_info &fence : fences) {
++        if (std::string_view(fence.driver_name) != "stub") {
++            latest = std::max(latest.value_or(std::chrono::nanoseconds::zero()), std::chrono::nanoseconds(fence.timestamp_ns));
++        }
++    }
++    return latest;
++#else
++    return std::nullopt;
++#endif
++}
++
++void DrmFramebuffer::addReadinessFds(std::vector<pollfd> &fds) const
++{
++    if (m_syncFd.isValid()) {
++        fds.push_back(pollfd{.fd = m_syncFd.get(), .events = POLLIN, .revents = 0});
++        return;
++    }
++    const auto *dmabuf = m_bufferRef ? m_bufferRef->dmabufAttributes() : nullptr;
++    if (!dmabuf) {
++        return;
++    }
++    for (const auto &fd : dmabuf->fd) {
++        // a plane that is already readable would end the poll at once
++        if (fd.isValid() && !fd.isReadable()) {
++            fds.push_back(pollfd{.fd = fd.get(), .events = POLLIN, .revents = 0});
++        }
++    }
++}
++
++bool DrmFramebuffer::commitsWaitForReadFence(DrmGpu *gpu)
++{
++    return gpu->atomicModeSetting() && !readabilityChecksDisabled(gpu);
++}
++
+ void DrmFramebuffer::setDeadline(std::chrono::steady_clock::time_point deadline)
+ {
+ #ifdef SYNC_IOC_SET_DEADLINE
+diff --git a/src/backends/drm/drm_buffer.h b/src/backends/drm/drm_buffer.h
+index daea8bae2643..622ba3a357e4 100644
+--- a/src/backends/drm/drm_buffer.h
++++ b/src/backends/drm/drm_buffer.h
+@@ -14,6 +14,9 @@
+ 
+ #include <QPointer>
+ #include <chrono>
++#include <optional>
++#include <poll.h>
++#include <vector>
+ 
+ namespace KWin
+ {
+@@ -45,8 +48,24 @@ public:
+ 
+     void releaseBuffer();
+     bool isReadable();
++    /**
++     * Adds the file descriptors that poll readable once isReadable() turns
++     * true: the read fence, or the dma-buf planes when there is none.
++     */
++    void addReadinessFds(std::vector<pollfd> &fds) const;
++    /**
++     * Whether commits on @p gpu wait for isReadable(). Without that, a buffer
++     * with an unsignaled read fence would be shown before it's finished, or
++     * hold the display until the fence signals.
++     */
++    static bool commitsWaitForReadFence(DrmGpu *gpu);
+ 
+     const FileDescriptor &syncFd() const;
++    /**
++     * When the read fence signaled, on CLOCK_MONOTONIC, or nothing without a
++     * signaled fence. For capture only: it reads the fence with ioctls.
++     */
++    std::optional<std::chrono::nanoseconds> readFenceSignalTime() const;
+     void setDeadline(std::chrono::steady_clock::time_point deadline);
+ 
+     std::shared_ptr<DrmFramebufferData> data() const;
+diff --git a/src/backends/drm/drm_commit.cpp b/src/backends/drm/drm_commit.cpp
+index faedca010ab9..51b3db59d362 100644
+--- a/src/backends/drm/drm_commit.cpp
++++ b/src/backends/drm/drm_commit.cpp
+@@ -18,6 +18,7 @@
+ 
+ #include <QCoreApplication>
+ #include <QThread>
++#include <algorithm>
+ #include <mutex>
+ #include <set>
+ 
+@@ -272,6 +273,26 @@ bool DrmAtomicCommit::areBuffersReadable() const
+     });
+ }
+ 
++void DrmAtomicCommit::addUnreadableBuffers(std::vector<std::shared_ptr<DrmFramebuffer>> &buffers) const
++{
++    for (const auto &[plane, buffer] : m_buffers) {
++        if (buffer && !buffer->isReadable()) {
++            buffers.push_back(buffer);
++        }
++    }
++}
++
++std::optional<std::chrono::nanoseconds> DrmAtomicCommit::buffersReadyTime() const
++{
++    std::optional<std::chrono::nanoseconds> latest;
++    for (const auto &[plane, buffer] : m_buffers) {
++        if (const auto signaled = buffer ? buffer->readFenceSignalTime() : std::nullopt) {
++            latest = std::max(latest.value_or(*signaled), *signaled);
++        }
++    }
++    return latest;
++}
++
+ void DrmAtomicCommit::setDeadline(std::chrono::steady_clock::time_point deadline)
+ {
+     for (const auto &[plane, buffer] : m_buffers) {
+@@ -352,9 +373,18 @@ std::optional<std::chrono::steady_clock::time_point> DrmAtomicCommit::targetPage
+     return m_targetPageflipTime;
+ }
+ 
++static constexpr auto s_pageflipSlop = 500us;
++
++std::optional<std::chrono::steady_clock::time_point> DrmAtomicCommit::earliestReadyTarget() const
++{
++    if (!m_targetPageflipTime) {
++        return std::nullopt;
++    }
++    return *m_targetPageflipTime - s_pageflipSlop;
++}
++
+ bool DrmAtomicCommit::isReadyFor(std::chrono::steady_clock::time_point pageflipTarget) const
+ {
+-    static constexpr auto s_pageflipSlop = 500us;
+     return (!m_targetPageflipTime || pageflipTarget + s_pageflipSlop >= *m_targetPageflipTime) && areBuffersReadable();
+ }
+ 
+diff --git a/src/backends/drm/drm_commit.h b/src/backends/drm/drm_commit.h
+index 12367e393c57..e0344f043b3f 100644
+--- a/src/backends/drm/drm_commit.h
++++ b/src/backends/drm/drm_commit.h
+@@ -97,7 +97,16 @@ public:
+     void pageFlipped(std::chrono::nanoseconds timestamp) override;
+ 
+     bool areBuffersReadable() const;
++    /**
++     * Adds the buffers that aren't readable yet, so the caller can wait for
++     * them while it holds a reference.
++     */
++    void addUnreadableBuffers(std::vector<std::shared_ptr<DrmFramebuffer>> &buffers) const;
+     void setDeadline(std::chrono::steady_clock::time_point deadline);
++    /**
++     * When the last buffer fence of this commit signaled, if any has one.
++     */
++    std::optional<std::chrono::nanoseconds> buffersReadyTime() const;
+     std::optional<bool> isVrr() const;
+     const std::unordered_set<DrmPlane *> &modifiedPlanes() const;
+ 
+@@ -113,6 +122,11 @@ public:
+     std::optional<std::chrono::nanoseconds> allowedVrrDelay() const;
+ 
+     std::optional<std::chrono::steady_clock::time_point> targetPageflipTime() const;
++    /**
++     * The earliest commit thread target at which isReadyFor() no longer waits
++     * for this commit's own target time.
++     */
++    std::optional<std::chrono::steady_clock::time_point> earliestReadyTarget() const;
+     bool isReadyFor(std::chrono::steady_clock::time_point pageflipTarget) const;
+     bool isTearing() const;
+ 
+diff --git a/src/backends/drm/drm_commit_thread.cpp b/src/backends/drm/drm_commit_thread.cpp
+index b58c2dfd5f41..c2e92b31226e 100644
+--- a/src/backends/drm/drm_commit_thread.cpp
++++ b/src/backends/drm/drm_commit_thread.cpp
+@@ -8,15 +8,21 @@
+ */
+ #include "drm_commit_thread.h"
+ #include "core/latencyexperiment.h"
++#include "drm_buffer.h"
+ #include "drm_commit.h"
+ #include "drm_gpu.h"
+ #include "drm_logging.h"
+ #include "utils/envvar.h"
+ #include "utils/realtime.h"
+ 
++#include <cerrno>
++#include <cstring>
+ #include <ranges>
+ #include <span>
++#include <sys/eventfd.h>
+ #include <thread>
++#include <tuple>
++#include <unistd.h>
+ 
+ using namespace std::chrono_literals;
+ 
+@@ -31,11 +37,15 @@ DrmCommitThread::DrmCommitThread(DrmGpu *gpu, const QString &name)
+ {
+     if (s_latencyCaptureEnabled) {
+         m_latencyOutput.emplace(qPrintable("kwin drm timing " + name + ".csv"), std::ios::out);
+-        *m_latencyOutput << "sequence,target_ns,queued_ns,submit_start_ns,submit_end_ns,ioctl_ns,queue_age_ns,queue_depth,readiness_retries,safety_margin_ns,base_safety_margin_ns,vrr,tearing,success,pageflip_timestamp_ns,callback_ns,callback_after_submit_ns,proven_unsafe_lead_ns\n";
++        *m_latencyOutput << "sequence,target_ns,queued_ns,submit_start_ns,submit_end_ns,ioctl_ns,queue_age_ns,queue_depth,readiness_retries,safety_margin_ns,base_safety_margin_ns,vrr,tearing,success,pageflip_timestamp_ns,callback_ns,callback_after_submit_ns,proven_unsafe_lead_ns,buffer_ready_ns\n";
+     }
+     if (!gpu->atomicModeSetting()) {
+         return;
+     }
++    m_bufferWaitWake = FileDescriptor{eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK)};
++    if (!m_bufferWaitWake.isValid()) {
++        qCWarning(KWIN_DRM, "Couldn't create an eventfd, the commit thread checks buffers every 50µs: %s", strerror(errno));
++    }
+ 
+     m_thread.reset(QThread::create([this]() {
+         const auto thread = QThread::currentThread();
+@@ -99,8 +109,12 @@ DrmCommitThread::DrmCommitThread(DrmGpu *gpu, const QString &name)
+                 if (s_latencyCaptureEnabled) {
+                     m_readinessRetries++;
+                 }
+-                if (m_vrr || m_tearing) {
+-                    m_targetPageflipTime += 50us;
++                if (m_vrr || m_tearing || m_commits.front()->isTearing()) {
++                    if (LatencyExperiment::earlyBufferApply() && waitForBuffers(lock)) {
++                        m_targetPageflipTime = std::max(m_targetPageflipTime, std::chrono::steady_clock::now());
++                    } else {
++                        m_targetPageflipTime += 50us;
++                    }
+                 } else {
+                     m_targetPageflipTime += m_minVblankInterval;
+                 }
+@@ -196,21 +210,7 @@ void DrmCommitThread::submit()
+         // a cursor-demoted frame after an async flip is off the vblank grid.
+         m_committedTrains = LatencyExperiment::adaptiveSafetyMargin() && !m_vrr && !m_tearing && !wasTearing;
+         if (s_latencyCaptureEnabled) {
+-            m_pendingCommitTelemetry = PendingCommitTelemetry{
+-                .sequence = ++m_latencySequence,
+-                .target = m_targetPageflipTime,
+-                .queuedAt = m_oldestQueuedAt,
+-                .submitStart = telemetryStart,
+-                .submitEnd = m_lastCommitTime,
+-                .queueAge = m_oldestQueuedAt == TimePoint{} ? 0ns : std::max(telemetryStart - m_oldestQueuedAt, 0ns),
+-                .safetyMargin = m_safetyMargin,
+-                .baseSafetyMargin = m_baseSafetyMargin,
+-                .provenUnsafeLead = m_learnedSafetyMargin.provenUnsafeLead(),
+-                .readinessRetries = m_readinessRetries,
+-                .queueDepth = telemetryQueueDepth,
+-                .vrr = vrr.value_or(m_vrr),
+-                .tearing = commit->isTearing(),
+-            };
++            m_pendingCommitTelemetry = commitTelemetry(*commit, telemetryStart, m_lastCommitTime, telemetryQueueDepth);
+             m_readinessRetries = 0;
+             m_oldestQueuedAt = m_commits.empty() ? TimePoint{} : m_lastCommitTime;
+         }
+@@ -233,22 +233,7 @@ void DrmCommitThread::submit()
+     } else {
+         if (s_latencyCaptureEnabled) {
+             const auto telemetryEnd = std::chrono::steady_clock::now();
+-            writeCommitTelemetry(PendingCommitTelemetry{
+-                                     .sequence = ++m_latencySequence,
+-                                     .target = m_targetPageflipTime,
+-                                     .queuedAt = m_oldestQueuedAt,
+-                                     .submitStart = telemetryStart,
+-                                     .submitEnd = telemetryEnd,
+-                                     .queueAge = m_oldestQueuedAt == TimePoint{} ? 0ns : std::max(telemetryStart - m_oldestQueuedAt, 0ns),
+-                                     .safetyMargin = m_safetyMargin,
+-                                     .baseSafetyMargin = m_baseSafetyMargin,
+-                                     .provenUnsafeLead = m_learnedSafetyMargin.provenUnsafeLead(),
+-                                     .readinessRetries = m_readinessRetries,
+-                                     .queueDepth = telemetryQueueDepth,
+-                                     .vrr = vrr.value_or(m_vrr),
+-                                     .tearing = commit->isTearing(),
+-                                 },
+-                                 false, 0ns, telemetryEnd);
++            writeCommitTelemetry(commitTelemetry(*commit, telemetryStart, telemetryEnd, telemetryQueueDepth), false, 0ns, telemetryEnd);
+         }
+         if (m_commits.size() > 1) {
+             // the failure may have been because of the reordering of commits
+@@ -394,6 +379,7 @@ DrmCommitThread::~DrmCommitThread()
+             std::unique_lock lock(m_mutex);
+             m_thread->requestInterruption();
+             m_commitPending.notify_all();
++            wakeBufferWait();
+             m_ping = true;
+             m_pong.notify_all();
+         }
+@@ -414,7 +400,7 @@ void DrmCommitThread::addCommit(std::unique_ptr<DrmAtomicCommit> &&commit)
+     m_commits.push_back(std::move(commit));
+     const auto now = std::chrono::steady_clock::now();
+     TimePoint newTarget;
+-    if (m_tearing) {
++    if (m_tearing || m_commits.back()->isTearing()) {
+         newTarget = now;
+     } else if (m_vrr && now >= m_lastPageflip + m_minVblankInterval) {
+         newTarget = now;
+@@ -424,6 +410,80 @@ void DrmCommitThread::addCommit(std::unique_ptr<DrmAtomicCommit> &&commit)
+     m_targetPageflipTime = std::max(m_targetPageflipTime, newTarget);
+     m_commits.back()->setDeadline(m_targetPageflipTime - m_safetyMargin);
+     m_commitPending.notify_all();
++    wakeBufferWait();
++}
++
++/*
++ * Sleeps until a buffer of a queued commit becomes readable, a queued commit
++ * reaches its target time, a commit is added or the thread is stopped,
++ * instead of checking again every 50µs: whatever would have let the next
++ * check make progress also ends the wait. The buffer references keep the
++ * polled file descriptors open while the lock is dropped. Returns false when
++ * no queued buffer is unreadable, so only time is left to wait for.
++ */
++bool DrmCommitThread::waitForBuffers(std::unique_lock<std::mutex> &lock)
++{
++    if (!m_bufferWaitWake.isValid() || m_thread->isInterruptionRequested()) {
++        return false;
++    }
++    m_waitBuffers.clear();
++    std::optional<TimePoint> deadline;
++    for (const auto &commit : m_commits) {
++        commit->addUnreadableBuffers(m_waitBuffers);
++        const auto readyTarget = commit->earliestReadyTarget();
++        if (readyTarget && *readyTarget > m_targetPageflipTime) {
++            deadline = std::min(deadline.value_or(*readyTarget), *readyTarget);
++        }
++    }
++    if (m_waitBuffers.empty()) {
++        return false;
++    }
++    m_waitFds.clear();
++    m_waitFds.push_back(pollfd{.fd = m_bufferWaitWake.get(), .events = POLLIN, .revents = 0});
++    for (const auto &buffer : m_waitBuffers) {
++        buffer->addReadinessFds(m_waitFds);
++    }
++    if (m_waitFds.size() == 1) {
++        m_waitBuffers.clear();
++        return true;
++    }
++    timespec timeout{};
++    if (deadline) {
++        const auto remaining = std::max<std::chrono::nanoseconds>(*deadline - std::chrono::steady_clock::now(), 0ns);
++        timeout.tv_sec = std::chrono::duration_cast<std::chrono::seconds>(remaining).count();
++        timeout.tv_nsec = (remaining - std::chrono::seconds(timeout.tv_sec)).count();
++    }
++    m_waitingForBuffers = true;
++    lock.unlock();
++    const int ready = ppoll(m_waitFds.data(), m_waitFds.size(), deadline ? &timeout : nullptr, nullptr);
++    const int pollError = errno;
++    lock.lock();
++    m_waitingForBuffers = false;
++    m_waitBuffers.clear();
++    if (ready < 0 && pollError != EINTR) {
++        qCWarning(KWIN_DRM, "Waiting for buffers failed: %s", strerror(pollError));
++        return false;
++    }
++    if (m_waitFds.front().revents & POLLIN) {
++        uint64_t count;
++        std::ignore = read(m_bufferWaitWake.get(), &count, sizeof(count));
++    }
++    for (size_t i = 1; i < m_waitFds.size(); ++i) {
++        const short revents = m_waitFds[i].revents;
++        if ((revents & (POLLERR | POLLHUP | POLLNVAL)) && !(revents & POLLIN)) {
++            qCWarning(KWIN_DRM, "Buffer readiness fd reported error revents=0x%x; falling back to timed retry", revents);
++            return false;
++        }
++    }
++    return true;
++}
++
++void DrmCommitThread::wakeBufferWait()
++{
++    if (m_waitingForBuffers) {
++        const uint64_t one = 1;
++        std::ignore = write(m_bufferWaitWake.get(), &one, sizeof(one));
++    }
+ }
+ 
+ void DrmCommitThread::setPendingCommit(std::unique_ptr<DrmLegacyCommit> &&commit)
+@@ -484,6 +544,26 @@ std::chrono::nanoseconds DrmCommitThread::pageFlipped(std::chrono::nanoseconds t
+     return m_safetyMargin;
+ }
+ 
++DrmCommitThread::PendingCommitTelemetry DrmCommitThread::commitTelemetry(const DrmAtomicCommit &commit, TimePoint submitStart, TimePoint submitEnd, uint64_t queueDepth)
++{
++    return PendingCommitTelemetry{
++        .sequence = ++m_latencySequence,
++        .target = m_targetPageflipTime,
++        .queuedAt = m_oldestQueuedAt,
++        .submitStart = submitStart,
++        .submitEnd = submitEnd,
++        .queueAge = m_oldestQueuedAt == TimePoint{} ? 0ns : std::max(submitStart - m_oldestQueuedAt, 0ns),
++        .safetyMargin = m_safetyMargin,
++        .baseSafetyMargin = m_baseSafetyMargin,
++        .provenUnsafeLead = m_learnedSafetyMargin.provenUnsafeLead(),
++        .readinessRetries = m_readinessRetries,
++        .buffersReady = commit.buffersReadyTime(),
++        .queueDepth = queueDepth,
++        .vrr = commit.isVrr().value_or(m_vrr),
++        .tearing = commit.isTearing(),
++    };
++}
++
+ void DrmCommitThread::writeCommitTelemetry(const PendingCommitTelemetry &sample, bool success, std::chrono::nanoseconds pageflipTimestamp, TimePoint callbackTime)
+ {
+     if (!m_latencyOutput) {
+@@ -493,8 +573,12 @@ void DrmCommitThread::writeCommitTelemetry(const PendingCommitTelemetry &sample,
+                      << "," << (sample.submitEnd - sample.submitStart).count() << "," << sample.queueAge.count() << "," << sample.queueDepth << "," << sample.readinessRetries
+                      << "," << sample.safetyMargin.count() << "," << sample.baseSafetyMargin.count() << "," << (sample.vrr ? 1 : 0) << "," << (sample.tearing ? 1 : 0) << "," << (success ? 1 : 0)
+                      << "," << pageflipTimestamp.count() << "," << callbackTime.time_since_epoch().count() << "," << std::max(callbackTime - sample.submitEnd, 0ns).count()
+-                     << "," << sample.provenUnsafeLead.count() << "\n";
+-    if (++m_latencyRowsSinceFlush == 256) {
++                     << "," << sample.provenUnsafeLead.count() << ",";
++    if (sample.buffersReady) {
++        *m_latencyOutput << sample.buffersReady->count();
++    }
++    *m_latencyOutput << "\n";
++    if (++m_latencyRowsSinceFlush == LatencyExperiment::s_captureFlushRows) {
+         m_latencyOutput->flush();
+         m_latencyRowsSinceFlush = 0;
+     }
+diff --git a/src/backends/drm/drm_commit_thread.h b/src/backends/drm/drm_commit_thread.h
+index 5b19cbe4731a..6b4511bc545d 100644
+--- a/src/backends/drm/drm_commit_thread.h
++++ b/src/backends/drm/drm_commit_thread.h
+@@ -9,13 +9,16 @@
+ #pragma once
+ 
+ #include "drm_safety_margin.h"
++#include "utils/filedescriptor.h"
+ 
+ #include <QObject>
+ #include <QThread>
+ #include <condition_variable>
+ #include <fstream>
++#include <memory>
+ #include <mutex>
+ #include <optional>
++#include <poll.h>
+ #include <vector>
+ 
+ namespace KWin
+@@ -25,6 +28,7 @@ class DrmGpu;
+ class DrmCommit;
+ class DrmAtomicCommit;
+ class DrmLegacyCommit;
++class DrmFramebuffer;
+ 
+ using TimePoint = std::chrono::steady_clock::time_point;
+ 
+@@ -62,6 +66,8 @@ private:
+         std::chrono::nanoseconds baseSafetyMargin = std::chrono::nanoseconds::zero();
+         std::chrono::nanoseconds provenUnsafeLead = std::chrono::nanoseconds::zero();
+         uint64_t readinessRetries = 0;
++        // when the last buffer fence signaled, read after the commit ioctl
++        std::optional<std::chrono::nanoseconds> buffersReady;
+         uint64_t queueDepth = 0;
+         bool vrr = false;
+         bool tearing = false;
+@@ -70,10 +76,14 @@ private:
+     void clearDroppedCommits();
+     TimePoint estimateNextVblank(TimePoint now) const;
+     void optimizeCommits(TimePoint pageflipTarget);
++    bool waitForBuffers(std::unique_lock<std::mutex> &lock);
++    void wakeBufferWait();
+     void submit();
+     void handlePing();
+     std::chrono::nanoseconds currentBaseSafetyMargin() const;
+     void learnFromPageflip(TimePoint pageflip);
++    // the capture row of the commit that submit() has just sent
++    PendingCommitTelemetry commitTelemetry(const DrmAtomicCommit &commit, TimePoint submitStart, TimePoint submitEnd, uint64_t queueDepth);
+     void writeCommitTelemetry(const PendingCommitTelemetry &sample, bool success, std::chrono::nanoseconds pageflipTimestamp, TimePoint callbackTime);
+ 
+     DrmGpu *const m_gpu;
+@@ -83,6 +93,12 @@ private:
+     std::mutex m_mutex;
+     std::condition_variable m_commitPending;
+     std::condition_variable m_pong;
++    // eventfd that ends waitForBuffers() when a commit is added or the thread stops
++    FileDescriptor m_bufferWaitWake;
++    bool m_waitingForBuffers = false;
++    // reused by waitForBuffers(), so the wait doesn't allocate every frame
++    std::vector<std::shared_ptr<DrmFramebuffer>> m_waitBuffers;
++    std::vector<pollfd> m_waitFds;
+     TimePoint m_lastPageflip;
+     TimePoint m_targetPageflipTime;
+     TimePoint m_lastCommitTime;
+diff --git a/src/backends/drm/drm_egl_layer.cpp b/src/backends/drm/drm_egl_layer.cpp
+index 774b1fabb5c8..f7832140cc0c 100644
+--- a/src/backends/drm/drm_egl_layer.cpp
++++ b/src/backends/drm/drm_egl_layer.cpp
+@@ -145,9 +145,12 @@ DirectScanoutCheckResult EglGbmLayer::earlyScanoutCheckResult()
+     return DirectScanoutCheckResult::Passed;
+ }
+ 
+-bool EglGbmLayer::importScanoutBuffer(GraphicsBuffer *buffer, const std::shared_ptr<OutputFrame> &frame)
++bool EglGbmLayer::importScanoutBuffer(GraphicsBuffer *buffer, FileDescriptor &&readFence, const std::shared_ptr<OutputFrame> &frame)
+ {
+-    m_scanoutBuffer = gpu()->importBuffer(buffer, FileDescriptor{});
++    if (readFence.isValid() && !readFence.isReadable() && !DrmFramebuffer::commitsWaitForReadFence(gpu())) {
++        return false;
++    }
++    m_scanoutBuffer = gpu()->importBuffer(buffer, std::move(readFence));
+     if (m_scanoutBuffer) {
+         m_surface.forgetDamage(); // TODO: Use absolute frame sequence numbers for indexing the DamageJournal. It's more flexible and less error-prone
+     }
+diff --git a/src/backends/drm/drm_egl_layer.h b/src/backends/drm/drm_egl_layer.h
+index a148bfe52a54..7e9fc25deec4 100644
+--- a/src/backends/drm/drm_egl_layer.h
++++ b/src/backends/drm/drm_egl_layer.h
+@@ -38,7 +38,7 @@ public:
+ private:
+     bool earlyScanoutChecks() override;
+     DirectScanoutCheckResult earlyScanoutCheckResult() override;
+-    bool importScanoutBuffer(GraphicsBuffer *buffer, const std::shared_ptr<OutputFrame> &frame) override;
++    bool importScanoutBuffer(GraphicsBuffer *buffer, FileDescriptor &&readFence, const std::shared_ptr<OutputFrame> &frame) override;
+     SurfaceItem *presentedDirectScanoutItem() const override;
+ 
+     EglGbmLayerSurface m_surface;
+diff --git a/src/backends/drm/drm_virtual_egl_layer.cpp b/src/backends/drm/drm_virtual_egl_layer.cpp
+index e9250e51ce1c..1adda6dbad3c 100644
+--- a/src/backends/drm/drm_virtual_egl_layer.cpp
++++ b/src/backends/drm/drm_virtual_egl_layer.cpp
+@@ -134,8 +134,11 @@ bool VirtualEglGbmLayer::earlyScanoutChecks()
+     return true;
+ }
+ 
+-bool VirtualEglGbmLayer::importScanoutBuffer(GraphicsBuffer *buffer, const std::shared_ptr<OutputFrame> &frame)
++bool VirtualEglGbmLayer::importScanoutBuffer(GraphicsBuffer *buffer, FileDescriptor &&readFence, const std::shared_ptr<OutputFrame> &frame)
+ {
++    if (readFence.isValid() && !readFence.isReadable()) {
++        return false;
++    }
+     m_scanoutBuffer = buffer;
+     return true;
+ }
+diff --git a/src/backends/drm/drm_virtual_egl_layer.h b/src/backends/drm/drm_virtual_egl_layer.h
+index 567d0daabe7e..edb7e566b89e 100644
+--- a/src/backends/drm/drm_virtual_egl_layer.h
++++ b/src/backends/drm/drm_virtual_egl_layer.h
+@@ -40,7 +40,7 @@ public:
+ 
+ private:
+     bool earlyScanoutChecks() override;
+-    bool importScanoutBuffer(GraphicsBuffer *buffer, const std::shared_ptr<OutputFrame> &frame) override;
++    bool importScanoutBuffer(GraphicsBuffer *buffer, FileDescriptor &&readFence, const std::shared_ptr<OutputFrame> &frame) override;
+     std::shared_ptr<EglSwapchain> createGbmSwapchain() const;
+     bool doesGbmSwapchainFit(EglSwapchain *swapchain) const;
+ 
+diff --git a/src/backends/wayland/wayland_egl_backend.cpp b/src/backends/wayland/wayland_egl_backend.cpp
+index 0c03222dc15b..5616858162d1 100644
+--- a/src/backends/wayland/wayland_egl_backend.cpp
++++ b/src/backends/wayland/wayland_egl_backend.cpp
+@@ -143,8 +143,11 @@ bool WaylandEglLayer::earlyScanoutChecks()
+     return test();
+ }
+ 
+-bool WaylandEglLayer::importScanoutBuffer(GraphicsBuffer *buffer, const std::shared_ptr<OutputFrame> &frame)
++bool WaylandEglLayer::importScanoutBuffer(GraphicsBuffer *buffer, FileDescriptor &&readFence, const std::shared_ptr<OutputFrame> &frame)
+ {
++    if (readFence.isValid() && !readFence.isReadable()) {
++        return false;
++    }
+     setBuffer(buffer, Region::infinite());
+     return true;
+ }
+diff --git a/src/backends/wayland/wayland_egl_backend.h b/src/backends/wayland/wayland_egl_backend.h
+index 6b66c87a58b8..c2d852c76f2f 100644
+--- a/src/backends/wayland/wayland_egl_backend.h
++++ b/src/backends/wayland/wayland_egl_backend.h
+@@ -44,7 +44,7 @@ public:
+     std::optional<OutputLayerBeginFrameInfo> beginFrame(OutputFrame *frame) override;
+     bool endFrame(const Region &renderedDeviceRegion, const Region &damagedDeviceRegion, OutputFrame *frame) override;
+     bool earlyScanoutChecks() override;
+-    bool importScanoutBuffer(GraphicsBuffer *buffer, const std::shared_ptr<OutputFrame> &frame) override;
++    bool importScanoutBuffer(GraphicsBuffer *buffer, FileDescriptor &&readFence, const std::shared_ptr<OutputFrame> &frame) override;
+     FormatModifierMap supportedDrmFormats() const override;
+     void releaseBuffers() override;
+ 
+diff --git a/src/compositor.cpp b/src/compositor.cpp
+index dca9aded2f87..5db51e287a0d 100644
+--- a/src/compositor.cpp
++++ b/src/compositor.cpp
+@@ -587,7 +587,7 @@ static bool prepareDirectScanout(RenderView *view, LogicalOutput *logicalOutput,
+         candidate->setScanoutHint(layer->scanoutDevice(), formats);
+         return false;
+     }
+-    if (!layer->importScanoutBuffer(candidate->buffer(), frame)) {
++    if (!layer->importScanoutBuffer(candidate->buffer(), candidate->syncFd().duplicate(), frame)) {
+         if (s_latencyCaptureEnabled) {
+             frame->recordDirectScanout(DirectScanoutTelemetryReason::BufferImportFailed);
+         }
+diff --git a/src/core/outputlayer.cpp b/src/core/outputlayer.cpp
+index 5fad3c9b9d68..4102c5636900 100644
+--- a/src/core/outputlayer.cpp
++++ b/src/core/outputlayer.cpp
+@@ -113,7 +113,7 @@ bool OutputLayer::earlyScanoutChecks()
+     return false;
+ }
+ 
+-bool OutputLayer::importScanoutBuffer(GraphicsBuffer *buffer, const std::shared_ptr<OutputFrame> &frame)
++bool OutputLayer::importScanoutBuffer(GraphicsBuffer *buffer, FileDescriptor &&readFence, const std::shared_ptr<OutputFrame> &frame)
+ {
+     return false;
+ }
+diff --git a/src/core/outputlayer.h b/src/core/outputlayer.h
+index 9b512911d56d..067026d735fe 100644
+--- a/src/core/outputlayer.h
++++ b/src/core/outputlayer.h
+@@ -11,6 +11,7 @@
+ #include "core/drm_formats.h"
+ #include "core/rendertarget.h"
+ #include "kwin_export.h"
++#include "utils/filedescriptor.h"
+ 
+ #include <QObject>
+ #include <QPointer>
+@@ -134,7 +135,12 @@ public:
+     /**
+      * Attempts to import the buffer for direct scanout
+      */
+-    virtual bool importScanoutBuffer(GraphicsBuffer *buffer, const std::shared_ptr<OutputFrame> &frame);
++    /**
++     * Puts @p buffer on this layer without composition. @p readFence, when
++     * valid, signals once the buffer may be read; a layer that can't wait for
++     * it has to refuse the buffer while it's unsignaled.
++     */
++    virtual bool importScanoutBuffer(GraphicsBuffer *buffer, FileDescriptor &&readFence, const std::shared_ptr<OutputFrame> &frame);
+     /**
+      * Returns the item whose buffer is presented directly by display hardware.
+      */
+diff --git a/src/scene/surfaceitem_wayland.cpp b/src/scene/surfaceitem_wayland.cpp
+index 705da2af115b..c97c58d3a701 100644
+--- a/src/scene/surfaceitem_wayland.cpp
++++ b/src/scene/surfaceitem_wayland.cpp
+@@ -7,8 +7,11 @@
+ #include "scene/surfaceitem_wayland.h"
+ #include "core/backendoutput.h"
+ #include "core/drmdevice.h"
++#include "core/outputlayer.h"
+ #include "core/renderbackend.h"
++#include "cursor.h"
+ #include "scene/scene.h"
++#include "scene/windowitem.h"
+ #include "texture.h"
+ #include "wayland/linuxdmabufv1clientbuffer.h"
+ #include "wayland/subcompositor.h"
+@@ -43,6 +46,13 @@ SurfaceItemWayland::SurfaceItemWayland(SurfaceInterface *surface, Item *parent)
+             this, &SurfaceItemWayland::addDamage);
+     connect(surface, &SurfaceInterface::childSubSurfaceRemoved,
+             this, &SurfaceItemWayland::handleChildSubSurfaceRemoved);
++    // A hidden item gets no primary frames that keep earlyApplyAllowed
++    // current, while a thumbnail or screencast may still composite it.
++    connect(this, &Item::visibleChanged, this, [this]() {
++        if (m_surface && !isVisible()) {
++            m_surface->setEarlyApplyAllowed(false);
++        }
++    });
+     connect(surface, &SurfaceInterface::colorDescriptionChanged,
+             this, &SurfaceItemWayland::handleColorDescriptionChanged);
+     connect(surface, &SurfaceInterface::presentationModeHintChanged,
+@@ -68,7 +78,7 @@ SurfaceItemWayland::SurfaceItemWayland(SurfaceInterface *surface, Item *parent)
+     setDestinationSize(surface->size());
+     setBufferTransform(surface->bufferTransform());
+     setBufferSourceBox(surface->bufferSourceBox());
+-    setBuffer(surface->buffer(), FileDescriptor{});
++    setBuffer(surface->buffer(), surface->bufferAcquireFence().duplicate());
+     m_bufferReleasePoint = m_surface->bufferReleasePoint();
+     setColorDescription(surface->colorDescription());
+     setRenderingIntent(surface->renderingIntent());
+@@ -101,7 +111,7 @@ void SurfaceItemWayland::handleSurfaceSizeChanged()
+ 
+ void SurfaceItemWayland::handleBufferChanged()
+ {
+-    setBuffer(m_surface->buffer(), FileDescriptor{});
++    setBuffer(m_surface->buffer(), m_surface->bufferAcquireFence().duplicate());
+ }
+ 
+ void SurfaceItemWayland::handleBufferSourceBoxChanged()
+@@ -264,6 +274,28 @@ void SurfaceItemWayland::handlePrepareFrame(SceneView *view, std::chrono::nanose
+     m_surface->tryApplyState(timestamp);
+ }
+ 
++// A second output, an output or region screencast, a window screencast or a
++// thumbnail that shows this item composites its buffer, and an early applied
++// buffer would make that wait for the client. The last two render the window
++// without a view and mark it as rendered offscreen instead.
++bool SurfaceItemWayland::isCompositedElsewhere(RenderView *primary)
++{
++    for (Item *item = parentItem(); item; item = item->parentItem()) {
++        if (const auto windowItem = qobject_cast<WindowItem *>(item)) {
++            if (windowItem->window()->isOffscreenRendering()) {
++                return true;
++            }
++            break;
++        }
++    }
++    // The view whose layer scans this item out doesn't composite it.
++    const QList<RenderView *> views = scene()->views();
++    return std::ranges::any_of(views, [this, primary](RenderView *view) {
++        return view != primary && (!view->layer() || view->layer()->presentedDirectScanoutItem() != this)
++            && view->shouldRenderItem(this) && !paintedDeviceArea(view, rect()).isEmpty();
++    });
++}
++
+ void SurfaceItemWayland::handleFramePainted(SceneView *view, LogicalOutput *output, OutputFrame *frame, std::chrono::milliseconds timestamp)
+ {
+     if (!m_surface) {
+@@ -274,12 +306,19 @@ void SurfaceItemWayland::handleFramePainted(SceneView *view, LogicalOutput *outp
+     // applications don't react to configure events without this.
+     m_surface->frameRendered(timestamp.count());
+     if (view != primaryView()) {
++        // composited by another view, which would wait for the fence on the GPU
++        m_surface->setEarlyApplyAllowed(false);
+         return;
+     }
++    const bool zeroCopy = view && view->presentationIsZeroCopy(this);
++    // A visible cursor stays off this path: a commit that waits for the client
++    // would hold back cursor plane updates queued behind it.
++    m_surface->setEarlyApplyAllowed(zeroCopy && frame && frame->presentationMode() != PresentationMode::VSync
++                                    && output && !Cursors::self()->currentCursor()->isOnOutput(output) && !isCompositedElsewhere(view));
+     if (frame) {
+         // FIXME make frame always valid
+         if (auto feedback = m_surface->presentationFeedback()) {
+-            frame->addFeedback(std::move(feedback), view && view->presentationIsZeroCopy(this) ? PresentationFeedbackFlag::ZeroCopy : PresentationFeedbackFlags{});
++            frame->addFeedback(std::move(feedback), zeroCopy ? PresentationFeedbackFlag::ZeroCopy : PresentationFeedbackFlags{});
+         }
+     }
+     // TODO only call this once per refresh cycle
+diff --git a/src/scene/surfaceitem_wayland.h b/src/scene/surfaceitem_wayland.h
+index f0d8110fde47..622d255fd6d1 100644
+--- a/src/scene/surfaceitem_wayland.h
++++ b/src/scene/surfaceitem_wayland.h
+@@ -58,6 +58,7 @@ private:
+     SurfaceItemWayland *getOrCreateSubSurfaceItem(SubSurfaceInterface *s);
+     void handlePrepareFrame(SceneView *view, std::chrono::nanoseconds timestamp) override;
+     void handleFramePainted(SceneView *view, LogicalOutput *output, OutputFrame *frame, std::chrono::milliseconds timestamp) override;
++    bool isCompositedElsewhere(RenderView *primary);
+     SceneView *primaryView() const;
+ 
+     QPointer<SurfaceInterface> m_surface;
+diff --git a/src/wayland/surface.cpp b/src/wayland/surface.cpp
+index 027769ebb758..af9b4f7d3ffb 100644
+--- a/src/wayland/surface.cpp
++++ b/src/wayland/surface.cpp
+@@ -562,6 +562,7 @@ void SurfaceState::mergeInto(SurfaceState *target)
+         target->buffer = buffer;
+         target->offset = offset;
+         target->acquirePoint = std::move(acquirePoint);
++        target->acquireFence = std::move(acquireFence);
+         target->releasePoint = std::move(releasePoint);
+     }
+ 
+@@ -624,7 +625,9 @@ void SurfaceState::mergeInto(SurfaceState *target)
+ 
+ void SurfaceInterfacePrivate::applyState(SurfaceState *next)
+ {
+-    const bool bufferChanged = (next->committed & SurfaceState::Field::Buffer) && (current->buffer != next->buffer);
++    // An early applied buffer brings a new acquire fence even when the client
++    // attaches the same wl_buffer again, and its users have to wait for it.
++    const bool bufferChanged = (next->committed & SurfaceState::Field::Buffer) && (current->buffer != next->buffer || next->acquireFence.isValid());
+     const bool opaqueRegionChanged = (next->committed & SurfaceState::Field::Opaque);
+     const bool transformChanged = (next->committed & SurfaceState::Field::BufferTransform) && (current->bufferTransform != next->bufferTransform);
+     const bool shadowChanged = (next->committed & SurfaceState::Field::Shadow);
+@@ -1305,6 +1308,21 @@ std::shared_ptr<SyncReleasePoint> SurfaceInterface::bufferReleasePoint() const
+     return d->current->releasePoint;
+ }
+ 
++const FileDescriptor &SurfaceInterface::bufferAcquireFence() const
++{
++    return d->current->acquireFence;
++}
++
++bool SurfaceInterface::earlyApplyAllowed() const
++{
++    return d->earlyApplyAllowed;
++}
++
++void SurfaceInterface::setEarlyApplyAllowed(bool allowed)
++{
++    d->earlyApplyAllowed = allowed;
++}
++
+ double SurfaceInterface::alphaMultiplier() const
+ {
+     return d->current->alphaMultiplier;
+diff --git a/src/wayland/surface.h b/src/wayland/surface.h
+index 06518a4f98f6..87aa6089f3ef 100644
+--- a/src/wayland/surface.h
++++ b/src/wayland/surface.h
+@@ -355,6 +355,24 @@ public:
+      */
+     std::shared_ptr<SyncReleasePoint> bufferReleasePoint() const;
+ 
++    /**
++     * Returns the acquire fence of the current buffer as a sync_file, if the
++     * buffer was applied before the client's acquire point signaled; otherwise
++     * an invalid file descriptor, and the buffer is already idle. Every user of
++     * the buffer contents has to wait for a valid fence first.
++     */
++    const FileDescriptor &bufferAcquireFence() const;
++
++    /**
++     * Whether the next buffer may be applied before its acquire point signals:
++     * the last frame scanned this surface out directly on an output that
++     * presents as soon as a frame is ready (tearing or VRR) and shows no
++     * cursor, and nothing else composites it. Set by the scene after each
++     * painted frame.
++     */
++    bool earlyApplyAllowed() const;
++    void setEarlyApplyAllowed(bool allowed);
++
+     /**
+      * Traverses the surface sub-tree with this surface as the root.
+      */
+diff --git a/src/wayland/surface_p.h b/src/wayland/surface_p.h
+index a7f8b87335ea..0842d39f8421 100644
+--- a/src/wayland/surface_p.h
++++ b/src/wayland/surface_p.h
+@@ -97,6 +97,9 @@ struct SurfaceState
+         std::shared_ptr<SyncTimeline> timeline;
+         uint64_t point = 0;
+     } acquirePoint;
++    // The acquire point exported as a sync_file, set only when the state is
++    // applied before the point signals (LatencyExperiment::earlyBufferApply).
++    FileDescriptor acquireFence;
+     std::shared_ptr<SyncObjReleasePoint> releasePoint;
+     double alphaMultiplier = 1;
+     YUVMatrixCoefficients yuvCoefficients = YUVMatrixCoefficients::Identity;
+@@ -182,6 +185,7 @@ public:
+     GraphicsBufferRef bufferRef;
+     Region bufferDamage;
+     bool mapped = false;
++    bool earlyApplyAllowed = false;
+     qreal serverScale = 1.0;
+     qreal clientToCompositorScale = 1.0;
+     qreal compositorToClientScale = 1.0;
+diff --git a/src/wayland/transaction.cpp b/src/wayland/transaction.cpp
+index 2375e34e844c..095e652cd3c6 100644
+--- a/src/wayland/transaction.cpp
++++ b/src/wayland/transaction.cpp
+@@ -5,6 +5,7 @@
+ */
+ 
+ #include "wayland/transaction.h"
++#include "core/latencyexperiment.h"
+ #include "core/syncobjtimeline.h"
+ #include "utils/filedescriptor.h"
+ #include "wayland/clientconnection.h"
+@@ -212,9 +213,12 @@ void Transaction::commit()
+         }
+ 
+         if ((entry.state->committed & SurfaceState::Field::Buffer) && entry.state->buffer) {
+-            // Avoid applying the transaction until all graphics buffers have become idle.
++            // Avoid applying the transaction until all graphics buffers have become idle,
++            // unless the acquire fence can travel with the buffer instead.
+             if (entry.state->acquirePoint.timeline) {
+-                watchSyncObj(&entry);
++                if (!attachAcquireFence(&entry)) {
++                    watchSyncObj(&entry);
++                }
+             } else {
+                 watchDmaBuf(&entry);
+             }
+@@ -238,6 +242,27 @@ void Transaction::commit()
+     tryApply(std::chrono::steady_clock::now());
+ }
+ 
++// A buffer that goes straight to scanout doesn't need the main thread to wait
++// for the client's GPU work: the DRM commit thread holds the commit until the
++// fence signals, and a composited frame waits for it on the GPU. That takes the
++// wakeup, the apply and the scanout setup off the path between the fence and
++// the flip. Only a lone surface whose last frame allowed it qualifies (see
++// SurfaceInterface::earlyApplyAllowed), so subsurface trees keep the stock
++// ordering. An acquire point that hasn't been submitted yet can't be exported,
++// and waits as before.
++bool Transaction::attachAcquireFence(TransactionEntry *entry) const
++{
++    if (!LatencyExperiment::earlyBufferApply() || m_entries.size() != 1 || !entry->surface->earlyApplyAllowed()) {
++        return false;
++    }
++    FileDescriptor fence = entry->state->acquirePoint.timeline->exportSyncFile(entry->state->acquirePoint.point);
++    if (!fence.isValid()) {
++        return false;
++    }
++    entry->state->acquireFence = std::move(fence);
++    return true;
++}
++
+ void Transaction::watchSyncObj(TransactionEntry *entry)
+ {
+     auto eventFd = entry->state->acquirePoint.timeline->eventFd(entry->state->acquirePoint.point);
+diff --git a/src/wayland/transaction.h b/src/wayland/transaction.h
+index b7c384f34047..329c83d1097c 100644
+--- a/src/wayland/transaction.h
++++ b/src/wayland/transaction.h
+@@ -155,6 +155,7 @@ private:
+     void apply(std::chrono::steady_clock::time_point targetTimestamp);
+ 
+     void watchSyncObj(TransactionEntry *entry);
++    bool attachAcquireFence(TransactionEntry *entry) const;
+     void watchDmaBuf(TransactionEntry *entry);
+ 
+     std::vector<TransactionEntry> m_entries;

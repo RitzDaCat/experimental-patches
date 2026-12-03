@@ -73,9 +73,30 @@ for relative in "${!base_paths[@]}" "${!touched[@]}"; do
         [[ ! -e $src/$relative ]] || die "expected new file to be absent: $relative"
     fi
 done
+describe_expected_base() {
+    [[ -f $set_dir/base.json ]] || return 0
+    command -v python3 >/dev/null || return 0
+    python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+parts = []
+for key in ("tag", "branch", "commit", "archive"):
+    if key in d:
+        parts.append(f"{key}={d[key]}")
+if parts:
+    print("  expected base (" + sys.argv[1] + "): " + ", ".join(parts))
+' "$set_dir/base.json" 2>/dev/null || true
+}
 verify_base() {
-    (cd -- "$src" && sha256sum --check --quiet "$set_dir/base.sha256") \
-        || die "source files differ from the documented base; use fresh matching sources"
+    local check_out
+    if ! check_out=$(cd -- "$src" && sha256sum --check --quiet "$set_dir/base.sha256" 2>&1); then
+        echo "error: source files differ from the documented base; use fresh matching sources" >&2
+        if [[ -n $check_out ]]; then
+            printf '%s\n' "$check_out" | sed 's/^/  /' >&2
+        fi
+        describe_expected_base >&2
+        exit 1
+    fi
 }
 verify_base
 

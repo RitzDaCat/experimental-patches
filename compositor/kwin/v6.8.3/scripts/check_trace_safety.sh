@@ -37,7 +37,7 @@ done
 
 while read -r pid command_line; do
     [[ -n $pid && $pid != $$ && $pid != $PPID ]] || continue
-    # Project policy forbids the dma_fence tracepoint family via "perf, tracefs,
+    # AGENTS.md forbids the dma_fence tracepoint family via "perf, tracefs,
     # ftrace, BPF, or another collector". Matching only `perf record|trace` let
     # trace-cmd and bpftrace through, so any known tracepoint collector with
     # dma_fence in its argv now counts.

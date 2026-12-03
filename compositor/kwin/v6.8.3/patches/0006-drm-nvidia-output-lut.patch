@@ -1,0 +1,536 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 12:15:00 -0600
+Subject: [PATCH] backends/drm: add gated NVIDIA output LUT PQ encoding and
+ sRGB test
+
+Program NVIDIA's NV_CRTC_REGAMMA_{TF,DIVISOR,LUT} head output LUT in
+place of GAMMA_LUT for exact near-black PQ encoding, guarded behind
+[LatencyExperiment] NvidiaOutputLut / KWIN_NVIDIA_OUTPUT_LUT (with live
+fallback to uniform LUT and safe S31.32 divisor bounds). Retains
+focused CPU round-trip coverage for the inverse-sRGB linear segment.
+---
+ autotests/drm/mockDrmTest.cpp    |  88 +++++++++++++++++++
+ autotests/test_colorspaces.cpp   |  18 ++++
+ src/backends/drm/drm_colorop.cpp | 144 ++++++++++++++++++++++++++++++-
+ src/backends/drm/drm_colorop.h   |  68 ++++++++++++++-
+ src/backends/drm/drm_crtc.cpp    |  35 +++++++-
+ src/backends/drm/drm_crtc.h      |   9 +-
+ 6 files changed, 356 insertions(+), 6 deletions(-)
+
+diff --git a/autotests/drm/mockDrmTest.cpp b/autotests/drm/mockDrmTest.cpp
+index 74dbe8051973..0d0a71ab1c69 100644
+--- a/autotests/drm/mockDrmTest.cpp
++++ b/autotests/drm/mockDrmTest.cpp
+@@ -14,9 +14,11 @@
+ #include "mock_drm.h"
+ 
+ #include "core/gpumanager.h"
++#include "core/latencyexperiment.h"
+ #include "core/outputlayer.h"
+ #include "core/session.h"
+ #include "drm_backend.h"
++#include "drm_colorop.h"
+ #include "drm_connector.h"
+ #include "drm_crtc.h"
+ #include "drm_egl_backend.h"
+@@ -30,6 +32,8 @@
+ #include "wayland/drmlease_v1.h"
+ #include "wayland/drmlease_v1_p.h"
+ 
++#include <QScopeGuard>
++#include <array>
+ #include <drm_fourcc.h>
+ #include <fcntl.h>
+ #include <sys/socket.h>
+@@ -89,6 +93,8 @@ private Q_SLOTS:
+     void testVrrChange();
+     void testLeaseDisconnectReconnect();
+     void testLeaseAvailableWhenClientExitsBeforeQueuedReoffer();
++    void testNvidiaOutputLutReplacesGammaLut();
++    void testNvidiaOutputLutEncodesPq();
+ };
+ 
+ static void verifyCleanup(MockGpu *mockGpu)
+@@ -710,5 +716,87 @@ void DrmTest::testLeaseAvailableWhenClientExitsBeforeQueuedReoffer()
+     verifyCleanup(mockGpu.get());
+ }
+ 
++void DrmTest::testNvidiaOutputLutReplacesGammaLut()
++{
++    // catches a misspelled vendor property or enum name, which would silently
++    // leave HDR on the uniformly spaced GAMMA_LUT, and verifies the policy gate
++    const auto mockGpu = findPrimaryDevice(1);
++    QVERIFY(mockGpu);
++    MockCrtc *const mockCrtc = mockGpu->crtcs.front().get();
++    mockCrtc->props << MockProperty(mockCrtc, QStringLiteral("NV_CRTC_REGAMMA_TF"), 0, DRM_MODE_PROP_ATOMIC | DRM_MODE_PROP_ENUM,
++                                    {QByteArrayLiteral("Default"), QByteArrayLiteral("Linear"), QByteArrayLiteral("PQ (Perceptual Quantizer)")});
++    mockCrtc->props << MockProperty(mockCrtc, QStringLiteral("NV_CRTC_REGAMMA_DIVISOR"), uint64_t(1) << 32, DRM_MODE_PROP_ATOMIC | DRM_MODE_PROP_RANGE);
++    mockCrtc->props << MockProperty(mockCrtc, QStringLiteral("NV_CRTC_REGAMMA_LUT"), 0, DRM_MODE_PROP_ATOMIC | DRM_MODE_PROP_BLOB);
++    mockCrtc->props << MockProperty(mockCrtc, QStringLiteral("NV_CRTC_REGAMMA_LUT_SIZE"), 1024, DRM_MODE_PROP_IMMUTABLE | DRM_MODE_PROP_RANGE);
++
++    const auto session = Session::create(Session::Type::Noop);
++    const auto backend = std::make_unique<DrmBackend>(session.get());
++    auto gpu = std::make_unique<DrmGpu>(backend.get(), mockGpu->fd, DrmDevice::open(mockGpu->devNode));
++
++    LatencyExperiment::ensureLoaded();
++    const bool previousNvidiaOutputLut = LatencyExperiment::nvidiaOutputLut();
++    const auto restorePolicy = qScopeGuard([previousNvidiaOutputLut]() {
++        LatencyExperiment::policy.nvidiaOutputLut.store(previousNvidiaOutputLut, std::memory_order_relaxed);
++    });
++
++    // Policy off: fails closed to stock GAMMA_LUT (never NvidiaOutputLutColorOp)
++    LatencyExperiment::policy.nvidiaOutputLut.store(false, std::memory_order_relaxed);
++    {
++        DrmCrtc crtc(gpu.get(), mockCrtc->id, 0, nullptr);
++        QVERIFY(crtc.init());
++        QVERIFY(dynamic_cast<NvidiaOutputLutColorOp *>(crtc.postBlendingPipeline) == nullptr);
++    }
++
++    // Policy on: uses NvidiaOutputLutColorOp
++    LatencyExperiment::policy.nvidiaOutputLut.store(true, std::memory_order_relaxed);
++    {
++        DrmCrtc crtc(gpu.get(), mockCrtc->id, 0, nullptr);
++        QVERIFY(crtc.init());
++        QVERIFY(dynamic_cast<NvidiaOutputLutColorOp *>(crtc.postBlendingPipeline));
++        QCOMPARE(crtc.postBlendingPipeline->next(), nullptr);
++    }
++
++    gpu.reset();
++    verifyCleanup(mockGpu.get());
++}
++
++void DrmTest::testNvidiaOutputLutEncodesPq()
++{
++    // catches a wrong divisor or a LUT sampled at other positions than the
++    // ones the driver looks up, by modelling the hardware the way nvidia-drm
++    // programs it: divide, exact PQ, then the LUT indexed by the PQ code
++    const auto encoding = ColorDescription::BT2020PQ;
++    const auto linearBlend = encoding->withTransferFunction(TransferFunction(TransferFunction::linear, 0, 1000));
++    const ColorPipeline requested = ColorPipeline::create(linearBlend, encoding, RenderingIntent::AbsoluteColorimetricNoAdaptation, ColorPipeline::InputType::FixedPoint);
++
++    std::deque<ColorOp::Operation> operations;
++    for (const ColorOp &op : requested.ops) {
++        operations.push_back(op.operation);
++    }
++    const NvidiaOutputLutConfig config = nvidiaOutputLutConfig(operations);
++    QCOMPARE(config.transferFunction, NvidiaRegammaTransferFunction::PQ);
++    QVERIFY(std::abs(config.divisor - (10'000 - 0.005) / 1000) < 1e-6);
++
++    constexpr uint32_t size = 1024;
++    std::array<QVector3D, size> lut;
++    for (uint32_t i = 0; i < size; i++) {
++        const double input = nvidiaOutputLutSample(config, i, size);
++        lut[i] = requested.evaluate(QVector3D(input, input, input));
++    }
++    const TransferFunction standardPq(TransferFunction::PerceptualQuantizer, 0, 1);
++    // black, 0.01 nits, 0.1 nits, 1 nit, 100 nits and the peak
++    for (const double sample : {0.0, 0.00001, 0.0001, 0.001, 0.1, 1.0}) {
++        const double code = standardPq.pqInverseEOTF(std::min(sample / config.divisor, 1.0));
++        const double position = code * 65535.0 / 64.0;
++        const uint32_t index = std::min(uint32_t(position), size - 1);
++        const double fraction = index + 1 < size ? position - index : 0.0;
++        const double hardware = lut[index].y() + (index + 1 < size ? (lut[index + 1].y() - lut[index].y()) * fraction : 0.0);
++        const double expected = requested.evaluate(QVector3D(sample, sample, sample)).y();
++        // well below one 12 bit code
++        QVERIFY2(std::abs(hardware - expected) < 0.25 / 4095,
++                 qPrintable(QStringLiteral("sample %1: hardware %2, expected %3").arg(sample).arg(hardware, 0, 'f', 7).arg(expected, 0, 'f', 7)));
++    }
++}
++
+ QTEST_GUILESS_MAIN(DrmTest)
+ #include "mockDrmTest.moc"
+diff --git a/autotests/test_colorspaces.cpp b/autotests/test_colorspaces.cpp
+index fbdab4c4d3d9..caefb78409f6 100644
+--- a/autotests/test_colorspaces.cpp
++++ b/autotests/test_colorspaces.cpp
+@@ -31,6 +31,7 @@ public:
+ private Q_SLOTS:
+     void roundtripConversion_data();
+     void roundtripConversion();
++    void testSrgbLinearSegmentRoundtrip();
+     void testXYZ_XYconversions();
+     void testIdentityTransformation_data();
+     void testIdentityTransformation();
+@@ -108,6 +109,23 @@ void TestColorspaces::roundtripConversion()
+     }
+ }
+ 
++void TestColorspaces::testSrgbLinearSegmentRoundtrip()
++{
++    const TransferFunction transfer(TransferFunction::sRGB, 0, 1);
++    constexpr std::array encodedValues{
++        0.0f,
++        0.01f,
++        0.02f,
++        0.04044f,
++        0.04045f,
++        0.05f,
++    };
++    for (const float encoded : encodedValues) {
++        const QVector3D roundtrip = transfer.nitsToEncoded(transfer.encodedToNits(QVector3D(encoded, encoded, encoded)));
++        QVERIFY2(std::abs(roundtrip.x() - encoded) < 1e-6f, qPrintable(QString::number(encoded, 'g', 9)));
++    }
++}
++
+ void TestColorspaces::testXYZ_XYconversions()
+ {
+     // this test ensures that xyY<->XYZ conversions can handle weird inputs
+diff --git a/src/backends/drm/drm_colorop.cpp b/src/backends/drm/drm_colorop.cpp
+index 5d450a353876..f4c7d49553a7 100644
+--- a/src/backends/drm/drm_colorop.cpp
++++ b/src/backends/drm/drm_colorop.cpp
+@@ -15,6 +15,7 @@
+ #include "utils/envvar.h"
+ 
+ #include <QDebug>
++#include <cmath>
+ #include <fstream>
+ #include <optional>
+ #include <ranges>
+@@ -372,10 +373,10 @@ bool DrmAbstractColorOp::canBeInputOrOutput(ColorspaceType type) const
+ 
+ DrmLutColorOp16::DrmLutColorOp16(DrmAbstractColorOp *next, DrmProperty *prop, DrmEnumProperty<Lut1DInterpolation> *interpolation, uint32_t maxSize, DrmProperty *bypass)
+     : DrmAbstractColorOp(next, Features{Feature::MultipleOps} | Feature::Bypass, QStringLiteral("1D LUT"))
++    , m_maxSize(maxSize)
+     , m_prop(prop)
+     , m_bypass(bypass)
+     , m_interpolationMode(interpolation)
+-    , m_maxSize(maxSize)
+     , m_components(m_maxSize)
+ {
+ }
+@@ -403,7 +404,7 @@ std::optional<DrmAbstractColorOp::Priority> DrmLutColorOp16::colorOpPreference(c
+ void DrmLutColorOp16::program(DrmAtomicCommit *commit, const std::deque<ColorOp::Operation> &operations)
+ {
+     for (uint32_t i = 0; i < m_maxSize; i++) {
+-        const double input = i / double(m_maxSize - 1);
++        const double input = sampleInput(i);
+         QVector3D output(input, input, input);
+         for (const auto &op : operations) {
+             output = ColorOp::applyOperation(op, output);
+@@ -508,6 +509,145 @@ std::optional<DrmAbstractColorOp::Scaling> DrmLutColorOp16::outputScaling(const
+     };
+ }
+ 
++double DrmLutColorOp16::sampleInput(uint32_t index) const
++{
++    return index / double(m_maxSize - 1);
++}
++
++/*
++ * A matrix that scales and offsets each channel on its own, which a 1D LUT
++ * can represent exactly.
++ */
++static bool isPerChannelAffine(const QMatrix4x4 &mat)
++{
++    for (int row = 0; row < 4; row++) {
++        for (int column = 0; column < 3; column++) {
++            if (row != column && !qFuzzyIsNull(mat(row, column))) {
++                return false;
++            }
++        }
++    }
++    return qFuzzyCompare(mat(3, 3), 1.0f);
++}
++
++static bool isPerChannelAffine(const ColorOp::Operation &op)
++{
++    if (std::holds_alternative<ColorMultiplier>(op)) {
++        return true;
++    }
++    const auto mat = std::get_if<ColorMatrix>(&op);
++    return mat && isPerChannelAffine(mat->mat);
++}
++
++/*
++ * NV_CRTC_REGAMMA_DIVISOR is an unsigned S31.32 fixed point value in
++ * [1.0, 2^31), see its range property in nvidia-drm-drv.c.
++ */
++static constexpr double s_nvidiaDivisorOne = 4294967296.0;
++static constexpr double s_nvidiaDivisorLimit = 2147483648.0;
++
++// the LUT alone, with no hardware transfer function ahead of it
++static constexpr NvidiaOutputLutConfig s_nvidiaOutputLutOnly{
++    .transferFunction = NvidiaRegammaTransferFunction::Default,
++    .divisor = 1.0,
++};
++
++NvidiaOutputLutConfig nvidiaOutputLutConfig(const std::deque<ColorOp::Operation> &operations)
++{
++    // track where the affine prefix maps 0 and 1, to find its scale
++    QVector3D zero(0, 0, 0);
++    QVector3D one(1, 1, 1);
++    for (const auto &op : operations) {
++        const auto inverseTf = std::get_if<InverseColorTransferFunction>(&op);
++        if (inverseTf && inverseTf->tf.type == TransferFunction::PerceptualQuantizer) {
++            const QVector3D slope = one - zero;
++            const double scale = std::max({slope.x(), slope.y(), slope.z()});
++            if (!std::isfinite(scale) || scale <= 0) {
++                return s_nvidiaOutputLutOnly;
++            }
++            // the PQ curve takes luminance normalized to its range; the LUT
++            // after it corrects the remaining offset and per-channel scale.
++            // Keep one integer step below 2^31 so llround(divisor * 2^32) stays within int64_t.
++            const double divisor = (inverseTf->tf.maxLuminance - inverseTf->tf.minLuminance) / scale;
++            if (!std::isfinite(divisor) || divisor >= s_nvidiaDivisorLimit - 1.0) {
++                return s_nvidiaOutputLutOnly;
++            }
++            return NvidiaOutputLutConfig{
++                .transferFunction = NvidiaRegammaTransferFunction::PQ,
++                .divisor = std::max(divisor, 1.0),
++            };
++        }
++        if (!isPerChannelAffine(op)) {
++            // the input isn't linear light, a uniformly spaced LUT fits it better
++            return s_nvidiaOutputLutOnly;
++        }
++        zero = ColorOp::applyOperation(op, zero);
++        one = ColorOp::applyOperation(op, one);
++    }
++    return s_nvidiaOutputLutOnly;
++}
++
++double nvidiaOutputLutSample(const NvidiaOutputLutConfig &config, uint32_t index, uint32_t size)
++{
++    // The driver builds a table of size + 1 entries over [0, 1] and repeats
++    // the last entry, so entry i is hit at i / size (create_drm_olut_surface_vss()).
++    const double position = index / double(size);
++    if (config.transferFunction != NvidiaRegammaTransferFunction::PQ) {
++        return config.divisor * position;
++    }
++    // With PQ, the LUT is indexed by the upper bits of the UNORM16 output of
++    // the PQ table, and entry i is hit where the PQ code is i * 65536 / size
++    const double code = position * 65536.0 / 65535.0;
++    return config.divisor * TransferFunction(TransferFunction::PerceptualQuantizer, 0, 1).pqEOTF(code);
++}
++
++NvidiaOutputLutColorOp::NvidiaOutputLutColorOp(DrmAbstractColorOp *next, DrmEnumProperty<NvidiaRegammaTransferFunction> *transferFunction, DrmProperty *divisor, DrmProperty *lut, uint32_t lutSize)
++    : DrmLutColorOp16(next, lut, nullptr, lutSize, nullptr)
++    , m_transferFunction(transferFunction)
++    , m_divisor(divisor)
++    , m_config(s_nvidiaOutputLutOnly)
++{
++}
++
++std::optional<DrmAbstractColorOp::Priority> NvidiaOutputLutColorOp::colorOpPreference(const ColorOp::Operation &op)
++{
++    if (!LatencyExperiment::nvidiaOutputLut()) {
++        return DrmLutColorOp16::colorOpPreference(op);
++    }
++    if (const auto inverseTf = std::get_if<InverseColorTransferFunction>(&op)) {
++        if (inverseTf->tf.type == TransferFunction::PerceptualQuantizer) {
++            return Priority::High;
++        }
++    }
++    if (std::holds_alternative<ColorMatrix>(op)) {
++        if (isPerChannelAffine(op)) {
++            return Priority::Normal;
++        }
++        return std::nullopt;
++    }
++    return DrmLutColorOp16::colorOpPreference(op);
++}
++
++void NvidiaOutputLutColorOp::program(DrmAtomicCommit *commit, const std::deque<ColorOp::Operation> &operations)
++{
++    m_config = LatencyExperiment::nvidiaOutputLut() ? nvidiaOutputLutConfig(operations) : s_nvidiaOutputLutOnly;
++    DrmLutColorOp16::program(commit, operations);
++    commit->addEnum(*m_transferFunction, m_config.transferFunction);
++    commit->addProperty(*m_divisor, uint64_t(std::llround(m_config.divisor * s_nvidiaDivisorOne)));
++}
++
++void NvidiaOutputLutColorOp::bypass(DrmAtomicCommit *commit)
++{
++    DrmLutColorOp16::bypass(commit);
++    commit->addEnum(*m_transferFunction, NvidiaRegammaTransferFunction::Default);
++    commit->addProperty(*m_divisor, uint64_t(s_nvidiaDivisorOne));
++}
++
++double NvidiaOutputLutColorOp::sampleInput(uint32_t index) const
++{
++    return nvidiaOutputLutSample(m_config, index, m_maxSize);
++}
++
+ DrmLutColorOp32::DrmLutColorOp32(DrmAbstractColorOp *next, DrmProperty *prop, DrmEnumProperty<Lut1DInterpolation> *interpolation, uint32_t maxSize, DrmProperty *bypass)
+     : DrmAbstractColorOp(next, Features{Feature::MultipleOps} | Feature::Bypass, QStringLiteral("1D LUT"))
+     , m_prop(prop)
+diff --git a/src/backends/drm/drm_colorop.h b/src/backends/drm/drm_colorop.h
+index b2df6db15cf7..25be1eacf32f 100644
+--- a/src/backends/drm/drm_colorop.h
++++ b/src/backends/drm/drm_colorop.h
+@@ -117,14 +117,80 @@ public:
+     std::optional<Scaling> inputScaling(const ColorOp &op) const override;
+     std::optional<Scaling> outputScaling(const ColorOp &op) const override;
+ 
++protected:
++    /**
++     * @returns the input value the hardware feeds into entry @p index
++     */
++    virtual double sampleInput(uint32_t index) const;
++
++    const uint32_t m_maxSize;
++
+ private:
+     DrmProperty *const m_prop;
+     DrmProperty *const m_bypass;
+     DrmEnumProperty<Lut1DInterpolation> *const m_interpolationMode;
+-    const uint32_t m_maxSize;
+     QList<drm_color_lut> m_components;
+ };
+ 
++/**
++ * The values of the NV_CRTC_REGAMMA_TF property, in its enum order
++ */
++enum class NvidiaRegammaTransferFunction : uint64_t {
++    Linear,
++    PQ,
++    Default,
++};
++
++struct NvidiaOutputLutConfig
++{
++    NvidiaRegammaTransferFunction transferFunction;
++    /**
++     * the hardware divides its input by this value before the transfer function
++     */
++    double divisor;
++};
++
++/**
++ * @returns how the NVIDIA output LUT should be set up for @p operations.
++ *          When they scale linear light and then encode it with PQ, the
++ *          hardware PQ curve is used and the divisor absorbs the scaling, so
++ *          that the LUT after the curve stays close to identity.
++ */
++NvidiaOutputLutConfig nvidiaOutputLutConfig(const std::deque<ColorOp::Operation> &operations);
++
++/**
++ * @returns the input value of blending that the NVIDIA hardware maps onto
++ *          LUT entry @p index, out of @p size entries, for @p config
++ */
++double nvidiaOutputLutSample(const NvidiaOutputLutConfig &config, uint32_t index, uint32_t size);
++
++/**
++ * The NVIDIA output LUT, programmed with the vendor CRTC properties: the
++ * input is divided by NV_CRTC_REGAMMA_DIVISOR, encoded with the curve
++ * selected by NV_CRTC_REGAMMA_TF, and then looked up in NV_CRTC_REGAMMA_LUT.
++ * The PQ curve is a logarithmically spaced table, so it encodes linear light
++ * precisely even near black, where a uniformly spaced LUT can't. The legacy
++ * GAMMA_LUT feeds the same hardware and is ignored by the driver whenever a
++ * transfer function or divisor is set, so it must not be used alongside.
++ */
++class NvidiaOutputLutColorOp : public DrmLutColorOp16
++{
++public:
++    explicit NvidiaOutputLutColorOp(DrmAbstractColorOp *next, DrmEnumProperty<NvidiaRegammaTransferFunction> *transferFunction, DrmProperty *divisor, DrmProperty *lut, uint32_t lutSize);
++
++    std::optional<Priority> colorOpPreference(const ColorOp::Operation &op) override;
++    void program(DrmAtomicCommit *commit, const std::deque<ColorOp::Operation> &operations) override;
++    void bypass(DrmAtomicCommit *commit) override;
++
++protected:
++    double sampleInput(uint32_t index) const override;
++
++private:
++    DrmEnumProperty<NvidiaRegammaTransferFunction> *const m_transferFunction;
++    DrmProperty *const m_divisor;
++    NvidiaOutputLutConfig m_config;
++};
++
+ // TODO replace with drm_color_lut_32 once we can rely on it
+ struct LutComponent32
+ {
+diff --git a/src/backends/drm/drm_crtc.cpp b/src/backends/drm/drm_crtc.cpp
+index 95ac4fb1cc1e..9998322ed9f1 100644
+--- a/src/backends/drm/drm_crtc.cpp
++++ b/src/backends/drm/drm_crtc.cpp
+@@ -7,6 +7,7 @@
+     SPDX-License-Identifier: GPL-2.0-or-later
+ */
+ #include "drm_crtc.h"
++#include "core/latencyexperiment.h"
+ #include "drm_backend.h"
+ #include "drm_buffer.h"
+ #include "drm_commit.h"
+@@ -28,6 +29,14 @@ DrmCrtc::DrmCrtc(DrmGpu *gpu, uint32_t crtcId, int pipeIndex, DrmPlane *primaryP
+     , degammaLut(this, QByteArrayLiteral("DEGAMMA_LUT"))
+     , degammaLutSize(this, QByteArrayLiteral("DEGAMMA_LUT_SIZE"))
+     , sharpnessStrength(this, QByteArrayLiteral("SHARPNESS_STRENGTH"))
++    , nvidiaRegammaTf(this, QByteArrayLiteral("NV_CRTC_REGAMMA_TF"), {
++                                                                         QByteArrayLiteral("Linear"),
++                                                                         QByteArrayLiteral("PQ (Perceptual Quantizer)"),
++                                                                         QByteArrayLiteral("Default"),
++                                                                     })
++    , nvidiaRegammaDivisor(this, QByteArrayLiteral("NV_CRTC_REGAMMA_DIVISOR"))
++    , nvidiaRegammaLut(this, QByteArrayLiteral("NV_CRTC_REGAMMA_LUT"))
++    , nvidiaRegammaLutSize(this, QByteArrayLiteral("NV_CRTC_REGAMMA_LUT_SIZE"))
+     , m_crtc(drmModeGetCrtc(gpu->fd(), crtcId))
+     , m_pipeIndex(pipeIndex)
+     , m_primaryPlane(primaryPlane)
+@@ -54,10 +63,30 @@ bool DrmCrtc::updateProperties()
+     degammaLut.update(props);
+     degammaLutSize.update(props);
+     sharpnessStrength.update(props);
++    nvidiaRegammaTf.update(props);
++    nvidiaRegammaDivisor.update(props);
++    nvidiaRegammaLut.update(props);
++    nvidiaRegammaLutSize.update(props);
++
++    // GAMMA_LUT and the NVIDIA output LUT program the same hardware, and the driver ignores
++    // GAMMA_LUT once a transfer function or divisor is set. Use only the vendor properties
++    // where they exist and the LatencyExperiment policy allows it, as they can encode PQ exactly
++    LatencyExperiment::ensureLoaded();
++    const bool nvidiaOutputLut = LatencyExperiment::nvidiaOutputLut()
++        && nvidiaRegammaTf.isValid()
++        && nvidiaRegammaTf.hasEnum(NvidiaRegammaTransferFunction::PQ)
++        && nvidiaRegammaTf.hasEnum(NvidiaRegammaTransferFunction::Default)
++        && nvidiaRegammaDivisor.isValid()
++        && nvidiaRegammaLut.isValid()
++        && nvidiaRegammaLutSize.isValid()
++        && nvidiaRegammaLutSize.value() > 1;
+ 
+     if (!postBlendingPipeline) {
+         DrmAbstractColorOp *next = nullptr;
+-        if (gammaLut.isValid()) {
++        if (nvidiaOutputLut) {
++            m_postBlendingColorOps.push_back(std::make_unique<NvidiaOutputLutColorOp>(next, &nvidiaRegammaTf, &nvidiaRegammaDivisor, &nvidiaRegammaLut, nvidiaRegammaLutSize.value()));
++            next = m_postBlendingColorOps.back().get();
++        } else if (gammaLut.isValid()) {
+             m_postBlendingColorOps.push_back(std::make_unique<DrmLutColorOp16>(next, &gammaLut, nullptr, gammaRampSize(), nullptr));
+             next = m_postBlendingColorOps.back().get();
+         }
+@@ -87,6 +116,10 @@ bool DrmCrtc::updateProperties()
+             m_legacyPreBlendColorOps.push_back(std::make_unique<DrmLutColorOp16>(next, &degammaLut, nullptr, degammaLutSize.value(), nullptr));
+             next = m_legacyPreBlendColorOps.back().get();
+         }
++        if (nvidiaOutputLut && gammaLut.isValid()) {
++            m_legacyPreBlendColorOps.push_back(std::make_unique<DrmLutColorOp16>(next, &gammaLut, nullptr, gammaRampSize(), nullptr));
++            next = m_legacyPreBlendColorOps.back().get();
++        }
+         legacyPreBlendPipeline = next;
+     }
+ 
+diff --git a/src/backends/drm/drm_crtc.h b/src/backends/drm/drm_crtc.h
+index 45977ce20f58..b5ba0c5b4e9c 100644
+--- a/src/backends/drm/drm_crtc.h
++++ b/src/backends/drm/drm_crtc.h
+@@ -51,11 +51,16 @@ public:
+     DrmProperty degammaLut;
+     DrmProperty degammaLutSize;
+     DrmProperty sharpnessStrength;
++    DrmEnumProperty<NvidiaRegammaTransferFunction> nvidiaRegammaTf;
++    DrmProperty nvidiaRegammaDivisor;
++    DrmProperty nvidiaRegammaLut;
++    DrmProperty nvidiaRegammaLutSize;
+ 
+     DrmAbstractColorOp *postBlendingPipeline = nullptr;
+     /**
+-     * the legacy color properties that map to pre-blending hardware. We never program these;
+-     * the pipeline only exists so that DrmPipeline::prepareAtomicModeset can disable them
++     * the legacy color properties we never program: those that map to pre-blending hardware,
++     * and GAMMA_LUT where the NVIDIA output LUT replaces it. The pipeline only exists so that
++     * DrmPipeline::prepareAtomicModeset can disable them
+      */
+     DrmAbstractColorOp *legacyPreBlendPipeline = nullptr;
+ 

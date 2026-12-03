@@ -9,6 +9,9 @@
 /artifacts/build/*
 # Stock-package stash for offline recovery; machine-local by nature.
 /artifacts/rollback/
+# Checksums and local release receipts install.sh writes on this machine.
+/artifacts/SHA256SUMS
+/artifacts/LOCAL_RELEASE
 !/artifacts/packages/.gitkeep
 !/artifacts/sources/.gitkeep
 !/artifacts/results/.gitkeep
@@ -52,3 +55,7 @@ kwin perf statistics *.csv
 # The patched overlay in reference/patched-overlay/ is the reviewed artifact and
 # stays tracked.
 /reference/upstream/
+
+# Personal Claude Code session config. The model pin and effort level are
+# per-user choices; publishing them would force them on every contributor.
+/.claude/settings.local.json

@@ -14,6 +14,7 @@
 #include "core/drm_formats.h"
 #include "core/graphicsbufferview.h"
 #include "core/iccprofile.h"
+#include "core/latencyexperiment.h"
 #include "core/renderdevice.h"
 #include "drm_egl_backend.h"
 #include "drm_gpu.h"
@@ -165,10 +166,10 @@ std::optional<OutputLayerBeginFrameInfo> EglGbmLayerSurface::startRendering(cons
         m_surface->shadowSwapchain.reset();
         m_surface->currentShadowSlot.reset();
         // Without a shadow buffer the plane scans this buffer out as is, so it has
-        // to hold the layer blending color. That differs from the output's blending
-        // color while the output post-blend stage carries the trailing encode
+        // to hold the layer blending color when linear cursor offload is enabled.
+        const auto &renderColor = LatencyExperiment::linearCursorOffload() ? m_surface->layerBlendingColor : m_surface->blendingColor;
         return OutputLayerBeginFrameInfo{
-            .renderTarget = RenderTarget(m_surface->currentSlot->framebuffer(), m_surface->layerBlendingColor),
+            .renderTarget = RenderTarget(m_surface->currentSlot->framebuffer(), renderColor),
             .repaint = bufferAgeEnabled ? m_surface->damageJournal.accumulate(slot->age(), Region::infinite()) : Region::infinite(),
         };
     }

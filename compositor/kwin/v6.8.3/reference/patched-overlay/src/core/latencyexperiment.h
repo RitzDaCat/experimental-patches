@@ -17,10 +17,14 @@ namespace KWin::LatencyExperiment
 
 /**
  * True when the running kernel is the exact release the experiment is gated
- * on: the release baked in at build time, or KWIN_COMPOSITOR_EXPERIMENT_KERNEL_RELEASE
- * when set. Evaluated once; safe to call from any thread.
+ * on: KWIN_COMPOSITOR_EXPERIMENT_KERNEL_RELEASE when set, otherwise the
+ * root-owned /etc/kwin-latency/allowed-kernel file. Evaluated once; safe to
+ * call from any thread.
  */
 KWIN_EXPORT bool kernelAllowed();
+
+inline constexpr const char *s_allowedKernelDir = "/etc/kwin-latency";
+inline constexpr const char *s_allowedKernelPath = "/etc/kwin-latency/allowed-kernel";
 
 /**
  * True when bounded capture was requested with KWIN_LATENCY_CAPTURE=1 and the
@@ -61,6 +65,8 @@ struct Policy
     std::atomic<bool> vrrRepaintCoalescing{false};
     std::atomic<int> schedulerMarginUs{s_stockSchedulerMarginUs};
     std::atomic<bool> adaptiveSafetyMargin{false};
+    std::atomic<bool> nvidiaOutputLut{false};
+    std::atomic<bool> linearCursorOffload{false};
     std::atomic<bool> tearingWithOtherPlanes{false};
     std::atomic<bool> earlyBufferApply{false};
 };
@@ -94,6 +100,20 @@ inline std::chrono::nanoseconds schedulerMargin()
 inline bool adaptiveSafetyMargin()
 {
     return policy.adaptiveSafetyMargin.load(std::memory_order_relaxed);
+}
+
+// On NVIDIA, program the head output LUT (NV_CRTC_REGAMMA_*) instead of the
+// uniform GAMMA_LUT for exact near-black PQ encoding.
+inline bool nvidiaOutputLut()
+{
+    return policy.nvidiaOutputLut.load(std::memory_order_relaxed);
+}
+
+// Keep the linear post-blend offload (and direct scanout) active while a
+// hardware cursor layer is visible.
+inline bool linearCursorOffload()
+{
+    return policy.linearCursorOffload.load(std::memory_order_relaxed);
 }
 
 // Keep the cursor and overlay planes enabled while the primary plane tears,

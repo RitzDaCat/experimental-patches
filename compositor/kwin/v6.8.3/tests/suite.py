@@ -60,17 +60,17 @@ def features_for(paths: list[str]) -> tuple[set[str] | None, list[str]]:
 
 def run(features: set[str] | None, extra_args: list[str]) -> int:
     """Run the given features, or every feature for None."""
-    # Without the plugin pytest rejects -n with a usage error that does not
-    # name the missing package.
-    if importlib.util.find_spec("xdist") is None:
-        sys.exit("pytest-xdist is not installed (Arch: python-pytest-xdist)")
     command = [
         "systemd-run", "--user", "--scope", "--quiet",
         f"--property=MemoryMax={MEMORY_CAP_GIB}G", "--property=MemorySwapMax=0",
         "timeout", str(SUITE_TIMEOUT_SECONDS),
         sys.executable, "-m", "pytest", "-p", "no:cacheprovider",
-        "-n", str(worker_count()), "--maxfail=1",
+        "--maxfail=1",
     ]
+    if importlib.util.find_spec("xdist") is not None:
+        command += ["-n", str(worker_count())]
+    else:
+        print("note: pytest-xdist not installed; running sequentially", file=sys.stderr)
     for name in sorted(features or ()):
         command += ["--feature", name]
     command += extra_args

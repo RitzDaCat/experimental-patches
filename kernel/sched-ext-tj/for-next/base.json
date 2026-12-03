@@ -1,6 +1,6 @@
 {
   "repository": "https://git.kernel.org/pub/scm/linux/kernel/git/tj/sched_ext.git/",
-  "commit": "f7008fb94ee033c8de9f42ae2bf2911db73c17f9",
+  "commit": "05fb9c3599fafa37ff5d02519afec32d45c4a295",
   "branch": "for-next",
   "scope": "SHA-256 of pristine touched files, not the entire source tree"
 }

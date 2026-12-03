@@ -69,3 +69,4 @@ is 2.08 ms. A later compositor wake can reduce buffer age or occasionally allow
 a newer client buffer to reach the same presentation target. Direct scanout,
 game-side queues, and hardware cursor paths can make the end-to-end benefit much
 smaller than the compositor scheduling shift.
+

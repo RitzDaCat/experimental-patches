@@ -11,7 +11,7 @@ is the current one.
 
 | Component | Version | Source read |
 | --- | --- | --- |
-| KWin | 6.8.3 plus this repository's series, revision 30 | the author's development tree, branch `r30`; base `ff0e778` is upstream `v6.8.3` |
+| KWin | 6.8.3 plus this repository's series, revision 30 | dev tree `~/.cache/kwin-latency-dev/kwin-6.8.3`, branch `r30`; base `ff0e778` is upstream `v6.8.3` |
 | NVIDIA | open kernel modules 620.73.04 | `/usr/src/nvidia-620.73.04` (`kernel-open/nvidia-drm`, `src/nvidia-modeset`) |
 | Kernel | 7.3.5-2-cachyos | |
 | GPU | GeForce RTX 4090 | |

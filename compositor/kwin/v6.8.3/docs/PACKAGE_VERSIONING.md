@@ -7,13 +7,16 @@ internal experiment revision.
 
 The patched package uses the same `pkgver-pkgrel` as the repository package it
 was built to replace: the CachyOS rebuild when CachyOS carries one, otherwise
-Arch `extra`. On 2026-11-27 CachyOS carried 6.8.3-3.1, its x86-64-v4 rebuild
-of Arch's 6.8.3-3: the same file list, dependencies and exported KWin symbols.
-For the current source boundary that is:
+Arch `extra`. On 2026-12-03 CachyOS carried `6.8.3-3.1` (its x86-64-v4 rebuild
+of Arch's `6.8.3-3`: the same file list, dependencies and exported KWin symbols).
+`PKGBUILD` defaults `pkgrel` to `3.1` and reads `KWIN_LATENCY_PKGREL` when set,
+so `install.sh` and `kwin-latencyctl build` automatically match either vanilla
+Arch (`6.8.3-3`) or CachyOS (`6.8.3-3.1`) while still refusing a different
+upstream `pkgver`:
 
 ```text
 pkgver=6.8.3
-pkgrel=3.1
+pkgrel=${KWIN_LATENCY_PKGREL:-3.1}
 ```
 
 This intentionally compares equal to the current repository package. A later

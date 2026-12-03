@@ -1,0 +1,6 @@
+f95a1aa0eaf45b1223a219759c073ebaee1d49b93677eab1c0eb618ea5161f2a  Documentation/admin-guide/kernel-parameters.txt
+658d9d85efe25ef4954e16abad0e87494badd5d7aeb2d93dd9a073cb2b534b5c  drivers/hid/hid-ids.h
+bb1021e6a8ff0196602338f25421b904c553c75729004b6770e6239812f56fa0  drivers/hid/hid-quirks.c
+6a6bef9609f6f086ea530bea8f8d4de6260e624322208ec9d5751556d6ed9d5a  drivers/hid/usbhid/hid-core.c
+f08c050d4903ae126b6c77481280f0dd432d90b21f409e39e0897d77ba7e31ae  drivers/usb/core/config.c
+093eb756e13d713ba638a8ae24629a93ad6b6f3e0621fa4d65a0362d9636681a  include/linux/hid.h

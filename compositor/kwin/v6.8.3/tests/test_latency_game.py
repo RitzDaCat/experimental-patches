@@ -7,7 +7,7 @@ import pytest
 
 import support
 
-pytestmark = pytest.mark.feature("latency-game", 34)
+pytestmark = pytest.mark.feature("latency-game", 35)
 
 
 ROOT = support.ROOT

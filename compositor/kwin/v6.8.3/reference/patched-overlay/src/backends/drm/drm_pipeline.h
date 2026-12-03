@@ -125,6 +125,7 @@ private:
     // atomic modesetting only
     std::expected<void, OutputError> prepareAtomicCommit(DrmAtomicCommit *commit, CommitMode mode, const std::shared_ptr<OutputFrame> &frame);
     bool isTearingPending() const;
+    bool isCrtcColorChanged() const;
     std::expected<void, OutputError> prepareAtomicModeset(DrmAtomicCommit *commit);
     std::expected<void, OutputError> prepareAtomicPresentation(DrmAtomicCommit *commit, const std::shared_ptr<OutputFrame> &frame);
     std::expected<void, OutputError> prepareAtomicPlane(DrmAtomicCommit *commit, DrmPlane *plane, DrmPipelineLayer *layer, const std::shared_ptr<OutputFrame> &frame);
@@ -136,6 +137,8 @@ private:
 
     bool m_modesetPresentPending = false;
     ColorPipeline m_currentLegacyGamma;
+    DrmCrtc *m_presentedCrtcColorCrtc = nullptr;
+    std::optional<ColorPipeline> m_presentedCrtcColorPipeline;
 
     struct State
     {

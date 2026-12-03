@@ -11,14 +11,24 @@ jobs:
       PYTHONDONTWRITEBYTECODE: "1"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install test dependencies
+        run: sudo apt-get update && sudo apt-get install --yes python3-pytest
       - name: Check helper and collection metadata
         run: |
           bash -n scripts/apply.sh
+          python3 scripts/index.py --check
           python3 scripts/validate.py
           python3 -m unittest discover -s tests -v
       - name: Check bundled KWin tooling and models
-        working-directory: compositor/kwin/v6.8.3
         run: |
-          bash -n PKGBUILD install.sh bin/kwin-latencyctl bin/kwin-latency-game
-          python3 -m unittest discover -s tests -v
-          python3 scripts/generate_readme_graphs.py --check
+          set -euo pipefail
+          for bundle in compositor/kwin/v*; do
+            [ -f "$bundle/PKGBUILD" ] || continue
+            echo "==> Checking $bundle"
+            (
+              cd "$bundle"
+              bash -n PKGBUILD install.sh bin/kwin-latencyctl bin/kwin-latency-game packaging/kwin-latency-check-gate.sh
+              python3 -m pytest -p no:cacheprovider -q --strict-features
+              python3 scripts/generate_readme_graphs.py --check
+            )
+          done

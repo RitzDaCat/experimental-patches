@@ -52,7 +52,11 @@ kv_field() {
 
 # Print the name of the kernel driver bound to a /sys/class/drm/cardN directory.
 drm_driver() {
-    basename "$(readlink -f "$1/device/driver")"
+    if [[ -L $1/device/driver ]]; then
+        basename "$(readlink -f "$1/device/driver")"
+    else
+        printf 'unknown\n'
+    fi
 }
 
 # PID of this user's newest kwin_wayland, or nothing when it is not running.

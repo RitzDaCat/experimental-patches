@@ -3,12 +3,15 @@
 #
 # Usage: ./install.sh [--yes] [--kernel REL]
 #
-# Runs the preflight checks, builds the package (makepkg installs the missing
-# build dependencies), then installs it. Reboot afterwards -- a Wayland
-# compositor cannot be replaced in place.
+# Runs the preflight checks, builds a kernel-independent KWin package (makepkg
+# installs missing build dependencies), installs it, and writes the target
+# kernel release to root-owned /etc/kwin-latency/allowed-kernel. Reboot
+# afterwards -- a Wayland compositor cannot be replaced in place.
 #
-# --kernel REL bakes that release in as the experiment gate instead of the
-# running kernel, for when the next boot is a different installed kernel.
+# --kernel REL approves that installed kernel in /etc/kwin-latency/allowed-kernel
+# instead of the running kernel, for when the next boot is a different installed
+# kernel. After future kernel updates, run ./bin/kwin-latencyctl regate instead
+# of rebuilding KWin.
 
 set -euo pipefail
 
@@ -19,14 +22,10 @@ CTL=./bin/kwin-latencyctl
 source scripts/lib/package-info.sh
 GLOBAL=()
 target=$(uname -r)
-# Set only by --kernel. A plain install relies on the gate baked into the
-# package and removes the environment.d profile; a named kernel also writes
-# the profile.
-INSTALL_KERNEL=()
 while (( $# )); do
     case $1 in
         --yes) GLOBAL=(--yes); shift ;;
-        --kernel) [[ $# -ge 2 ]] || { echo "--kernel needs a release" >&2; exit 1; }; target=$2; INSTALL_KERNEL=(--kernel "$2"); shift 2 ;;
+        --kernel) [[ $# -ge 2 ]] || { echo "--kernel needs a release" >&2; exit 1; }; target=$2; shift 2 ;;
         *) echo "unknown option: $1 (usage: ./install.sh [--yes] [--kernel REL])" >&2; exit 1 ;;
     esac
 done
@@ -43,18 +42,34 @@ fi
 
 # --- Preflight -------------------------------------------------------------
 # Four cheap checks. Each one covers a failure that has already cost a session:
-# no way back, a gate pointing at the wrong kernel, a reboot that silently
-# moves the kernel out from under the gate, and a build the install step then
-# refuses.
+# upstream version mismatch, no stock offline rollback, a gate pointing at a
+# non-bootable kernel, and a pending update to the target kernel package.
 echo "==> Preflight"
 
-# 1. A way back. Replacing the compositor with no stock package in the pacman
-# cache leaves no offline rollback if the new one fails to start -- and a
-# compositor that will not start is exactly when you cannot download one.
-# Search every CacheDir pacman.conf names, for any compression makepkg or the
-# repository uses. Require a digit after "kwin-" so this matches kwin-6.7.4-...
-# and not a different package that merely starts with the same prefix, such as
-# kwin-x11.
+# 1. Repository upstream KWin version match. PKGBUILD sets pkgrel from
+# KWIN_LATENCY_PKGREL so both vanilla Arch (e.g. 6.8.3-3) and CachyOS
+# (e.g. 6.8.3-3.1) build a package that matches their own repository pkgrel
+# while still refusing a different upstream pkgver.
+build_pkgver=$(set +u; source ./PKGBUILD; printf '%s' "$pkgver")
+repository_version=$(repository_kwin_version) \
+    || { echo "ERROR: could not read the repository KWin version (pacman -Si kwin)" >&2; exit 1; }
+repo_pkgver=$(upstream_pkgver "$repository_version")
+repo_pkgrel=$(version_pkgrel "$repository_version")
+if [[ $build_pkgver != "$repo_pkgver" ]]; then
+    echo "ERROR: PKGBUILD targets kwin $build_pkgver but the repository has $repository_version" >&2
+    echo "       the install step refuses a different upstream version; rebase PKGBUILD first" >&2
+    echo "       (docs/PACKAGE_VERSIONING.md)" >&2
+    exit 1
+fi
+export KWIN_LATENCY_PKGREL=$repo_pkgrel
+echo "    repository KWin version: $repository_version (building pkgver=$build_pkgver pkgrel=$repo_pkgrel)"
+
+# 2. A stock offline way back. Replacing the compositor with no stock package
+# in the pacman cache leaves no offline rollback if the new one fails to start
+# -- and a compositor that will not start is exactly when you cannot download
+# one. Verify the cached archive has no kwin-latency-revision xdata and matches
+# the current repository version so a stale or patched archive is never stashed
+# as the rollback package.
 readarray -t cache_dirs < <(pacman-conf CacheDir)
 shopt -s nullglob
 rollback_candidates=()
@@ -64,148 +79,117 @@ for cache_dir in "${cache_dirs[@]}"; do
     done
 done
 shopt -u nullglob
-# The newest by version, not by file time: a cache restored or copied from
-# another machine carries times that say nothing about the versions.
 rollback=
-rollback_version=
 for file in "${rollback_candidates[@]}"; do
-    # kwin-VERSION-PKGREL-ARCH.pkg.tar.*
-    version=${file##*/kwin-}
-    version=${version%.pkg.tar.*}
-    version=${version%-*}
-    if [[ -z $rollback || $(vercmp "$version" "$rollback_version") -gt 0 ]]; then
+    version=$(package_version "$file" 2>/dev/null || true)
+    [[ -n $version ]] || continue
+    [[ -z $(package_revision "$file" 2>/dev/null || true) ]] || continue
+    if [[ $(vercmp "$version" "$repository_version") -eq 0 ]]; then
         rollback=$file
-        rollback_version=$version
+        break
     fi
 done
 if [[ -z $rollback ]]; then
-    echo "ERROR: no kwin package in ${cache_dirs[*]} -- no offline rollback" >&2
+    echo "ERROR: no stock kwin $repository_version package in ${cache_dirs[*]} -- no offline rollback" >&2
     echo "       run: sudo pacman -Sw kwin" >&2
     exit 1
 fi
-echo "    rollback available: $(basename "$rollback")"
+echo "    stock rollback available: $(basename "$rollback")"
 # The cache copy can vanish later -- paccache -r keeps three versions and a
 # manual cache clean keeps none. Stash a copy the recovery instructions can
-# name, so "the cache is empty" never strands a broken desktop. cp -n exits
-# nonzero on newer coreutils when the file exists, so test instead.
+# name, so "the cache is empty" never strands a broken desktop.
 mkdir -p artifacts/rollback
 if [[ ! -e artifacts/rollback/$(basename "$rollback") ]]; then
     cp "$rollback" artifacts/rollback/
 fi
 echo "    rollback stashed: artifacts/rollback/$(basename "$rollback")"
 
-# 2. A pending kernel update changes uname -r at the next reboot. Every patch
-# is gated on an exact kernel release string, so installing now and rebooting
-# into a different kernel disables the whole series -- silently, because the
-# gate fails closed to stock behaviour rather than erroring.
-# checkupdates must exist. With pacman-contrib absent the pipeline failed, the
-# trailing `|| true` swallowed it, and this printed "no pending kernel update" --
-# the exact false clearance the check is here to prevent.
-command -v checkupdates >/dev/null \
-    || { echo "ERROR: checkupdates not found; install pacman-contrib" >&2; exit 1; }
-# checkupdates exits 2 for "nothing to do" and 1 for real failures -- notably
-# `die 'Cannot fetch updates'` with no network (/usr/bin/checkupdates:151). A
-# bare `|| true` collapses those two into each other, so an offline run reports
-# "no pending kernel update" while a kernel upgrade is queued. Accept only 0
-# and 2; anything else means we could not rule a kernel update out.
-rc=0
-updates=$(checkupdates) || rc=$?
-if (( rc != 0 && rc != 2 )); then
-    echo "ERROR: checkupdates failed (exit $rc) -- cannot rule out a kernel update" >&2
-    echo "       a wrong-kernel install fails closed to stock and measures nothing." >&2
+# 3. The gate must name a kernel that can boot or nothing takes effect.
+if [[ ! -d /usr/lib/modules/$target ]]; then
+    available=$(find /usr/lib/modules -mindepth 1 -maxdepth 1 -printf '%f\n' 2>/dev/null | sort -V | tr '\n' ' ')
+    echo "ERROR: no module tree for '$target' in /usr/lib/modules -- that kernel cannot boot" >&2
+    echo "       installed kernels: ${available:-none}" >&2
+    echo "       re-run with a bootable kernel: ./install.sh --kernel <release>" >&2
     exit 1
 fi
-# A kernel package is one that owns a kernel image in /usr/lib/modules, under
-# any name (linux, linux-lts, linux-zen, linux-cachyos-*, ...). A name pattern
-# such as linux* also catches linux-firmware and linux-api-headers, whose
-# updates do not change uname -r.
-if ! kernel_owners=$(pacman -Qoq /usr/lib/modules/*/vmlinuz); then
-    echo "ERROR: a kernel image in /usr/lib/modules belongs to no package;" >&2
-    echo "       cannot tell which updates change uname -r" >&2
-    exit 1
-fi
-kernel_packages=$(sort -u <<<"$kernel_owners")
-pending=$(awk 'NR == FNR { kernel[$1]; next } $1 in kernel' \
-    <(printf '%s\n' "$kernel_packages") - <<<"$updates")
-if [[ -n $pending ]]; then
-    echo "ERROR: kernel update pending -- rebooting would change uname -r:" >&2
-    sed 's/^/       /' <<<"$pending" >&2
-    echo "       apply it and reboot first, then re-run this script." >&2
-    exit 1
-fi
-echo "    no pending kernel update"
-
-# 3. The gate must name a kernel that can boot or nothing takes effect. That is
-# the running kernel unless --kernel says otherwise. A stale gate in an
-# environment.d profile needs no fix here: the install step below removes the
-# profile, or rewrites it for --kernel.
-[[ -d /usr/lib/modules/$target ]] \
-    || { echo "ERROR: no module tree for '$target' in /usr/lib/modules -- that kernel cannot boot" >&2; exit 1; }
 echo "    kernel gate target: $target"
 
-# 4. kwin-latencyctl install refuses a package whose version differs from the
-# repository's (docs/PACKAGE_VERSIONING.md). PKGBUILD pins one repository's
-# pkgrel, so on another distribution, or after the repository moved, say so
-# now rather than after the build.
-build_version=$(set +u; source ./PKGBUILD; printf '%s' "${epoch:+$epoch:}$pkgver-$pkgrel")
-repository_version=$(repository_kwin_version) \
-    || { echo "ERROR: could not read the repository KWin version (pacman -Si kwin)" >&2; exit 1; }
-if [[ $(vercmp "$build_version" "$repository_version") -ne 0 ]]; then
-    echo "ERROR: PKGBUILD builds kwin $build_version but the repository has $repository_version" >&2
-    echo "       the install step refuses a version that differs; rebase PKGBUILD first" >&2
-    echo "       (docs/PACKAGE_VERSIONING.md)" >&2
-    exit 1
+# 4. Target-scoped pending kernel update check. Only check the pacman package
+# that owns the target kernel image, so an unrelated -lts/-rc kernel update or
+# a self-built custom kernel in /usr/lib/modules never blocks the install.
+target_vmlinuz="/usr/lib/modules/$target/vmlinuz"
+if [[ -e $target_vmlinuz ]] && target_pkg=$(pacman -Qoq "$target_vmlinuz" 2>/dev/null); then
+    command -v checkupdates >/dev/null \
+        || { echo "ERROR: checkupdates not found; install pacman-contrib" >&2; exit 1; }
+    # checkupdates exits 2 for "nothing to do" and 1 for real failures (e.g.
+    # offline). Accept only 0 and 2 so a failed check never looks clean.
+    rc=0
+    updates=$(checkupdates) || rc=$?
+    if (( rc != 0 && rc != 2 )); then
+        echo "ERROR: checkupdates failed (exit $rc) -- cannot rule out a pending update for $target_pkg" >&2
+        echo "       a wrong-kernel reboot fails closed to stock until you run './bin/kwin-latencyctl regate'." >&2
+        exit 1
+    fi
+    pending=$(awk -v pkg="$target_pkg" '$1 == pkg' <<<"$updates")
+    if [[ -n $pending ]]; then
+        echo "ERROR: pending update for target kernel package '$target_pkg':" >&2
+        sed 's/^/       /' <<<"$pending" >&2
+        echo "       apply it and reboot first, or pass --kernel for another installed kernel." >&2
+        exit 1
+    fi
+    echo "    no pending update for target kernel package: $target_pkg"
+else
+    echo "    target kernel '$target' is unowned by pacman (custom/self-built); skipping pacman update check"
 fi
-echo "    package version matches the repository: $build_version"
 
-echo "==> Building package (kernel gate: $target)"
-"$CTL" "${GLOBAL[@]}" build --kernel "$target"
+echo "==> Building kernel-independent package (kwin $build_pkgver-$repo_pkgrel)"
+"$CTL" "${GLOBAL[@]}" build
 
 # Ask makepkg which file this PKGBUILD writes rather than taking the newest
 # file by time, which can be an older or hand-copied package. With debug in
 # makepkg.conf OPTIONS (the Arch default) the list also names kwin-debug.
-package=$(PKGDEST="$PACKAGE_DIR" makepkg --packagelist | grep -m1 '/kwin-[0-9]' || true)
+package=$(PKGDEST="$PACKAGE_DIR" KWIN_LATENCY_PKGREL="$repo_pkgrel" makepkg --packagelist | grep -m1 '/kwin-[0-9]' || true)
 [[ -f $package ]] || { echo "the build did not produce $package" >&2; exit 1; }
 
-# kwin-latencyctl refuses to install a package whose revision does not match
-# artifacts/RELEASE, and warns about one whose hash is not pinned in the
-# machine-local artifacts/SHA256SUMS. Promote the package just built to be the
-# validated candidate. This is the manual review gate -- if you would rather
-# review before installing, stop using this script and update RELEASE and
-# SHA256SUMS yourself, then run: make install
+# Record the locally built package in gitignored artifacts/LOCAL_RELEASE (never
+# dirtying git-tracked artifacts/RELEASE) and pin its checksum in artifacts/SHA256SUMS.
 revision=$(package_revision "$package")
 [[ -n $revision ]] || { echo "could not read revision from $(basename "$package")" >&2; exit 1; }
 
 pkgversion=$(package_version "$package")
 [[ -n $pkgversion ]] || { echo "could not read pkgver from $(basename "$package")" >&2; exit 1; }
 
-echo "==> Recording revision $revision, version $pkgversion as the validated candidate"
-sed -i "s/^PROJECT_REVISION=.*/PROJECT_REVISION=$revision/" "$RELEASE_FILE"
-# PACMAN_VERSION and CANDIDATE_PACKAGE have to move with the package. Promoting
-# only the revision is what broke the 6.7.3 -> 6.7.4 bump: verify_package
-# compares the built version against PACMAN_VERSION and rejects the install as
-# an "unsafe candidate" while every other step reports success.
-sed -i "s/^PACMAN_VERSION=.*/PACMAN_VERSION=$pkgversion/" "$RELEASE_FILE"
-sed -i "s|^CANDIDATE_PACKAGE=.*|CANDIDATE_PACKAGE=$(basename "$package")|" "$RELEASE_FILE"
+echo "==> Recording local candidate revision $revision, version $pkgversion in artifacts/LOCAL_RELEASE"
+cat > "$LOCAL_RELEASE_FILE" <<EOF
+# Machine-local validated candidate written by install.sh (gitignored).
+PROJECT_REVISION=$revision
+PACMAN_VERSION=$pkgversion
+CANDIDATE_PACKAGE=$(basename "$package")
+EOF
 
 checksum=$(sha256sum "$package" | awk '{ print $1 }')
 entry="packages/$(basename "$package")"
-if grep -qs "  ${entry}\$" "$MANIFEST"; then
+if [[ -f $MANIFEST ]] && grep -qs "  ${entry}\$" "$MANIFEST"; then
     sed -i "s|^[0-9a-f]\{64\}  ${entry}\$|${checksum}  ${entry}|" "$MANIFEST"
 else
     printf '%s  %s\n' "$checksum" "$entry" >> "$MANIFEST"
 fi
 
-echo "==> Installing $(basename "$package")"
-"$CTL" "${GLOBAL[@]}" install --package "$package" "${INSTALL_KERNEL[@]}"
+echo "==> Installing $(basename "$package") (gate: $target)"
+"$CTL" "${GLOBAL[@]}" install --package "$package" --kernel "$target"
 
 cat <<'EOF'
 
 ==> Done. Reboot to start the new compositor.
 
     The reviewed policy is on. Revision 32 and later ship enabled, so the
-    compositor you reboot into runs every behaviour, as long as the baked
-    kernel gate matches the kernel you boot.
+    compositor you reboot into runs every behaviour, as long as the kernel you
+    boot matches /etc/kwin-latency/allowed-kernel.
+
+    After future kernel updates, no KWin rebuild is required -- simply approve
+    the new kernel once:
+
+        ./bin/kwin-latencyctl regate
 
     If something misbehaves, turn the policy off for the whole session:
 
@@ -224,10 +208,9 @@ cat <<'EOF'
 
         ./bin/kwin-latencyctl status
 
-    Read the "Opt-in (kwinrc)" line, and check the baked gate matches uname -r.
-    If the gate does not match, every patch fails closed to stock behaviour and
-    any measurement you take is meaningless. Booting a different installed
-    kernel than the one you built on? Rebuild with: ./install.sh --kernel REL
+    Read the "Opt-in (kwinrc)" and "Kernel gate" lines. If the gate does not
+    match uname -r, every patch fails closed to stock behaviour and any
+    measurement you take is meaningless.
 
     Then confirm the lock screen is back:
 

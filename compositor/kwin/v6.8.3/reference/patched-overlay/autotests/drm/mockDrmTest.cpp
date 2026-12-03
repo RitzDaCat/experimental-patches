@@ -14,6 +14,7 @@
 #include "mock_drm.h"
 
 #include "core/gpumanager.h"
+#include "core/latencyexperiment.h"
 #include "core/outputlayer.h"
 #include "core/session.h"
 #include "drm_backend.h"
@@ -33,6 +34,7 @@
 #include "wayland/drmlease_v1.h"
 #include "wayland/drmlease_v1_p.h"
 
+#include <QScopeGuard>
 #include <array>
 #include <drm_fourcc.h>
 #include <fcntl.h>
@@ -725,7 +727,7 @@ void DrmTest::testLeaseAvailableWhenClientExitsBeforeQueuedReoffer()
 void DrmTest::testNvidiaOutputLutReplacesGammaLut()
 {
     // catches a misspelled vendor property or enum name, which would silently
-    // leave HDR on the uniformly spaced GAMMA_LUT
+    // leave HDR on the uniformly spaced GAMMA_LUT, and verifies the policy gate
     const auto mockGpu = findPrimaryDevice(1);
     QVERIFY(mockGpu);
     MockCrtc *const mockCrtc = mockGpu->crtcs.front().get();
@@ -738,6 +740,23 @@ void DrmTest::testNvidiaOutputLutReplacesGammaLut()
     const auto session = Session::create(Session::Type::Noop);
     const auto backend = std::make_unique<DrmBackend>(session.get());
     auto gpu = std::make_unique<DrmGpu>(backend.get(), mockGpu->fd, DrmDevice::open(mockGpu->devNode));
+
+    LatencyExperiment::ensureLoaded();
+    const bool previousNvidiaOutputLut = LatencyExperiment::nvidiaOutputLut();
+    const auto restorePolicy = qScopeGuard([previousNvidiaOutputLut]() {
+        LatencyExperiment::policy.nvidiaOutputLut.store(previousNvidiaOutputLut, std::memory_order_relaxed);
+    });
+
+    // Policy off: fails closed to stock GAMMA_LUT (never NvidiaOutputLutColorOp)
+    LatencyExperiment::policy.nvidiaOutputLut.store(false, std::memory_order_relaxed);
+    {
+        DrmCrtc crtc(gpu.get(), mockCrtc->id, 0, nullptr);
+        QVERIFY(crtc.init());
+        QVERIFY(dynamic_cast<NvidiaOutputLutColorOp *>(crtc.postBlendingPipeline) == nullptr);
+    }
+
+    // Policy on: uses NvidiaOutputLutColorOp
+    LatencyExperiment::policy.nvidiaOutputLut.store(true, std::memory_order_relaxed);
     {
         DrmCrtc crtc(gpu.get(), mockCrtc->id, 0, nullptr);
         QVERIFY(crtc.init());
@@ -865,6 +884,16 @@ void DrmTest::testUnsignaledReadFenceHoldsCommit()
 
     QCOMPARE(eventfd_write(fenceFd, 1), 0);
     QVERIFY(commit->isReadyFor(std::chrono::steady_clock::now()));
+
+    // A framebuffer without a sync_file or backing GraphicsBuffer must stay readable and not dereference null.
+    uint32_t emptyFbId = 0;
+    QCOMPARE(drmModeAddFB2(mockGpu->fd, 64, 64, DRM_FORMAT_XRGB8888, nullptr, nullptr, nullptr, &emptyFbId, 0), 0);
+    auto emptyBuffer = std::make_shared<DrmFramebuffer>(std::make_shared<DrmFramebufferData>(gpu.get(), emptyFbId, nullptr), nullptr, FileDescriptor{});
+    QVERIFY(emptyBuffer->isReadable());
+    fds.clear();
+    emptyBuffer->addReadinessFds(fds);
+    QVERIFY(fds.empty());
+    emptyBuffer.reset();
 
     commit.reset();
     waiting.clear();

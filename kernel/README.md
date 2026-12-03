@@ -48,7 +48,7 @@ scripts/apply.sh kernel/sched-ext-tj/for-7.4 /path/to/tj-for-7.4 --series series
 
 Use the public [Cake nightly](../scheduler/scx-cake/nightly/) for feature tests.
 It resolves flag values from the running BTF by name. The separate
-[distro-release identity series](../scheduler/scx-cake/v1.2.2/) does not contain
+[distro-release identity series](../scheduler/scx-cake/v1.4.3/) does not contain
 these consumers. Their successful activation on the new kernels remains untested.
 
 ## Port-specific changes

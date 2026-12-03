@@ -5,7 +5,7 @@ from tools.analyze_flip_timing import (
 )
 import pytest
 
-pytestmark = pytest.mark.feature("flip-timing", 34)
+pytestmark = pytest.mark.feature("flip-timing", 35)
 
 
 class FlipTimingTest(unittest.TestCase):

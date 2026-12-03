@@ -862,20 +862,18 @@ std::pair<QList<Compositor::LayerData>, std::expected<void, OutputError>> Compos
         toUpdate.insert(layer);
     }
 
-    // If the scene isn't composited, try to move the trailing encode of the directly scanned
-    // out layers' color pipelines (the panel OETF, which plane gamma often can't represent) to
-    // the output's post blending stage, by re-targeting the layers at a linear intermediate
-    // colorspace. That keeps them on direct scanout instead of falling back to shader
-    // composition. The post blending stage applies to the whole output, so every enabled
-    // layer has to hold the intermediate colorspace: scanout layers get a plane pipeline to
-    // it and rendered layers like the cursor are drawn straight into it. The scene stays in
-    // the base blending space, so its precision isn't spent on a linear encoding
+    // If the scene isn't composited (when LinearCursorOffload is enabled) or a single
+    // layer covers the output (stock), try to move the trailing encode of directly scanned
+    // out layers' color pipelines to the output's post blending stage via a linear
+    // intermediate colorspace.
     // note that layerBlendingColor may already be an intermediate from the last frame's offload
     const auto baseBlend = backendOutput->blendingColor();
+    const bool allowMultiLayerOffload = LatencyExperiment::linearCursorOffload();
     const bool sceneComposited = std::ranges::any_of(layers, [sceneView](const LayerData &layer) {
         return layer.view == sceneView;
     });
-    const bool scanoutNeedsEncode = !sceneComposited && std::ranges::any_of(layers, [&baseBlend](const LayerData &layer) {
+    const bool offloadAllowed = allowMultiLayerOffload ? !sceneComposited : (layers.size() == 1 && layers[0].directScanout);
+    const bool scanoutNeedsEncode = offloadAllowed && std::ranges::any_of(layers, [&baseBlend](const LayerData &layer) {
         if (!layer.directScanout) {
             return false;
         }
@@ -1093,16 +1091,17 @@ void Compositor::composite(RenderLoop *renderLoop)
         });
         for (auto &layer : layers) {
             // the post-blend offload changes the layer colorspace without the content changing;
-            // checking it here, after the final layer setup, ignores attempts that fell back
-            if (!layer.directScanout && layer.view->layer()->hasStaleColor()) {
-                layer.view->layer()->addDeviceRepaint(Region::infinite());
-            }
-            if (!layer.view->layer()->needsRepaint()) {
+            // repaint it in this frame without calling addDeviceRepaint() after newFramePrepared()
+            const bool staleColor = !layer.directScanout && layer.view->layer()->hasStaleColor();
+            if (!staleColor && !layer.view->layer()->needsRepaint()) {
                 continue;
             }
             toUpdate.insert(layer.view->layer());
             layer.surfaceDamage |= layer.view->collectDamage();
             layer.surfaceDamage |= layer.view->layer()->deviceRepaints();
+            if (staleColor) {
+                layer.surfaceDamage = Region::infinite();
+            }
             layer.view->layer()->resetRepaints();
             if (layer.view->layer()->isEnabled() && !layer.directScanout) {
                 if (!renderLayer(layer.view, logicalOutput, output, frame, layer.surfaceDamage)) {

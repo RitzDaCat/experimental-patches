@@ -1,21 +1,23 @@
 # Current CachyOS and upstream test targets
 
-Checked 2026-11-02 against public package listings and exact source
-identities. Kernel ports are available for CachyOS 7.3 and TJ development,
-and KWin is ported to 6.8.3-3. `current` in `index.json` means the newest series
-in this collection; whether it fits the current distribution is tracked
-here.
+Checked 2026-12-03 against public package listings and exact source
+identities. Kernel ports are current on CachyOS `7.3.7-2` and TJ development,
+KWin is consolidated at revision 35 on `6.8.3` (`6.8.3-3` Arch / `6.8.3-3.1`
+CachyOS), and all tracked targets are current. `current` in `index.json` means
+the newest series in this collection; whether it fits the current distribution
+is tracked here.
 
 | Target ID | Source | Selected series | Result |
 | --- | --- | --- | --- |
-| `cachyos` | CachyOS `7.3.1-1`, `36ae4c219cfb` | [7.3 `series.all`](../kernel/sched-ext/cachyos-7.3/) | Strict apply; affected objects build |
-| `tj-7-4` | TJ `for-7.4`, `1f5dde349ac2` | [for-7.4 `series.all`](../kernel/sched-ext-tj/for-7.4/) | Same checks; affected objects with proxy execution off/on |
-| `tj-sched-ext` | TJ `for-next`, `f7008fb94ee0` | [for-next `series.all`](../kernel/sched-ext-tj/for-next/) | Strict apply; affected objects with proxy execution enabled |
-| `scx-cake` | Cake `1.2.2` in scx-scheds `1.1.4-1` | [Release identity](../scheduler/scx-cake/v1.2.2/) | Strict apply; Cargo manifest/lockfile identity matches |
-| `scx-cake-nightly` | Public nightly `ff4212ae14a3`, Cake `1.3.0` | [Nightly identity](../scheduler/scx-cake/nightly/) | Public pin refreshed; applies and builds |
-| `kwin` | `6.8.3-3.1` | [v6.8.3](../compositor/kwin/v6.8.3/) | Strict apply; patched KWin compiles and its patched-path tests pass; not packaged or run |
+| `cachyos` | CachyOS `7.3.7-2`, `d2e2a8345394` | [7.3 `series.all`](../kernel/sched-ext/cachyos-7.3/) | Strict apply; all 13 touched objects compile (Clang 23.1.5, 0 warnings) |
+| `tj-7-4` | TJ `for-7.4`, `1f5dde349ac2` | [for-7.4 `series.all`](../kernel/sched-ext-tj/for-7.4/) | Strict apply; affected objects compile with proxy execution off/on |
+| `tj-sched-ext` | TJ `for-next`, `05fb9c3599fa` | [for-next `series.all`](../kernel/sched-ext-tj/for-next/) | Strict apply; all 13 touched objects compile (Clang 23.1.5, 0 warnings) |
+| `usb-hid-poll` | CachyOS `7.3.7-2`, `d2e2a8345394` | [7.3 `series`](../kernel/usb-hid-poll/cachyos-7.3/) | Strict apply; all 3 touched objects compile (Clang 23.1.5, 0 warnings) |
+| `scx-cake` | Cake `1.4.3` in scx-scheds `1.1.5-1` | [Release identity](../scheduler/scx-cake/v1.4.3/) | Strict apply; Cargo manifest/lockfile identity matches `1.4.3-exp` |
+| `scx-cake-nightly` | Public nightly `173f6b3d22fc`, Cake `1.4.5` | [Nightly identity](../scheduler/scx-cake/nightly/) | Public pin refreshed; strict apply (`1.4.5-exp`) |
+| `kwin` | `6.8.3-3.1` (CachyOS) / `6.8.3-3` (Arch) | [v6.8.3](../compositor/kwin/v6.8.3/) | Strict apply (9 consolidated patches, rev 35); patched KWin compiles and C++ + Python tests pass |
 | `goxlr` | Package `1.2.4-3`, source `v1.2.4` | [v1.2.4](../audio/goxlr-utility/v1.2.4/) | Current source; complete series applies |
-| `wine-cachyos` | Branch `cachyos_11.0_release/dev`, `a872ee855be1` | [11.0 dev 2026-11-08](../wine/cachyos-11.0-20261108/) | Strict apply on fresh source; patches 1-6 and 8 built into proton-cachyos `0dc50634`; patches 1-5 measured on the 20261015 base, patch 7 on this base as a single DLL |
+| `wine-cachyos` | Branch `cachyos_11.0_release/dev`, `5495ac832164` | [11.0 dev 2026-12-03](../wine/cachyos-11.0-20261203/) | Strict apply on fresh `5495ac83` source (pinned by proton-cachyos `c41548ad`); earlier base measured with synthetic harnesses |
 | `mangohud` | Package `0.8.4-1.1`, source `v0.8.4` | [v0.8.4](../tools/mangohud/v0.8.4/) | Current source; complete series applies |
 
 There is no published CachyOS 7.4 tag in this pass. TJ's `for-7.4` is an explicit
@@ -38,7 +40,7 @@ patch hashes.
 python3 scripts/check_compatibility.py --list
 python3 scripts/check_compatibility.py --updates \
     --output artifacts/check-compatibility/updates.json
-python3 scripts/check_compatibility.py cachyos /path/to/cachyos-7.3.1-1 \
+python3 scripts/check_compatibility.py cachyos /path/to/cachyos-7.3.7-2 \
     --output artifacts/check-compatibility/cachyos.json
 python3 scripts/check_compatibility.py tj-7-4 /path/to/tj-for-7.4 \
     --output artifacts/check-compatibility/tj-7-4.json
@@ -66,36 +68,30 @@ configs and build receipts under gitignored `artifacts/check-compatibility/`.
 
 ## Source authority
 
-- Kernel: [CachyOS 7.3.1-1 source](https://github.com/CachyOS/linux/tree/cachyos-7.3.1-1), [release](https://github.com/CachyOS/linux/releases/tag/cachyos-7.3.1-1), [znver4 packages](https://mirror.cachyos.org/repo/x86_64_v4/cachyos-znver4/).
+- Kernel: [CachyOS 7.3.7-2 source](https://github.com/CachyOS/linux/tree/cachyos-7.3.7-2), [release](https://github.com/CachyOS/linux/releases/tag/cachyos-7.3.7-2), [znver4 packages](https://mirror.cachyos.org/repo/x86_64_v4/cachyos-znver4/).
 - TJ: [canonical source](https://git.kernel.org/pub/scm/linux/kernel/git/tj/sched_ext.git/) and [kernel.googlesource mirror](https://kernel.googlesource.com/pub/scm/linux/kernel/git/tj/sched_ext/). Branches and commits are explicit; default `master` is not substituted.
 - KWin/MangoHud: [optimized packages](https://mirror.cachyos.org/repo/x86_64_v4/cachyos-extra-znver4/), [KWin release](https://download.kde.org/stable/plasma/6.8.3/), [MangoHud v0.8.4](https://github.com/flightlessmango/MangoHud/tree/v0.8.4).
 - GoXLR: [CachyOS packages](https://mirror.cachyos.org/repo/x86_64/cachyos/) and [v1.2.4](https://github.com/GoXLR-on-Linux/goxlr-utility/tree/v1.2.4).
 - Wine: [wine-cachyos `cachyos_11.0_release/dev`](https://github.com/CachyOS/wine-cachyos/tree/cachyos_11.0_release/dev), the Wine pinned by [proton-cachyos `cachyos_11.0_release/dev`](https://github.com/CachyOS/proton-cachyos/tree/cachyos_11.0_release/dev).
-- Scheduler: [CachyOS recipe](https://github.com/CachyOS/CachyOS-PKGBUILDS/blob/master/scx/scx-scheds/scx-scheds/PKGBUILD), [scx v1.1.4](https://github.com/sched-ext/scx/tree/v1.1.4), [public nightly](https://github.com/RitzDaCat/scx/tree/RitzDaCat/scx_cake-nightly).
+- Scheduler: [CachyOS recipe](https://github.com/CachyOS/CachyOS-PKGBUILDS/blob/master/scx/scx-scheds/scx-scheds/PKGBUILD), [scx v1.1.5](https://github.com/sched-ext/scx/tree/v1.1.5), [public nightly](https://github.com/RitzDaCat/scx/tree/RitzDaCat/scx_cake-nightly).
 
-On 2026-11-02 the znver4 mirror ships `linux-cachyos 7.3.1-1`, which matches
-the published tag `cachyos-7.3.1-1`, the pinned source. Package releases such
-as `7.3.0-4` and `7.3.0-5` had no source tag of their own; a package release
-without a tag is checked against the nearest tag before it.
+On 2026-12-03 the znver4 mirror ships `linux-cachyos 7.3.7-2`, which matches
+the published tag `cachyos-7.3.7-2`, the pinned source. Package releases without
+a tag of their own are checked against the nearest tag before them.
 
 ## KWin
 
-The series was ported to the exact 6.8.2 source as revision 26 and extended
-with 23 and 24 as revision 27, then 25 and 26 as revision 28, then 27 and 28
-as revision 29. Revision 29 moved to 6.8.3, revision 30 dropped 16, 21 and
-28 and added 29, revision 31 moved to the 6.8.3-2.1 base and added 30, and
-revision 32 added 31 and moved to the Arch 6.8.3-3 base, a Qt 6.12.1 rebuild,
-and revision 33 added 32 and moved to the CachyOS 6.8.3-3.1 base, a rebuild
-of Arch's 6.8.3-3. Revision 34 changed the pacman hook and the tools and
-added 33, a cleanup with no behaviour change.
-Arch 6.8.3-3 applies the upstream input fixes 1940416 and 47f0382; the
-package applies them first, and the 26 patches follow in order with no
-fuzz. The base hashes are those of the touched files after the two fixes.
-Patches 1/2 are upstream in 6.8 and were removed; 13 is obsolete because 6.8
-requests the DRM plane colour pipeline only with
-`KWIN_DRM_USE_COLOR_PIPELINE=1`. 15 is not ported; it waits for a benchmark
-on 6.8. The patched KWin compiles and its patched-path tests pass; no package
-has been built, installed or run.
+Revision 35 consolidates the historical 27-patch KWin stack into 9 orthogonal
+subsystem patches (`0001`–`0009`) on top of KWin `6.8.3` plus Arch `6.8.3-3`'s
+two upstream input fixes (`19404161` and `47f03822`). It replaces the
+compiled-in kernel gate with root-owned `/etc/kwin-latency/allowed-kernel`
+(managed via `./bin/kwin-latencyctl regate`, eliminating KWin rebuilds on
+kernel updates), supports both vanilla Arch (`6.8.3-3`) and CachyOS
+(`6.8.3-3.1`) via `KWIN_LATENCY_PKGREL`, gates `NvidiaOutputLut` and
+`LinearCursorOffload` behind `LatencyExperiment`, and fixes edge-case bugs in
+DRM color-pipeline tracking, cursor-demoted tearing safety-margin training,
+empty-buffer fence handling, and `RenderLoop::scheduleRepaint()`. The patched
+KWin compiles and all patched C++ Qt and Python tests pass.
 
 ## Organization
 

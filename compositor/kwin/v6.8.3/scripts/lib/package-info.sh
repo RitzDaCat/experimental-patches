@@ -3,8 +3,11 @@
 
 ARTIFACTS_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)/artifacts
 PACKAGE_DIR=$ARTIFACTS_DIR/packages
-# The promoted revision, version and package file name, as KEY=value lines.
+# The tracked promoted revision, version and package file name, as KEY=value lines.
 RELEASE_FILE=$ARTIFACTS_DIR/RELEASE
+# Machine-local release receipt written by install.sh so local builds never
+# dirty git-tracked artifacts/RELEASE.
+LOCAL_RELEASE_FILE=$ARTIFACTS_DIR/LOCAL_RELEASE
 # Machine-local checksums of the packages install.sh promoted.
 MANIFEST=$ARTIFACTS_DIR/SHA256SUMS
 
@@ -15,6 +18,31 @@ repository_kwin_version() {
     version=$(LC_ALL=C pacman -Si kwin 2>/dev/null \
         | awk -F ' *: *' '$1 == "Version" { print $2; exit }')
     [[ -n $version ]] && printf '%s\n' "$version"
+}
+
+# Strip optional epoch and -pkgrel from a pacman version (e.g. "6.8.3-3.1" -> "6.8.3").
+upstream_pkgver() {
+    local version=$1
+    version=${version#*:}
+    printf '%s\n' "${version%-*}"
+}
+
+# Extract -pkgrel from a pacman version (e.g. "6.8.3-3.1" -> "3.1").
+version_pkgrel() {
+    local version=$1
+    printf '%s\n' "${version##*-}"
+}
+
+# Print the active release metadata file: explicit override if set, then
+# machine-local install.sh receipt if present, otherwise tracked RELEASE.
+active_release_file() {
+    if [[ -n ${KWIN_LATENCY_RELEASE_FILE:-} ]]; then
+        printf '%s\n' "$KWIN_LATENCY_RELEASE_FILE"
+    elif [[ -f $LOCAL_RELEASE_FILE ]]; then
+        printf '%s\n' "$LOCAL_RELEASE_FILE"
+    else
+        printf '%s\n' "$RELEASE_FILE"
+    fi
 }
 
 # Print what follows PREFIX on the first .PKGINFO line that starts with it.

@@ -431,7 +431,12 @@ int main(int argc, char **argv)
      * A kernel or driver without plane colour pipelines still has the CRTC
      * LUTs. Each plane then reports COLOR_PIPELINE as unavailable.
      */
+#ifdef DRM_CLIENT_CAP_PLANE_COLOR_PIPELINE
     setCapability(fd, DRM_CLIENT_CAP_PLANE_COLOR_PIPELINE, "plane-color-pipeline");
+#else
+    std::printf("client-cap %-22s: unavailable (libdrm headers lack DRM_CLIENT_CAP_PLANE_COLOR_PIPELINE)\n",
+                "plane-color-pipeline");
+#endif
 
     DrmPtr<drmModePlaneRes, drmModeFreePlaneResources> planes(
         drmModeGetPlaneResources(fd),

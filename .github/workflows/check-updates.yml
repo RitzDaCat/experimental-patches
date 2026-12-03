@@ -1,0 +1,25 @@
+name: Check upstream drift
+on:
+  schedule:
+    # Weekly Monday 08:00 UTC drift check
+    - cron: '0 8 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check-updates:
+    runs-on: ubuntu-latest
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Check tracked upstream targets
+        run: python3 scripts/check_compatibility.py --updates
+      - name: Report latest KDE stable Plasma release
+        run: |
+          python3 - <<'PY'
+          import re, urllib.request
+          html = urllib.request.urlopen("https://download.kde.org/stable/plasma/", timeout=30).read().decode()
+          versions = sorted(set(re.findall(r'href="(6\.\d+\.\d+)/"', html)), key=lambda v: tuple(int(x) for x in v.split(".")))
+          print("Latest KDE stable Plasma release:", versions[-1] if versions else "unknown")
+          PY

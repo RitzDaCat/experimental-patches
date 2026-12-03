@@ -12,7 +12,7 @@ No performance or boot result is implied by this source port.
  2 files changed, 151 insertions(+), 1 deletion(-)
 
 diff --git a/kernel/sched/ext/idle.c b/kernel/sched/ext/idle.c
-index 922fbc3065cc..cf5575390360 100644
+index 1e7b26869e8d..0912df8d7158 100644
 --- a/kernel/sched/ext/idle.c
 +++ b/kernel/sched/ext/idle.c
 @@ -26,6 +26,10 @@ static DEFINE_STATIC_KEY_FALSE(scx_selcpu_topo_llc);
@@ -219,10 +219,10 @@ index 922fbc3065cc..cf5575390360 100644
  	static_branch_disable(&scx_builtin_idle_per_node);
  }
 diff --git a/kernel/sched/ext/internal.h b/kernel/sched/ext/internal.h
-index d79a48afbff0..1e9b54cd4fd5 100644
+index a265c1d30b1b..a997ba4161bb 100644
 --- a/kernel/sched/ext/internal.h
 +++ b/kernel/sched/ext/internal.h
-@@ -243,6 +243,11 @@ enum scx_ops_flags {
+@@ -246,6 +246,11 @@ enum scx_ops_flags {
  	 */
  	SCX_OPS_ENQ_BLOCKED		= 1LLU << 10,
  
@@ -234,7 +234,7 @@ index d79a48afbff0..1e9b54cd4fd5 100644
  	SCX_OPS_ALL_FLAGS		= SCX_OPS_KEEP_BUILTIN_IDLE |
  					  SCX_OPS_ENQ_LAST |
  					  SCX_OPS_ENQ_EXITING |
-@@ -253,7 +258,9 @@ enum scx_ops_flags {
+@@ -256,7 +261,9 @@ enum scx_ops_flags {
  					  SCX_OPS_ALWAYS_ENQ_IMMED |
  					  SCX_OPS_TID_TO_TASK |
  					  SCX_OPS_LAZY_RESCHED |

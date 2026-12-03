@@ -4,7 +4,7 @@ import pytest
 
 import support
 
-pytestmark = pytest.mark.feature("trace-safety", 34)
+pytestmark = pytest.mark.feature("trace-safety", 35)
 
 
 ROOT = support.ROOT

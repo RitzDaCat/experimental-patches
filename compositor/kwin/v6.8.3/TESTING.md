@@ -25,7 +25,6 @@ A read-only look at the machine first. It changes no system state.
 
 ```bash
 ./bin/kwin-latencyctl status
-./bin/kwin-latencyctl test --source-only
 ```
 
 Then build and install in one pass:
@@ -37,9 +36,9 @@ Then build and install in one pass:
 Reboot afterwards. A Wayland compositor cannot be replaced in place.
 
 The policy ships enabled. The compositor you reboot into runs every behaviour,
-as long as the baked kernel gate matches the kernel you boot. To return to
-stock behaviour, run `./bin/kwin-latencyctl disable`, or set one behaviour's
-key in the kwinrc `[LatencyExperiment]` group to `false`.
+as long as `/etc/kwin-latency/allowed-kernel` matches the kernel you boot. To
+return to stock behaviour, run `./bin/kwin-latencyctl disable`, or set one
+behaviour's key in the kwinrc `[LatencyExperiment]` group to `false`.
 
 ## Verify before you measure
 
@@ -49,11 +48,10 @@ key in the kwinrc `[LatencyExperiment]` group to `false`.
 
 Read two lines, every time, and again after any system update:
 
-- `Baked gate:` must say it matches the running kernel. On a mismatch every
-  patch is inert and any measurement is meaningless; rebuild with
-  `./install.sh` to re-gate, or `./install.sh --kernel REL` to gate on an
-  installed kernel you have not booted yet. A pacman hook also warns when a kernel or kwin
-  update breaks this.
+- `Kernel gate:` must say it matches the running kernel. On a mismatch every
+  patch is inert and any measurement is meaningless; run
+  `./bin/kwin-latencyctl regate` (no KWin rebuild needed) and log out/in. A
+  pacman hook also warns when a kernel or kwin update breaks this.
 - `Opt-in (kwinrc):` says whether the policy is on right now.
 
 ## Switch it for the whole session
@@ -107,13 +105,14 @@ amdgpu, i915, xe and nouveau from their sysfs files, NVIDIA with
 `nvidia-smi`. Its percentiles are nearest rank, so each p99 is a frame or
 event that really happened.
 
-Caution: Snapshots collect USB device lists, monitor EDID data, and package state.
-Those can carry device serial numbers and your hostname. Read the files and
-remove what you do not want public before attaching them.
+> [!CAUTION]
+> Snapshots collect USB device lists, monitor EDID data, and package state.
+> Those can carry device serial numbers and your hostname. Read the files and
+> remove what you do not want public before attaching them.
 
 ## Report
 
-Open a Test result issue for results, good or bad. Open a Bug / regression
+Open a **Test report** issue for results, good or bad. Open a **Bug report**
 issue for anything that failed to build, install, or roll back. Both templates
 ask for the `status` output; paste it unedited.
 

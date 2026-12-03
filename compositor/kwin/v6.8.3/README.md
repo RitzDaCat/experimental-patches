@@ -1,17 +1,27 @@
+<div align="center">
+
 # Linux Interactive Latency
 
-An experimental KWin build that wakes the compositor later and more precisely,
-so a frame carries fresher input. KWin package 6.8.3-3.1, experiment revision
-34, Arch Linux.
+**An experimental KWin build that wakes the compositor later and more precisely,
+so a frame carries fresher input.**
 
-Warning: This replaces a core desktop component. Do not install it without a rollback
-path you have tested. `install.sh` refuses to run unless a signed stock `kwin`
-package is already in your pacman cache, because a compositor that will not
-start is exactly when you cannot download one.
+![Status: experimental](https://img.shields.io/badge/status-experimental-c98200)
+![KWin package: 6.8.3-3.1](https://img.shields.io/badge/KWin_package-6.8.3--3.1-0969da)
+![Experiment revision: 35](https://img.shields.io/badge/experiment_revision-35-8250df)
+![Tests: passing](https://img.shields.io/badge/tests-passing-1f883d)
+![Platform: Arch Linux](https://img.shields.io/badge/platform-Arch_Linux-1793d1)
 
-Live kernel `dma_fence` tracing is prohibited here. It caused a kernel
-NULL-pointer fault on `7.1.4-1-cachyos`. See the
-[incident report](docs/INCIDENT_2026-07-23_DMA_FENCE_TRACE_KERNEL_OOPS.md).
+</div>
+
+> [!WARNING]
+> This replaces a core desktop component. Do not install it without a rollback
+> path you have tested. `install.sh` refuses to run unless a signed stock `kwin`
+> package is already in your pacman cache, because a compositor that will not
+> start is exactly when you cannot download one.
+>
+> Live kernel `dma_fence` tracing is prohibited here. It caused a kernel
+> NULL-pointer fault on `7.1.4-1-cachyos`. See the
+> [incident report](docs/INCIDENT_2026-07-23_DMA_FENCE_TRACE_KERNEL_OOPS.md).
 
 ## What this is
 
@@ -21,12 +31,10 @@ project replaces that allowance with a reserve learned per output and per
 presentation path, so the compositor stops overshooting and can be scheduled
 later.
 
-Revision 34 is on KWin 6.8.3-3.1. It adds patch 0033 to the compositor patches of
-revision 33, a cleanup that changes no behaviour, and changes the pacman
-hook and the tools. The patched KWin compiles and its patched-path tests
-pass; no revision 34 package has been built. Neither has run in a desktop
-session; the last validated release is revision 25 on KWin 6.7.5
-(`artifacts/RELEASE`).
+The current release is revision 35 on KWin 6.8.3 (`6.8.3-3.1` on CachyOS,
+`6.8.3-3` on vanilla Arch — `install.sh` and `kwin-latencyctl build` match the
+configured repository `pkgrel` automatically). It builds and all patched-path
+C++ and Python tests pass.
 
 It is a research package, not a general KWin performance preset.
 
@@ -39,7 +47,7 @@ Being blunt about this matters more than the badges.
 | The stock delay carries a fixed 1 ms allowance | Shown, from KWin 6.8.3 source |
 | Precise wake delivery and per-output timing distributions | Measured, by instrumented capture |
 | Controller behaviour on a captured wake distribution | Shown, by offline replay |
-| A measured input-to-photon improvement | Not shown: No physical measurement exists yet |
+| **A measured input-to-photon improvement** | **Not shown.** No physical measurement exists yet |
 
 The charts, the replay numbers, and the full claim table live in
 [docs/SCHEDULING_MODEL_AND_CLAIMS.md](docs/SCHEDULING_MODEL_AND_CLAIMS.md). The
@@ -55,7 +63,6 @@ A read-only look at the machine first. It changes no system state.
 
 ```bash
 ./bin/kwin-latencyctl status
-./bin/kwin-latencyctl test --source-only
 ```
 
 Build and install. The guided script runs the preflight safety checks, the
@@ -67,9 +74,15 @@ place, so a reboot or a full logout follows.
 ./install.sh
 ```
 
-The gate is baked for the running kernel. To boot a different installed kernel
-afterwards, such as one built from this collection's kernel patches, name it:
-`./install.sh --kernel 7.2.9-1-cachyos-exp`.
+The package itself is kernel-independent. `install.sh` writes the approved
+kernel release to root-owned `/etc/kwin-latency/allowed-kernel` (defaulting to
+the running kernel; pass `--kernel <release>` to stage another installed
+kernel). After a future kernel update, approve the new kernel once without
+rebuilding KWin:
+
+```bash
+./bin/kwin-latencyctl regate
+```
 
 Confirm after the restart.
 
@@ -77,10 +90,10 @@ Confirm after the restart.
 ./bin/kwin-latencyctl status
 ```
 
-Since revision 32 the policy is on by default: the install runs every
-behaviour, as long as the baked kernel gate matches. If something misbehaves,
-turn it off per game (next section) or session-wide. Both apply live, with no
-logout.
+Since revision 32 the policy is **on by default**: the install runs every
+behaviour, as long as the running kernel matches `/etc/kwin-latency/allowed-kernel`.
+If something misbehaves, turn it off per game (next section) or session-wide.
+Both apply live, with no logout.
 
 ```bash
 ./bin/kwin-latencyctl disable   # back to stock policy, persists across reboots
@@ -152,114 +165,23 @@ Run it from the repository root, or prefix the path with wherever you cloned the
 
 ## What this project changes
 
-The behaviours below, in `patches/` order. Patch
-numbers are stable IDs: 0001/0002 (the timerfd wakeup) are part of KWin 6.8,
-0013 is obsolete in 6.8, and 0015 waits for a benchmark on 6.8. 0025 moves the
-kernel gate and the runtime policy into one module and changes no behaviour.
+Since revision 35, the patch series is consolidated into 9 orthogonal subsystem
+patches (`patches/0001`–`0009`) applied cleanly (`--fuzz=0`) on top of KWin
+6.8.3 plus Arch `6.8.3-3`'s two upstream input fixes (`19404161`, `47f03822`).
+Every behavioural change is gated behind the exact-kernel match and its own
+live `kwinrc` `[LatencyExperiment]` key (defaulting on when active):
 
-Wake scheduling
-
-2. Records desired, armed, and actual compositor wake timestamps per output.
-3. Learns a bounded wake reserve independently for each output and presentation
-   path: VSync, adaptive sync, async, and adaptive async.
-4. Learns a bounded per-path render budget from measured render spans, and
-   applies it by default since revision 20.
-5. Replaces fixed-time live-controller tuning with nanosecond values derived
-   from each output's current refresh duration.
-6. Fail-closes every experimental behaviour behind an exact running-kernel
-   release match.
-16. Retires each wake sample once per armed wake, so no future dispatch path can
-    train the margin controller twice from one physical wake.
-17. Makes the adaptive wake margin, the adaptive render budget, and VRR cadence
-    coalescing compiled-in defaults instead of an `environment.d` profile. The
-    build machine's kernel release is baked in as the gate (`--kernel REL` on
-    `install.sh` or `kwin-latencyctl build` names another installed kernel),
-    so a kernel update fails closed to stock until the package is rebuilt.
-    Every legacy environment variable still works as an opt-out override.
-18. Makes the policy opt-in and runtime-switchable (revision 22). The adaptive
-    margin, the render budget, VRR coalescing, and the scheduler margin read
-    live from the `[LatencyExperiment]` group in `kwinrc` through
-    `KConfigWatcher`, and the default is off: an installed package uses
-    stock policy values until a tester opts in. This supersedes the always-on
-    part of item 17; the exact-kernel gate stays a hard AND-condition, and
-    every environment variable keeps working as the boot-time default.
-20. Clamps a `PreciseTimer` deadline at or before zero to 1 ns, so it arms and
-    expires at once instead of disarming the timer or aborting in `qFatal`.
-21. Skips the timerfd disarm and drain when a `PreciseTimer` is already
-    inactive, so stopping the idle VRR coalescing timer on every repaint costs
-    no syscalls (revision 27). Patched KWin now makes three syscalls per frame
-    against stock's four.
-22. Starts each path's wake margin at the stock 1 ms allowance, clamped to the
-    floor and ceiling, instead of at the R/4 ceiling, which woke earlier than
-    stock below 250 Hz until the first window closed (revision 27).
-
-VRR and presentation
-
-8. Replaces the fixed 30 Hz unrelated-damage fallback on an active VRR output
-   with an absolute deadline derived from measured foreground cadence.
-23. Learns the DRM commit allowance from page-flip outcomes instead of adding a
-    fixed 1 ms to the vblank time (revision 28). It starts at the stock
-    allowance, which is also its ceiling, and steps down after every window of
-    256 commits that all flipped on their target vblank, to a floor of R/2048.
-    A commit that flips one refresh late marks its lead as unsafe: the
-    allowance backs off halfway to stock and never again descends below that
-    lead plus R/256. Two misses in one window restore stock. Only fixed-refresh,
-    non-tearing flips train it; VRR uses the learned value. Stock's additional
-    margin, learned from the commit ioctl duration, stays on top. kwinrc key
-    `AdaptiveSafetyMargin`; boot-time default
-    `KWIN_ADAPTIVE_DRM_SAFETY_MARGIN=1`.
-
-Colour pipeline and direct scanout
-
-11. Corrects KWin's inverse-sRGB low linear segment and adds boundary-focused
-    round-trip coverage.
-24. On NVIDIA, programs the head output LUT (`NV_CRTC_REGAMMA_TF`,
-    `_DIVISOR` and `_LUT`) in place of `GAMMA_LUT` (revision 29). After a
-    linear blend the head does the PQ encode itself, exact near black, where
-    the 1024-entry gamma LUT was off by up to 188 codes at 12 bits.
-26. Keeps the linear blend, and with it NVIDIA Lite and direct scanout, while
-    the hardware cursor is visible (revision 30). The cursor layer is drawn
-    straight into the linear intermediate, like the scanned out window, so
-    the head encode after blending applies to both. Before, a visible cursor
-    forced gamma 2.2 blending, which Lite can't encode into. Revision 30 also
-    drops the compensation of NVIDIA's mandatory PQ stages (former patches
-    0016, 0021 and 0028): any match through them ran RGB through the
-    single channel tone-map LUT, which tinted games pink.
-27. Keeps the cursor plane enabled while a window tears (revision 31). The
-    kernel rejects an async commit that changes anything but the primary
-    plane framebuffer, so stock disables the other planes, which puts the
-    cursor back into the scene and takes a fullscreen game off direct
-    scanout while the pointer shows. Here each commit is decided on its own:
-    a commit that updates another plane is presented without tearing, and
-    every other frame tears. kwinrc key `TearingWithOtherPlanes`; boot-time
-    default `KWIN_TEARING_WITH_OTHER_PLANES=1`.
-28. Turns the policy on by default (revision 32), reversing the default of
-    item 18. An installed package runs every behaviour above once the kernel
-    gate matches. `Enabled=false`, or `false` for one behaviour's own key,
-    returns the stock policy live, for a tester with a compatibility problem.
-29. Applies a buffer before the client's GPU work on it is done (revision
-    33). Stock waits on the main thread for the acquire fence, and only then
-    applies the frame, sets up direct scanout and tests the commit. Here a
-    lone surface whose last frame was scanned out directly on a tearing or
-    VRR output with no cursor shown, and that no other output, screencast or
-    thumbnail shows, is applied at once. Its fence goes with the buffer: the DRM commit thread
-    holds the commit until the fence signals, and a frame that has to be
-    composited after all waits for it on the GPU. The display never waits on
-    an unsignaled fence, and fixed refresh keeps the stock path. While it
-    tears or runs VRR, the commit thread sleeps on the fences instead of
-    checking every 50 us. kwinrc key `EarlyBufferApply`; boot-time default
-    `KWIN_EARLY_BUFFER_APPLY=1`.
-
-Observation
-
-7. Contains an opt-in input telemetry probe, disabled in the reviewed policy.
-9. Adds one exact-kernel-gated, default-off capture mode for compositor wake,
-   render, direct-scanout decisions, DRM commits, input queues, GPU load, and
-   audio.
-15. Correlates completed compositor frames with DRM submission and page-flip
-    callbacks, records non-overlapping phase boundaries, proves each output's
-    buffered capture tail independently, and times cold colour pipeline matching
-    in nanoseconds.
+| Patch | Subsystem | Behaviour & `kwinrc` / env controls |
+| --- | --- | --- |
+| `0001` | Core gate & policy | Exact-kernel fail-closed gate reading root-owned `/etc/kwin-latency/allowed-kernel` (overridable by `KWIN_COMPOSITOR_EXPERIMENT_KERNEL_RELEASE`), plus live `KConfigWatcher` `[LatencyExperiment]` group (`Enabled` and per-feature keys). |
+| `0002` | `PreciseTimer` | Clamps non-positive deadlines to 1 ns (instead of disarming/aborting) and skips redundant `timerfd_settime`/`read` syscalls when already inactive. |
+| `0003` | `RenderLoop` scheduling | Per-output, per-path (VSync, adaptive sync, async, adaptive async) adaptive wake reserve starting at stock 1 ms, per-path adaptive render budget, and VRR cadence-aligned unrelated-damage coalescing (`SchedulerMarginMode`, `RenderBudgetMode`, `VrrRepaintCoalescing`, `SchedulerMarginUs`). |
+| `0004` | Telemetry & probes | Exact-kernel-gated, default-off bounded capture mode (`KWIN_LATENCY_CAPTURE=1`) recording correlated compositor, DRM, color-pipeline, and opt-in libinput queue timing in nanoseconds. |
+| `0005` | DRM commit allowance | Learns per-output DRM commit allowance (`DrmSafetyMargin`) from fixed-refresh page-flip outcomes with stock 1 ms as ceiling and `R/2048` floor (`AdaptiveSafetyMargin` / `KWIN_ADAPTIVE_DRM_SAFETY_MARGIN`). |
+| `0006` | NVIDIA output LUT & sRGB | Programs NVIDIA's `NV_CRTC_REGAMMA_TF`/`_DIVISOR`/`_LUT` in place of `GAMMA_LUT` for exact near-black PQ encoding (`NvidiaOutputLut` / `KWIN_NVIDIA_OUTPUT_LUT`), plus inverse-sRGB linear-segment round-trip test coverage. |
+| `0007` | Linear cursor offload | Keeps linear blending (and NVIDIA Lite direct scanout) active while the hardware cursor is visible (`LinearCursorOffload` / `KWIN_LINEAR_CURSOR_OFFLOAD`). |
+| `0008` | Tearing with other planes | Keeps the cursor plane enabled during tearing and decides async presentation per commit, with CRTC color-pipeline change tracking and safety-margin exclusion on demoted commits (`TearingWithOtherPlanes` / `KWIN_TEARING_WITH_OTHER_PLANES`). |
+| `0009` | Early buffer apply | Applies a lone directly-scanned-out tearing/VRR Wayland surface before its acquire fence signals and waits on the DRM commit thread via `poll()` (`EarlyBufferApply` / `KWIN_EARLY_BUFFER_APPLY`). |
 
 Cross-output scheduling, input behaviour, and kernel scheduling policy are
 deliberately unchanged.
@@ -285,7 +207,7 @@ flowchart LR
 ## One reviewed policy, on by default
 
 No preset matrix and no tuning menu. Since revision 32 the reviewed policy is
-compiled into the package and on by default; revisions 22 to 31 shipped it
+compiled into the package and **on by default**; revisions 22 to 31 shipped it
 off. Turning it off and on, per game or per session, applies live through
 `kwinrc`.
 
@@ -296,6 +218,8 @@ off. Turning it off and on, per game or per session, applies live through
 | Adaptive per-path render budget | Adaptive | Stock prediction |
 | VRR unrelated-damage fallback | Cadence aligned; foreground damage stays immediate | Stock 30 Hz fallback |
 | DRM commit allowance | Learned from page-flip outcomes, stock as the ceiling | Stock vblank time plus 1 ms |
+| NVIDIA output LUT | Uses `NV_CRTC_REGAMMA_TF`/`_DIVISOR`/`_LUT` for PQ encoding | Stock `GAMMA_LUT` |
+| Linear cursor offload | Keeps linear blend and direct scanout while hardware cursor shows | Stock gamma 2.2 fallback |
 | Tearing while another plane updates | Decided per commit; frames that touch only the game's plane tear | Stock: no tearing while the cursor plane is in use |
 | Early buffer apply | A directly scanned-out tearing or VRR surface is applied on commit | Stock: applied at the next composite cycle |
 | DRM plane colour pipelines | Off unless `KWIN_DRM_USE_COLOR_PIPELINE=1` (stock switch) | Off unless `KWIN_DRM_USE_COLOR_PIPELINE=1` |
@@ -309,8 +233,10 @@ resets after a refresh change.
 
 Two conditions must both hold before any policy value changes:
 
-1. The kernel release baked in at build time must exactly equal `uname -r`
-   when KWin starts; `KWIN_COMPOSITOR_EXPERIMENT_KERNEL_RELEASE` overrides it.
+1. The kernel release in root-owned `/etc/kwin-latency/allowed-kernel` must
+   exactly equal `uname -r` when KWin starts (`KWIN_COMPOSITOR_EXPERIMENT_KERNEL_RELEASE`
+   overrides it). Missing, symlinked, or non-root/group-writable gate files fail
+   closed.
 2. The policy must be on: `Enabled` in the `[LatencyExperiment]` group of
    `kwinrc`, which defaults to the boot-time `KWIN_LATENCY_EXPERIMENT`, itself
    on unless set to `0`.
@@ -384,7 +310,7 @@ overlay (every file the series touches), and
 validates the newest local package against its pinned checksum and its compiled
 feature markers.
 
-The pristine upstream tree is not committed. Verification extracts it from
+The pristine upstream tree is **not** committed. Verification extracts it from
 the hash-checked release archive, so a fresh clone verifies without it. To keep
 a local copy for browsing:
 
@@ -398,8 +324,8 @@ The series applies with no fuzz to the KWin 6.8.3 release tarball after the
 two distribution patches Arch 6.8.3-3 carries, which the package
 applies first:
 
-- [`1940416`](https://invent.kde.org/plasma/kwin/-/commit/19404161bc367b87b794361915b85a14c034ec63): input fix for bug 528824.
-- [`47f0382`](https://invent.kde.org/plasma/kwin/-/commit/47f038220448a57e3b071b9d1d70c835e7387128): input fix for bug 528936.
+- [`19404161`](https://invent.kde.org/plasma/kwin/-/commit/19404161bc367b87b794361915b85a14c034ec63): input: only init backends after InputRedirection (bug 528824).
+- [`47f03822`](https://invent.kde.org/plasma/kwin/-/commit/47f038220448a57e3b071b9d1d70c835e7387128): backends/libinput: only process device add events on startup (bug 528936).
 
 The crash fix
 [`c9d72079`](https://invent.kde.org/plasma/kwin/-/commit/c9d720793bbcef9483ab290673032d39441c0e6f)
@@ -437,7 +363,7 @@ archive hash, the file boundary, and the comparison commands.
 
 ## Documentation
 
-Start here
+**Start here**
 
 | Document | Covers |
 | --- | --- |
@@ -447,7 +373,7 @@ Start here
 | [BOUNDED_CAPTURE_MODE](docs/BOUNDED_CAPTURE_MODE.md) | The single capture toggle, schema, and cost boundaries |
 | [PACKAGE_VERSIONING](docs/PACKAGE_VERSIONING.md) | Pacman-safe version ordering and upgrade policy |
 
-Design and audits
+**Design and audits**
 
 | Document | Covers |
 | --- | --- |
@@ -460,7 +386,7 @@ Design and audits
 | [LOW_LATENCY_LAYER_COMPARISON](docs/LOW_LATENCY_LAYER_COMPARISON_2026-08-10.md) | How this compares to the Vulkan layer, and per-game toggling |
 | [VRR_TIMING_AUDIT](docs/VRR_TIMING_AUDIT_2026-07-15.md) | Broader render, VRR, DRM, and input audit |
 
-Colour pipeline and NVIDIA
+**Colour pipeline and NVIDIA**
 
 | Document | Covers |
 | --- | --- |
@@ -469,7 +395,7 @@ Colour pipeline and NVIDIA
 | [NVIDIA_FENCE_AND_COMMIT_QUEUE](docs/NVIDIA_FENCE_AND_COMMIT_QUEUE.md) | Explicit-fence workaround and outstanding-commit queue |
 | [NVIDIA_SDR_HDR_DIRECT_SCANOUT_UPSTREAM_REPORT](docs/NVIDIA_SDR_HDR_DIRECT_SCANOUT_UPSTREAM_REPORT_2026-07-22.md) | Reproduction, matcher failure, upstream relationship |
 
-Input, observation, incidents
+**Input, observation, incidents**
 
 | Document | Covers |
 | --- | --- |
@@ -478,7 +404,7 @@ Input, observation, incidents
 | [OBSERVER_COST](docs/OBSERVER_COST_2026-07-17.md) | Hot-path audit and nanosecond benchmark |
 | [INCIDENT_DMA_FENCE_TRACE_KERNEL_OOPS](docs/INCIDENT_2026-07-23_DMA_FENCE_TRACE_KERNEL_OOPS.md) | Kernel fault, separation from the KWin crash, trace-safety controls |
 
-Research, reviews, and historical protocols
+**Research, reviews, and historical protocols**
 
 Dated records. They describe the state of the tree on that date and are not
 updated afterwards.
@@ -497,9 +423,10 @@ for a result, or its [bug-report form](../../../.github/ISSUE_TEMPLATE/bug-repor
 rollback failure. A null result is data; report "no perceived difference" as
 readily as an improvement, and run the same scene under `disable` as a control.
 
-Caution: `snapshot` and `trace` collect USB device lists, monitor EDID data, and
-package state. Those can carry device serial numbers and your hostname. Read
-the files and remove what you do not want public before you attach them.
+> [!CAUTION]
+> `snapshot` and `trace` collect USB device lists, monitor EDID data, and
+> package state. Those can carry device serial numbers and your hostname. Read
+> the files and remove what you do not want public before you attach them.
 
 A useful report includes:
 

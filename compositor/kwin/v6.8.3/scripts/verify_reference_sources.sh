@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 
-# Modified 2026-10-08 for strict application in the standalone bundle.
 set -euo pipefail
 
 project_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)

@@ -7,6 +7,7 @@
     SPDX-License-Identifier: GPL-2.0-or-later
 */
 #include "drm_crtc.h"
+#include "core/latencyexperiment.h"
 #include "drm_backend.h"
 #include "drm_buffer.h"
 #include "drm_commit.h"
@@ -69,8 +70,10 @@ bool DrmCrtc::updateProperties()
 
     // GAMMA_LUT and the NVIDIA output LUT program the same hardware, and the driver ignores
     // GAMMA_LUT once a transfer function or divisor is set. Use only the vendor properties
-    // where they exist, as they can encode PQ exactly
-    const bool nvidiaOutputLut = nvidiaRegammaTf.isValid()
+    // where they exist and the LatencyExperiment policy allows it, as they can encode PQ exactly
+    LatencyExperiment::ensureLoaded();
+    const bool nvidiaOutputLut = LatencyExperiment::nvidiaOutputLut()
+        && nvidiaRegammaTf.isValid()
         && nvidiaRegammaTf.hasEnum(NvidiaRegammaTransferFunction::PQ)
         && nvidiaRegammaTf.hasEnum(NvidiaRegammaTransferFunction::Default)
         && nvidiaRegammaDivisor.isValid()

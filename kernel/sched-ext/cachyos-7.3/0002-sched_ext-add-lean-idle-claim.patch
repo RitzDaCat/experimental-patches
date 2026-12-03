@@ -249,7 +249,7 @@ index 28ed9e327085..03f4223109a1 100644
  	static_branch_disable(&scx_builtin_idle_per_node);
  }
 diff --git a/kernel/sched/ext/internal.h b/kernel/sched/ext/internal.h
-index 352547aedbb7..1f5496abccf0 100644
+index 2f35b98adb72..efe0e25b1c9b 100644
 --- a/kernel/sched/ext/internal.h
 +++ b/kernel/sched/ext/internal.h
 @@ -215,6 +215,21 @@ enum scx_ops_flags {

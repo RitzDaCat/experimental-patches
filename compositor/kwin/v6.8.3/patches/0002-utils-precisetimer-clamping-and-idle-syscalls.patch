@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 12:15:00 -0600
+Subject: [PATCH] utils/precisetimer: clamp non-positive deadlines and skip
+ idle syscalls
+
+Clamp deadlines at or before the monotonic epoch to 1 ns so
+timerfd_settime() arms and expires immediately instead of disarming or
+hitting qFatal(). Skip redundant timerfd disarm and drain syscalls when
+the timer is already inactive.
+---
+ src/utils/precisetimer.cpp | 19 ++++++++++++++++++-
+ 1 file changed, 18 insertions(+), 1 deletion(-)
+
+diff --git a/src/utils/precisetimer.cpp b/src/utils/precisetimer.cpp
+index 7e274547a221..ffa9762ffa86 100644
+--- a/src/utils/precisetimer.cpp
++++ b/src/utils/precisetimer.cpp
+@@ -41,7 +41,18 @@ void PreciseTimer::timerFdReadable()
+ 
+ void PreciseTimer::start(std::chrono::nanoseconds deadline)
+ {
+-    drain();
++    // Only an active timer can hold an unread expiration: an inactive one was
++    // either stopped, which drains, or expired and timerFdReadable() read it.
++    if (m_active) {
++        drain();
++    }
++
++    // timerfd disarms on it_value == {0,0} and rejects negative values, so a
++    // deadline at or before the monotonic epoch must clamp to 1ns to arm and
++    // expire immediately instead of never firing (or aborting in qFatal).
++    if (deadline <= std::chrono::nanoseconds::zero()) {
++        deadline = std::chrono::nanoseconds(1);
++    }
+ 
+     const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(deadline);
+     const auto nanoseconds = deadline - seconds;
+@@ -57,6 +68,12 @@ void PreciseTimer::start(std::chrono::nanoseconds deadline)
+ 
+ void PreciseTimer::stop()
+ {
++    // An inactive timer is already disarmed and drained, so disarming it again
++    // would only cost a timerfd_settime() and a read().
++    if (!m_active) {
++        return;
++    }
++
+     const itimerspec spec = {};
+     if (timerfd_settime(m_timerFd.get(), 0, &spec, nullptr) != 0) {
+         qCWarning(KWIN_CORE) << "Failed to disarm PreciseTimer timerfd:" << strerror(errno);

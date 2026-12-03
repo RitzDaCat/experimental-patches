@@ -41,12 +41,14 @@ if (( ${#drm_cards[@]} )) && command -v g++ >/dev/null && command -v pkg-config 
         # The probe needs the colour pipeline API of a recent libdrm. Without
         # it the capture goes on and the dump says why it is missing.
         # shellcheck disable=SC2046
-        if g++ -std=c++20 -O2 -Wall -Wextra -Wpedantic \
-            $(pkg-config --cflags libdrm) "$probe_source" \
-            -o "$probe_binary" $(pkg-config --libs libdrm) 2> "$probe_binary.log"; then
+        if pkg-config --exists libdrm \
+            && g++ -std=c++20 -O2 -Wall -Wextra -Wpedantic \
+                $(pkg-config --cflags libdrm) "$probe_source" \
+                -o "$probe_binary" $(pkg-config --libs libdrm) 2> "$probe_binary.log"; then
             probe_ready=1
         else
-            probe_missing="it does not build against libdrm $(pkg-config --modversion libdrm), see $probe_binary.log"
+            libdrm_version=$(pkg-config --modversion libdrm 2>/dev/null || printf 'unavailable')
+            probe_missing="it does not build against libdrm $libdrm_version, see $probe_binary.log"
         fi
     fi
 fi

@@ -12,9 +12,13 @@ from urllib.parse import unquote, urlsplit
 from check_compatibility import load_manifest
 
 ROOT = Path(__file__).resolve().parents[1]
-KWIN = ROOT / "compositor/kwin/v6.8.3"
 # Apply-based builds report a version ending in -exp; KWin uses its package description.
 IDENTITY = "identify-experimental-build.patch"
+
+
+def discover_kwin_bundles():
+    base = ROOT / "compositor/kwin"
+    return sorted(p for p in base.glob("v*") if p.is_dir() and (p / "PKGBUILD").is_file())
 
 
 def safe_path(value):
@@ -27,6 +31,10 @@ def safe_path(value):
 def main():
     errors = []
     patch_count = 0
+    kwin_bundles = discover_kwin_bundles()
+    if not kwin_bundles:
+        errors.append("no KWin bundle found under compositor/kwin/v*")
+    kwin_patch_dirs = {bundle / "patches" for bundle in kwin_bundles}
     sets = sorted({p.parent for p in ROOT.rglob("series")
                    if not {"artifacts", ".git"} & set(p.relative_to(ROOT).parts)})
     if not sets:
@@ -81,7 +89,7 @@ def main():
             for name in names:
                 if Path(name).name != name or not name.endswith(".patch") or not (directory / name).is_file():
                     errors.append(f"{series.relative_to(ROOT)}: missing or invalid patch {name}")
-            if directory != KWIN / "patches" and names and not names[-1].endswith(IDENTITY):
+            if directory not in kwin_patch_dirs and names and not names[-1].endswith(IDENTITY):
                 errors.append(f"{series.relative_to(ROOT)}: must end with the {IDENTITY}")
 
     for kernel in sorted((ROOT / "kernel/sched-ext").glob("cachyos-*")):
@@ -90,17 +98,23 @@ def main():
         if not names or {"0003-sched_ext-add-direct-DSQ-index.patch", "0004-sched-add-wake-signals.patch"} & set(names):
             errors.append(f"{kernel.relative_to(ROOT)}: series.proven must list the measured wins only")
 
-    bundle = KWIN
-    recipe = subprocess.run(
-        ["bash", "-c", 'startdir=$1; source "$1/PKGBUILD"; '
-         'for i in "${!source[@]}"; do '
-         'printf "%s\\t%s\\n" "${source[$i]}" "${sha256sums[$i]}"; done',
-         "_", str(bundle)], text=True, capture_output=True,
-    )
-    if recipe.returncode:
-        errors.append("KWin recipe could not be read")
-    else:
-        for row in recipe.stdout.splitlines():
+    for bundle in kwin_bundles:
+        recipe = subprocess.run(
+            ["bash", "-c", 'startdir=$1; source "$1/PKGBUILD"; '
+             'printf "META\\t%s\\t%s\\t%s\\n" "$pkgver" "$pkgrel" "$_kwin_latency_revision"; '
+             'for i in "${!source[@]}"; do '
+             'printf "%s\\t%s\\n" "${source[$i]}" "${sha256sums[$i]}"; done',
+             "_", str(bundle)], text=True, capture_output=True,
+        )
+        if recipe.returncode:
+            errors.append(f"{bundle.relative_to(ROOT)}: KWin recipe could not be read")
+            continue
+        meta_lines = recipe.stdout.splitlines()
+        pkgver = pkgrel = rev = ""
+        for row in meta_lines:
+            if row.startswith("META\t"):
+                _, pkgver, pkgrel, rev = row.split("\t", 3)
+                continue
             try:
                 uri, digest = row.split("\t", 1)
                 if not uri.startswith("file://"):
@@ -109,7 +123,26 @@ def main():
                 assert path.resolve().is_relative_to(bundle) and path.is_file()
                 assert hashlib.sha256(path.read_bytes()).hexdigest() == digest
             except (ValueError, AssertionError, OSError):
-                errors.append(f"KWin package input missing or hash mismatch: {row}")
+                errors.append(f"{bundle.relative_to(ROOT)}: package input missing or hash mismatch: {row}")
+        release_path = bundle / "artifacts/RELEASE"
+        if not release_path.is_file():
+            errors.append(f"{bundle.relative_to(ROOT)}: missing artifacts/RELEASE")
+        else:
+            fields = {}
+            for line in release_path.read_text().splitlines():
+                k, sep, v = line.partition("=")
+                if sep and not line.startswith("#"):
+                    fields[k] = v
+            if fields.get("PROJECT_REVISION") != rev:
+                errors.append(
+                    f"{bundle.relative_to(ROOT)}: artifacts/RELEASE PROJECT_REVISION={fields.get('PROJECT_REVISION')} "
+                    f"!= PKGBUILD _kwin_latency_revision={rev}"
+                )
+            if fields.get("PACMAN_VERSION") != f"{pkgver}-{pkgrel}":
+                errors.append(
+                    f"{bundle.relative_to(ROOT)}: artifacts/RELEASE PACMAN_VERSION={fields.get('PACMAN_VERSION')} "
+                    f"!= PKGBUILD {pkgver}-{pkgrel}"
+                )
 
     for document in sorted(ROOT.rglob("*.md")):
         if ".git" in document.parts or "artifacts" in document.relative_to(ROOT).parts:

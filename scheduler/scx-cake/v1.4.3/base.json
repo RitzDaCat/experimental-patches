@@ -1,0 +1,6 @@
+{
+  "repository": "https://github.com/sched-ext/scx",
+  "commit": "9e28779f65603bbab06b62392089adc96b9bcc65",
+  "tag": "v1.1.5",
+  "scope": "SHA-256 of pristine touched files, not the entire source tree"
+}

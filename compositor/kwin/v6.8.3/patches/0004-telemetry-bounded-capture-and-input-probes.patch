@@ -1,0 +1,1205 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 12:15:00 -0600
+Subject: [PATCH] telemetry: add exact-kernel-gated bounded capture and input
+ queue probes
+
+Add default-off bounded latency capture (KWIN_LATENCY_CAPTURE=1) and
+sampled libinput queue telemetry (KWIN_INPUT_LATENCY_TELEMETRY=1),
+recording compositor phase boundaries, direct-scanout decision reasons,
+DRM commit/pageflip timing, and cold colour-pipeline match duration
+without perturbing normal frame paths when disabled.
+---
+ src/backends/drm/drm_colorop.cpp       |  68 +++++++
+ src/backends/drm/drm_commit_thread.cpp |  75 ++++++++
+ src/backends/drm/drm_commit_thread.h   |  25 +++
+ src/backends/drm/drm_egl_layer.cpp     |  25 +--
+ src/backends/drm/drm_egl_layer.h       |   1 +
+ src/backends/libinput/connection.cpp   | 237 +++++++++++++++++++++++++
+ src/backends/libinput/connection.h     |  51 ++++++
+ src/backends/libinput/events.h         |  13 ++
+ src/compositor.cpp                     | 158 +++++++++++++++--
+ src/core/outputlayer.h                 |  24 ++-
+ 10 files changed, 653 insertions(+), 24 deletions(-)
+
+diff --git a/src/backends/drm/drm_colorop.cpp b/src/backends/drm/drm_colorop.cpp
+index a3d493f1e6da..5d450a353876 100644
+--- a/src/backends/drm/drm_colorop.cpp
++++ b/src/backends/drm/drm_colorop.cpp
+@@ -7,12 +7,16 @@
+     SPDX-License-Identifier: GPL-2.0-or-later
+ */
+ #include "drm_colorop.h"
++#include "core/latencyexperiment.h"
+ #include "drm_blob.h"
+ #include "drm_commit.h"
+ #include "drm_gpu.h"
+ #include "drm_object.h"
+ #include "utils/envvar.h"
+ 
++#include <QDebug>
++#include <fstream>
++#include <optional>
+ #include <ranges>
+ 
+ namespace KWin
+@@ -56,6 +60,67 @@ struct Assignments
+     std::unordered_map<DrmAbstractColorOp *, std::deque<ColorOp::Operation>> assignments;
+ };
+ 
++static const bool s_colorMatchCaptureEnabled = LatencyExperiment::captureEnabled();
++static std::optional<std::fstream> s_colorMatchTelemetry;
++static uint64_t s_colorMatchSequence = 0;
++
++template<typename T>
++static QString describeColorMatchValue(const T &value)
++{
++    QString result;
++    QDebug debug(&result);
++    debug.noquote().nospace() << value;
++    return result;
++}
++
++static void writeColorMatchTelemetry(DrmAbstractColorOp *first, const ColorPipeline &pipeline,
++                                     const std::optional<Assignments> &assignments,
++                                     std::chrono::nanoseconds matchDuration)
++{
++    if (!s_colorMatchCaptureEnabled) {
++        return;
++    }
++    if (!s_colorMatchTelemetry) {
++        s_colorMatchTelemetry.emplace("kwin drm color match.log", std::ios::out);
++    }
++    const auto timestamp = std::chrono::steady_clock::now().time_since_epoch().count();
++    *s_colorMatchTelemetry
++        << "record=" << ++s_colorMatchSequence << " timestamp_ns=" << timestamp
++        << " duration_ns=" << matchDuration.count()
++        << " matched=" << (assignments && !assignments->nextInverseInputScaling ? 1 : 0)
++        << " residual_inverse_scaling=" << (assignments && assignments->nextInverseInputScaling ? 1 : 0)
++        << "\nrequested_pipeline=" << qPrintable(describeColorMatchValue(pipeline)) << "\n";
++    size_t hardwareIndex = 0;
++    for (auto *hardwareOp = first; hardwareOp; hardwareOp = hardwareOp->next(), ++hardwareIndex) {
++        *s_colorMatchTelemetry
++            << "hardware[" << hardwareIndex << "]=" << qPrintable(hardwareOp->name())
++            << " bypass_capable=" << (hardwareOp->canBypass() ? 1 : 0);
++        if (assignments) {
++            const auto assignment = assignments->assignments.find(hardwareOp);
++            if (assignment != assignments->assignments.end()) {
++                *s_colorMatchTelemetry << " assigned_operations=" << assignment->second.size() << "\n";
++                size_t operationIndex = 0;
++                for (const auto &operation : assignment->second) {
++                    const ColorOp describedOperation{
++                        .input = ValueRange{},
++                        .inputSpace = ColorspaceType::AnyNonRGB,
++                        .operation = operation,
++                        .output = ValueRange{},
++                        .outputSpace = ColorspaceType::AnyNonRGB,
++                    };
++                    *s_colorMatchTelemetry
++                        << "  operation[" << operationIndex++ << "]="
++                        << qPrintable(describeColorMatchValue(describedOperation)) << "\n";
++                }
++                continue;
++            }
++        }
++        *s_colorMatchTelemetry << " assigned_operations=0\n";
++    }
++    *s_colorMatchTelemetry << "end_record\n";
++    s_colorMatchTelemetry->flush();
++}
++
+ static bool backpropagateNextInputScaling(DrmAbstractColorOp *hardwareOp, DrmAbstractColorOp *previousHardwareOp, Assignments &assignments)
+ {
+     // This potentially propagates the inverse input scaling from the next hardware block we applied
+@@ -264,7 +329,10 @@ bool DrmAbstractColorOp::matchPipeline(DrmGpu *gpu, const ColorPipeline &pipelin
+     }
+ 
+     // first, search for the most optimal pipeline, without calculating LUTs
++    const auto telemetryStart = s_colorMatchCaptureEnabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+     const auto ret = findColorPipelineAssignments(this, nullptr, pipeline.ops, std::nullopt);
++    writeColorMatchTelemetry(this, pipeline, ret,
++                             s_colorMatchCaptureEnabled ? std::chrono::steady_clock::now() - telemetryStart : std::chrono::nanoseconds::zero());
+     if (!ret || ret->nextInverseInputScaling) {
+         m_cachedPipelineFail = pipeline;
+         return false;
+diff --git a/src/backends/drm/drm_commit_thread.cpp b/src/backends/drm/drm_commit_thread.cpp
+index 353104bf2f5a..4c227168fbae 100644
+--- a/src/backends/drm/drm_commit_thread.cpp
++++ b/src/backends/drm/drm_commit_thread.cpp
+@@ -7,6 +7,7 @@
+     SPDX-License-Identifier: GPL-2.0-or-later
+ */
+ #include "drm_commit_thread.h"
++#include "core/latencyexperiment.h"
+ #include "drm_commit.h"
+ #include "drm_gpu.h"
+ #include "drm_logging.h"
+@@ -22,10 +23,16 @@ using namespace std::chrono_literals;
+ namespace KWin
+ {
+ 
++static const bool s_latencyCaptureEnabled = LatencyExperiment::captureEnabled();
++
+ DrmCommitThread::DrmCommitThread(DrmGpu *gpu, const QString &name)
+     : m_gpu(gpu)
+     , m_targetPageflipTime(std::chrono::steady_clock::now())
+ {
++    if (s_latencyCaptureEnabled) {
++        m_latencyOutput.emplace(qPrintable("kwin drm timing " + name + ".csv"), std::ios::out);
++        *m_latencyOutput << "sequence,target_ns,queued_ns,submit_start_ns,submit_end_ns,ioctl_ns,queue_age_ns,queue_depth,readiness_retries,safety_margin_ns,base_safety_margin_ns,vrr,tearing,success,pageflip_timestamp_ns,callback_ns,callback_after_submit_ns\n";
++    }
+     if (!gpu->atomicModeSetting()) {
+         return;
+     }
+@@ -89,6 +96,9 @@ DrmCommitThread::DrmCommitThread(DrmGpu *gpu, const QString &name)
+             optimizeCommits(m_targetPageflipTime);
+             if (!m_commits.front()->isReadyFor(m_targetPageflipTime)) {
+                 // no commit is ready yet, reschedule
++                if (s_latencyCaptureEnabled) {
++                    m_readinessRetries++;
++                }
+                 if (m_vrr || m_tearing) {
+                     m_targetPageflipTime += 50us;
+                 } else {
+@@ -152,6 +162,8 @@ void DrmCommitThread::submit()
+ {
+     DrmAtomicCommit *commit = m_commits.front().get();
+     const auto vrr = commit->isVrr();
++    const auto telemetryStart = s_latencyCaptureEnabled ? std::chrono::steady_clock::now() : TimePoint{};
++    const uint64_t telemetryQueueDepth = m_commits.size();
+     const auto success = commit->commit();
+     if (success) {
+         m_vrr = vrr.value_or(m_vrr);
+@@ -163,6 +175,24 @@ void DrmCommitThread::submit()
+         // after we return from the commit ioctl, but we don't have any better
+         // way to know when it's done
+         m_lastCommitTime = std::chrono::steady_clock::now();
++        if (s_latencyCaptureEnabled) {
++            m_pendingCommitTelemetry = PendingCommitTelemetry{
++                .sequence = ++m_latencySequence,
++                .target = m_targetPageflipTime,
++                .queuedAt = m_oldestQueuedAt,
++                .submitStart = telemetryStart,
++                .submitEnd = m_lastCommitTime,
++                .queueAge = m_oldestQueuedAt == TimePoint{} ? 0ns : std::max(telemetryStart - m_oldestQueuedAt, 0ns),
++                .safetyMargin = m_safetyMargin,
++                .baseSafetyMargin = m_baseSafetyMargin,
++                .readinessRetries = m_readinessRetries,
++                .queueDepth = telemetryQueueDepth,
++                .vrr = vrr.value_or(m_vrr),
++                .tearing = commit->isTearing(),
++            };
++            m_readinessRetries = 0;
++            m_oldestQueuedAt = m_commits.empty() ? TimePoint{} : m_lastCommitTime;
++        }
+         // this is when we wanted to have completed the commit
+         const auto targetTimestamp = m_targetPageflipTime - m_baseSafetyMargin;
+         // this is how much safety we need to add or remove to achieve that next time
+@@ -180,6 +210,24 @@ void DrmCommitThread::submit()
+         m_additionalSafetyMargin = std::clamp(m_additionalSafetyMargin, 0ns, maximumReasonableMargin);
+         m_safetyMargin = m_baseSafetyMargin + m_additionalSafetyMargin;
+     } else {
++        if (s_latencyCaptureEnabled) {
++            const auto telemetryEnd = std::chrono::steady_clock::now();
++            writeCommitTelemetry(PendingCommitTelemetry{
++                                     .sequence = ++m_latencySequence,
++                                     .target = m_targetPageflipTime,
++                                     .queuedAt = m_oldestQueuedAt,
++                                     .submitStart = telemetryStart,
++                                     .submitEnd = telemetryEnd,
++                                     .queueAge = m_oldestQueuedAt == TimePoint{} ? 0ns : std::max(telemetryStart - m_oldestQueuedAt, 0ns),
++                                     .safetyMargin = m_safetyMargin,
++                                     .baseSafetyMargin = m_baseSafetyMargin,
++                                     .readinessRetries = m_readinessRetries,
++                                     .queueDepth = telemetryQueueDepth,
++                                     .vrr = vrr.value_or(m_vrr),
++                                     .tearing = commit->isTearing(),
++                                 },
++                                 false, 0ns, telemetryEnd);
++        }
+         if (m_commits.size() > 1) {
+             // the failure may have been because of the reordering of commits
+             // -> collapse all commits into one and try again with an already tested state
+@@ -197,6 +245,10 @@ void DrmCommitThread::submit()
+             m_commitsToDelete.push_back(std::move(commit));
+         }
+         m_commits.clear();
++        if (s_latencyCaptureEnabled) {
++            m_readinessRetries = 0;
++            m_oldestQueuedAt = TimePoint{};
++        }
+         qCWarning(KWIN_DRM, "Atomic commit failed: %s", qPrintable(success.error().message));
+     }
+     if (!m_commitsToDelete.empty()) {
+@@ -334,6 +386,9 @@ DrmCommitThread::~DrmCommitThread()
+ void DrmCommitThread::addCommit(std::unique_ptr<DrmAtomicCommit> &&commit)
+ {
+     std::unique_lock lock(m_mutex);
++    if (s_latencyCaptureEnabled && m_commits.empty()) {
++        m_oldestQueuedAt = std::chrono::steady_clock::now();
++    }
+     m_commits.push_back(std::move(commit));
+     const auto now = std::chrono::steady_clock::now();
+     TimePoint newTarget;
+@@ -378,6 +433,11 @@ std::chrono::nanoseconds DrmCommitThread::setModeInfo(uint32_t maximum, std::chr
+ std::chrono::nanoseconds DrmCommitThread::pageFlipped(std::chrono::nanoseconds timestamp)
+ {
+     std::unique_lock lock(m_mutex);
++    if (s_latencyCaptureEnabled && m_pendingCommitTelemetry) {
++        const auto callbackTime = std::chrono::steady_clock::now();
++        writeCommitTelemetry(*m_pendingCommitTelemetry, true, timestamp, callbackTime);
++        m_pendingCommitTelemetry.reset();
++    }
+     if (m_pageflipTimeoutDetected) {
+         qCCritical(KWIN_DRM, "Pageflip arrived after all, %lums after the commit", std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - m_lastCommitTime).count());
+         m_pageflipTimeoutDetected = false;
+@@ -391,6 +451,21 @@ std::chrono::nanoseconds DrmCommitThread::pageFlipped(std::chrono::nanoseconds t
+     return m_safetyMargin;
+ }
+ 
++void DrmCommitThread::writeCommitTelemetry(const PendingCommitTelemetry &sample, bool success, std::chrono::nanoseconds pageflipTimestamp, TimePoint callbackTime)
++{
++    if (!m_latencyOutput) {
++        return;
++    }
++    *m_latencyOutput << sample.sequence << "," << sample.target.time_since_epoch().count() << "," << sample.queuedAt.time_since_epoch().count() << "," << sample.submitStart.time_since_epoch().count() << "," << sample.submitEnd.time_since_epoch().count()
++                     << "," << (sample.submitEnd - sample.submitStart).count() << "," << sample.queueAge.count() << "," << sample.queueDepth << "," << sample.readinessRetries
++                     << "," << sample.safetyMargin.count() << "," << sample.baseSafetyMargin.count() << "," << (sample.vrr ? 1 : 0) << "," << (sample.tearing ? 1 : 0) << "," << (success ? 1 : 0)
++                     << "," << pageflipTimestamp.count() << "," << callbackTime.time_since_epoch().count() << "," << std::max(callbackTime - sample.submitEnd, 0ns).count() << "\n";
++    if (++m_latencyRowsSinceFlush == 256) {
++        m_latencyOutput->flush();
++        m_latencyRowsSinceFlush = 0;
++    }
++}
++
+ bool DrmCommitThread::pageflipsPending()
+ {
+     std::unique_lock lock(m_mutex);
+diff --git a/src/backends/drm/drm_commit_thread.h b/src/backends/drm/drm_commit_thread.h
+index 94ecee4126ee..0713c53d34cf 100644
+--- a/src/backends/drm/drm_commit_thread.h
++++ b/src/backends/drm/drm_commit_thread.h
+@@ -11,7 +11,9 @@
+ #include <QObject>
+ #include <QThread>
+ #include <condition_variable>
++#include <fstream>
+ #include <mutex>
++#include <optional>
+ #include <vector>
+ 
+ namespace KWin
+@@ -46,11 +48,28 @@ public:
+     bool pageflipsPending();
+ 
+ private:
++    struct PendingCommitTelemetry
++    {
++        uint64_t sequence = 0;
++        TimePoint target;
++        TimePoint queuedAt;
++        TimePoint submitStart;
++        TimePoint submitEnd;
++        std::chrono::nanoseconds queueAge = std::chrono::nanoseconds::zero();
++        std::chrono::nanoseconds safetyMargin = std::chrono::nanoseconds::zero();
++        std::chrono::nanoseconds baseSafetyMargin = std::chrono::nanoseconds::zero();
++        uint64_t readinessRetries = 0;
++        uint64_t queueDepth = 0;
++        bool vrr = false;
++        bool tearing = false;
++    };
++
+     void clearDroppedCommits();
+     TimePoint estimateNextVblank(TimePoint now) const;
+     void optimizeCommits(TimePoint pageflipTarget);
+     void submit();
+     void handlePing();
++    void writeCommitTelemetry(const PendingCommitTelemetry &sample, bool success, std::chrono::nanoseconds pageflipTimestamp, TimePoint callbackTime);
+ 
+     DrmGpu *const m_gpu;
+     std::unique_ptr<DrmCommit> m_committed;
+@@ -71,6 +90,12 @@ private:
+     std::chrono::nanoseconds m_additionalSafetyMargin = std::chrono::milliseconds(1);
+     bool m_ping = false;
+     bool m_pageflipTimeoutDetected = false;
++    std::optional<std::fstream> m_latencyOutput;
++    std::optional<PendingCommitTelemetry> m_pendingCommitTelemetry;
++    TimePoint m_oldestQueuedAt;
++    uint64_t m_latencySequence = 0;
++    uint64_t m_readinessRetries = 0;
++    uint64_t m_latencyRowsSinceFlush = 0;
+ };
+ 
+ }
+diff --git a/src/backends/drm/drm_egl_layer.cpp b/src/backends/drm/drm_egl_layer.cpp
+index eb2b99fce33a..454cc7363e28 100644
+--- a/src/backends/drm/drm_egl_layer.cpp
++++ b/src/backends/drm/drm_egl_layer.cpp
+@@ -87,52 +87,57 @@ static const auto s_allowHardwareRotation = environmentVariableBoolValue("KWIN_E
+ static const bool s_directScanoutDisabled = environmentVariableBoolValue("KWIN_DRM_NO_DIRECT_SCANOUT").value_or(false);
+ 
+ bool EglGbmLayer::earlyScanoutChecks()
++{
++    return earlyScanoutCheckResult() == DirectScanoutCheckResult::Passed;
++}
++
++DirectScanoutCheckResult EglGbmLayer::earlyScanoutCheckResult()
+ {
+     if (s_directScanoutDisabled) {
+-        return false;
++        return DirectScanoutCheckResult::Disabled;
+     }
+     if (m_type != OutputLayerType::Primary && drmOutput()->shouldDisableNonPrimaryPlanes()) {
+-        return false;
++        return DirectScanoutCheckResult::NonPrimaryPlaneDisabled;
+     }
+     if (gpu()->needsModeset()) {
+         // don't do direct scanout with modeset, it might lead to locking
+         // the hardware to some buffer format we can't switch away from
+-        return false;
++        return DirectScanoutCheckResult::ModesetPending;
+     }
+     if (drmOutput()->needsShadowBuffer()) {
+         // while there are cases where this could still work (if the client prepares the buffer to match the output exactly)
+         // it's likely not worth making this code more complicated to handle those edge cases
+-        return false;
++        return DirectScanoutCheckResult::ShadowBufferRequired;
+     }
+     if (!m_colorPipeline.isIdentity()) {
+         if (!m_plane || drmOutput()->colorPowerTradeoff() == BackendOutput::ColorPowerTradeoff::PreferAccuracy) {
+-            return false;
++            return DirectScanoutCheckResult::ColorPipelineUnsupported;
+         }
+         const auto pipelines = m_plane->colorPipelines();
+         const bool match = std::ranges::any_of(pipelines, [this](DrmColorOp *colorop) {
+             return colorop->colorOp()->matchPipeline(gpu(), m_colorPipeline);
+         });
+         if (!match) {
+-            return false;
++            return DirectScanoutCheckResult::ColorPipelineUnsupported;
+         }
+     }
+     // kernel documentation says that
+     // "Devices that don’t support subpixel plane coordinates can ignore the fractional part."
+     // so we need to make sure that doesn't cause a difference vs the composited result
+     if (sourceRect() != sourceRect().toRect()) {
+-        return false;
++        return DirectScanoutCheckResult::FractionalSourceRect;
+     }
+     if (offloadTransform() != OutputTransform::Kind::Normal) {
+         // hardware rotation is broken on AMD GPUs that don't support modifiers,
+         // see https://gitlab.freedesktop.org/drm/amd/-/work_items/5403
+         if (!s_allowHardwareRotation.value_or(!gpu()->drmDevice()->isAmdgpu() || gpu()->addFB2ModifiersSupported())) {
+-            return false;
++            return DirectScanoutCheckResult::TransformUnsupported;
+         }
+         if (!m_plane || !m_plane->supportsTransformation(offloadTransform())) {
+-            return false;
++            return DirectScanoutCheckResult::TransformUnsupported;
+         }
+     }
+-    return true;
++    return DirectScanoutCheckResult::Passed;
+ }
+ 
+ bool EglGbmLayer::importScanoutBuffer(GraphicsBuffer *buffer, const std::shared_ptr<OutputFrame> &frame)
+diff --git a/src/backends/drm/drm_egl_layer.h b/src/backends/drm/drm_egl_layer.h
+index f8d544dabf0c..fa3f9f04c32b 100644
+--- a/src/backends/drm/drm_egl_layer.h
++++ b/src/backends/drm/drm_egl_layer.h
+@@ -36,6 +36,7 @@ public:
+ 
+ private:
+     bool earlyScanoutChecks() override;
++    DirectScanoutCheckResult earlyScanoutCheckResult() override;
+     bool importScanoutBuffer(GraphicsBuffer *buffer, const std::shared_ptr<OutputFrame> &frame) override;
+     SurfaceItem *presentedDirectScanoutItem() const override;
+ 
+diff --git a/src/backends/libinput/connection.cpp b/src/backends/libinput/connection.cpp
+index ba9dcb51661c..929ad58caa26 100644
+--- a/src/backends/libinput/connection.cpp
++++ b/src/backends/libinput/connection.cpp
+@@ -9,6 +9,7 @@
+ #include "connection.h"
+ #include "context.h"
+ #include "core/backendoutput.h"
++#include "core/latencyexperiment.h"
+ #include "device.h"
+ #include "events.h"
+ 
+@@ -31,6 +32,7 @@
+ #include <QMutexLocker>
+ #include <QSocketNotifier>
+ 
++#include <algorithm>
+ #include <cmath>
+ #include <libinput.h>
+ #include <ranges>
+@@ -40,6 +42,82 @@ namespace KWin
+ namespace LibInput
+ {
+ 
++static bool inputTelemetryEnabled()
++{
++    return LatencyExperiment::captureEnabled()
++        || (LatencyExperiment::kernelAllowed() && qEnvironmentVariableIntValue("KWIN_INPUT_LATENCY_TELEMETRY") != 0);
++}
++
++static std::chrono::nanoseconds inputTelemetryInterval()
++{
++    bool ok = false;
++    const int configuredIntervalMs = qEnvironmentVariableIntValue("KWIN_INPUT_LATENCY_TELEMETRY_INTERVAL_MS", &ok);
++    return std::chrono::milliseconds(std::clamp(ok ? configuredIntervalMs : 5000, 1000, 60'000));
++}
++
++static bool inputTelemetryAlwaysSamples(libinput_event_type type)
++{
++    return type == LIBINPUT_EVENT_POINTER_BUTTON || type == LIBINPUT_EVENT_KEYBOARD_KEY;
++}
++
++static constexpr std::array<std::chrono::nanoseconds, 15> s_inputTelemetryAgeThresholds = {
++    std::chrono::microseconds(1),
++    std::chrono::microseconds(2),
++    std::chrono::microseconds(4),
++    std::chrono::microseconds(8),
++    std::chrono::microseconds(16),
++    std::chrono::microseconds(32),
++    std::chrono::microseconds(64),
++    std::chrono::microseconds(125),
++    std::chrono::microseconds(250),
++    std::chrono::microseconds(500),
++    std::chrono::microseconds(1000),
++    std::chrono::microseconds(2000),
++    std::chrono::microseconds(4000),
++    std::chrono::microseconds(8000),
++    std::chrono::microseconds(16000),
++};
++
++static constexpr std::array<const char *, 4> s_inputTelemetryEventClassNames = {
++    "motion",
++    "button",
++    "key",
++    "other",
++};
++
++// one bucket per threshold and one above the last
++static constexpr std::array<const char *, s_inputTelemetryAgeThresholds.size() + 1> s_inputTelemetryAgeBucketNames = {
++    "le_1us",
++    "le_2us",
++    "le_4us",
++    "le_8us",
++    "le_16us",
++    "le_32us",
++    "le_64us",
++    "le_125us",
++    "le_250us",
++    "le_500us",
++    "le_1000us",
++    "le_2000us",
++    "le_4000us",
++    "le_8000us",
++    "le_16000us",
++    "gt_16000us",
++};
++
++static uint64_t nanosecondsCount(std::chrono::nanoseconds duration)
++{
++    return static_cast<uint64_t>(std::max(duration, std::chrono::nanoseconds::zero()).count());
++}
++
++static constexpr int s_inputTelemetrySchemaVersion = 2;
++
++static std::size_t inputTelemetryAgeBucket(std::chrono::nanoseconds age)
++{
++    const auto it = std::ranges::lower_bound(s_inputTelemetryAgeThresholds, age);
++    return static_cast<std::size_t>(std::distance(s_inputTelemetryAgeThresholds.begin(), it));
++}
++
+ class ConnectionAdaptor : public QObject
+ {
+     Q_OBJECT
+@@ -118,8 +196,14 @@ Connection::Connection(std::unique_ptr<Context> &&input)
+     : m_notifier(nullptr)
+     , m_connectionAdaptor(std::make_unique<ConnectionAdaptor>(this))
+     , m_input(std::move(input))
++    , m_inputTelemetryEnabled(inputTelemetryEnabled())
++    , m_inputTelemetrySampleDivisor(LatencyExperiment::telemetrySampleDivisor("KWIN_INPUT_LATENCY_TELEMETRY_SAMPLE_DIVISOR", 64))
++    , m_inputTelemetryInterval(inputTelemetryInterval())
+ {
+     Q_ASSERT(m_input);
++    if (m_inputTelemetryEnabled) {
++        m_inputTelemetryWindowStart = std::chrono::steady_clock::now().time_since_epoch();
++    }
+     // need to connect to KGlobalSettings as the mouse KCM does not emit a dedicated signal
+     QDBusConnection::sessionBus().connect(QString(), QStringLiteral("/KGlobalSettings"), QStringLiteral("org.kde.KGlobalSettings"),
+                                           QStringLiteral("notifyChange"), this, SLOT(slotKGlobalSettingsNotifyChange(int, int)));
+@@ -182,19 +266,50 @@ void Connection::deactivate()
+ 
+ void Connection::handleEvent()
+ {
++    const bool sampleProducerTiming = m_inputTelemetryEnabled && --m_inputTelemetryProducerSampleCountdown == 0;
++    if (sampleProducerTiming) {
++        m_inputTelemetryProducerSampleCountdown = m_inputTelemetrySampleDivisor;
++    }
++    const auto waitStart = sampleProducerTiming ? std::chrono::steady_clock::now().time_since_epoch() : std::chrono::nanoseconds::zero();
+     QMutexLocker locker(&m_mutex);
++    const auto lockAcquired = sampleProducerTiming ? std::chrono::steady_clock::now().time_since_epoch() : std::chrono::nanoseconds::zero();
+     const bool wasEmpty = m_eventQueue.empty();
++    uint64_t eventsQueued = 0;
+     do {
+         m_input->dispatch();
+         std::unique_ptr<Event> event = m_input->event();
+         if (!event) {
+             break;
+         }
++        if (m_inputTelemetryEnabled) {
++            eventsQueued++;
++            const bool periodicSample = --m_inputTelemetryEventSampleCountdown == 0;
++            if (periodicSample) {
++                m_inputTelemetryEventSampleCountdown = m_inputTelemetrySampleDivisor;
++            }
++            if (periodicSample || inputTelemetryAlwaysSamples(event->type())) {
++                event->setInputTelemetryQueuedTimestamp(std::chrono::steady_clock::now().time_since_epoch());
++                m_inputTelemetryQueuedSamples++;
++            }
++            if (event->type() == LIBINPUT_EVENT_POINTER_MOTION || event->type() == LIBINPUT_EVENT_POINTER_MOTION_ABSOLUTE) {
++                m_inputTelemetryWindow.motionsQueued++;
++            }
++        }
+         m_eventQueue.push_back(std::move(event));
+     } while (true);
+     if (wasEmpty && !m_eventQueue.empty()) {
+         Q_EMIT eventsRead();
+     }
++    if (m_inputTelemetryEnabled) {
++        m_inputTelemetryWindow.producerBatches++;
++        m_inputTelemetryWindow.eventsQueued += eventsQueued;
++        m_inputTelemetryWindow.maxQueueDepth = std::max<uint64_t>(m_inputTelemetryWindow.maxQueueDepth, m_eventQueue.size());
++        if (sampleProducerTiming) {
++            const auto lockReleased = std::chrono::steady_clock::now().time_since_epoch();
++            recordInputTelemetryDuration(m_inputTelemetryWindow.producerWait, lockAcquired - waitStart);
++            recordInputTelemetryDuration(m_inputTelemetryWindow.producerHold, lockReleased - lockAcquired);
++        }
++    }
+ }
+ 
+ #ifndef KWIN_BUILD_TESTING
+@@ -272,7 +387,27 @@ TabletTool *Connection::getOrCreateTool(libinput_tablet_tool *handle)
+ 
+ void Connection::processEvents()
+ {
++    const bool sampleConsumerTiming = m_inputTelemetryEnabled && --m_inputTelemetryConsumerSampleCountdown == 0;
++    if (sampleConsumerTiming) {
++        m_inputTelemetryConsumerSampleCountdown = m_inputTelemetrySampleDivisor;
++    }
++    const auto waitStart = sampleConsumerTiming ? std::chrono::steady_clock::now().time_since_epoch() : std::chrono::nanoseconds::zero();
+     QMutexLocker locker(&m_mutex);
++    auto lockAcquired = sampleConsumerTiming ? std::chrono::steady_clock::now().time_since_epoch() : std::chrono::nanoseconds::zero();
++    if (m_inputTelemetryEnabled) {
++        m_inputTelemetryWindow.consumerBatches++;
++        m_inputTelemetryWindow.eventsProcessed += m_eventQueue.size();
++        m_inputTelemetryWindow.maxQueueDepth = std::max<uint64_t>(m_inputTelemetryWindow.maxQueueDepth, m_eventQueue.size());
++        if (m_inputTelemetryQueuedSamples != 0) {
++            if (lockAcquired == std::chrono::nanoseconds::zero()) {
++                lockAcquired = std::chrono::steady_clock::now().time_since_epoch();
++            }
++            for (const auto &event : m_eventQueue) {
++                recordInputTelemetryEvent(event.get(), lockAcquired);
++            }
++            m_inputTelemetryQueuedSamples = 0;
++        }
++    }
+     while (m_eventQueue.size() != 0) {
+         std::unique_ptr<Event> event = std::move(m_eventQueue.front());
+         m_eventQueue.pop_front();
+@@ -372,6 +507,9 @@ void Connection::processEvents()
+             auto it = m_eventQueue.begin();
+             while (it != m_eventQueue.end()) {
+                 if ((*it)->type() == LIBINPUT_EVENT_POINTER_MOTION) {
++                    if (m_inputTelemetryEnabled) {
++                        m_inputTelemetryWindow.motionsCoalesced++;
++                    }
+                     std::unique_ptr<PointerEvent> p{static_cast<PointerEvent *>(it->release())};
+                     delta += p->delta();
+                     deltaNonAccel += p->deltaUnaccelerated();
+@@ -610,6 +748,105 @@ void Connection::processEvents()
+             break;
+         }
+     }
++
++    std::optional<InputTelemetryWindow> completedWindow;
++    std::chrono::nanoseconds completedWindowDuration = std::chrono::nanoseconds::zero();
++    const auto lockReleased = sampleConsumerTiming ? std::chrono::steady_clock::now().time_since_epoch() : std::chrono::nanoseconds::zero();
++    if (sampleConsumerTiming) {
++        recordInputTelemetryDuration(m_inputTelemetryWindow.consumerWait, lockAcquired - waitStart);
++        recordInputTelemetryDuration(m_inputTelemetryWindow.consumerHold, lockReleased - lockAcquired);
++
++        completedWindowDuration = lockReleased - m_inputTelemetryWindowStart;
++        if (completedWindowDuration >= m_inputTelemetryInterval) {
++            completedWindow = m_inputTelemetryWindow;
++            m_inputTelemetryWindow = InputTelemetryWindow{};
++            m_inputTelemetryWindowStart = lockReleased;
++        }
++    }
++    locker.unlock();
++    if (completedWindow) {
++        writeInputTelemetry(*completedWindow, lockReleased, completedWindowDuration);
++    }
++}
++
++void Connection::recordInputTelemetryDuration(InputTelemetryDistribution &distribution, std::chrono::nanoseconds duration)
++{
++    const auto boundedDuration = std::max(duration, std::chrono::nanoseconds::zero());
++    const uint64_t durationNs = nanosecondsCount(boundedDuration);
++    distribution.count++;
++    distribution.sumNs += durationNs;
++    distribution.maxNs = std::max(distribution.maxNs, durationNs);
++    distribution.buckets[inputTelemetryAgeBucket(boundedDuration)]++;
++}
++
++void Connection::recordInputTelemetryEvent(const Event *event, std::chrono::nanoseconds drainStart)
++{
++    InputTelemetryEventClass eventClass = InputTelemetryEventClass::Other;
++    switch (event->type()) {
++    case LIBINPUT_EVENT_POINTER_MOTION:
++    case LIBINPUT_EVENT_POINTER_MOTION_ABSOLUTE:
++        eventClass = InputTelemetryEventClass::PointerMotion;
++        break;
++    case LIBINPUT_EVENT_POINTER_BUTTON:
++        eventClass = InputTelemetryEventClass::PointerButton;
++        break;
++    case LIBINPUT_EVENT_KEYBOARD_KEY:
++        eventClass = InputTelemetryEventClass::KeyboardKey;
++        break;
++    default:
++        break;
++    }
++
++    const auto queuedTimestamp = event->inputTelemetryQueuedTimestamp();
++    if (queuedTimestamp == std::chrono::nanoseconds::zero()) {
++        return;
++    }
++    const auto age = std::max(drainStart - queuedTimestamp, std::chrono::nanoseconds::zero());
++    recordInputTelemetryDuration(m_inputTelemetryWindow.eventAge[static_cast<std::size_t>(eventClass)], age);
++}
++
++void Connection::writeInputTelemetry(const InputTelemetryWindow &window, std::chrono::nanoseconds intervalEnd, std::chrono::nanoseconds intervalDuration)
++{
++    static_assert(s_inputTelemetryAgeBucketNames.size() == s_inputTelemetryAgeBucketCount);
++    if (!m_inputTelemetryOutput) {
++        m_inputTelemetryOutput.emplace("kwin input latency.csv", std::ios::out);
++        *m_inputTelemetryOutput << "schema_version,sample_divisor,interval_end_ns,interval_duration_ns,producer_batches,events_queued,motions_queued,consumer_batches,events_processed,motions_coalesced,max_queue_depth";
++        for (const char *distribution : {"producer_wait", "producer_hold", "consumer_wait", "consumer_hold"}) {
++            *m_inputTelemetryOutput << "," << distribution << "_count," << distribution << "_sum_ns," << distribution << "_max_ns";
++            for (const char *bucket : s_inputTelemetryAgeBucketNames) {
++                *m_inputTelemetryOutput << "," << distribution << "_" << bucket;
++            }
++        }
++        for (const char *eventClass : s_inputTelemetryEventClassNames) {
++            *m_inputTelemetryOutput << "," << eventClass << "_count," << eventClass << "_age_sum_ns," << eventClass << "_age_max_ns";
++            for (const char *bucket : s_inputTelemetryAgeBucketNames) {
++                *m_inputTelemetryOutput << "," << eventClass << "_age_" << bucket;
++            }
++        }
++        *m_inputTelemetryOutput << "\n";
++    }
++
++    *m_inputTelemetryOutput << s_inputTelemetrySchemaVersion << "," << m_inputTelemetrySampleDivisor << "," << intervalEnd.count() << "," << intervalDuration.count()
++                            << "," << window.producerBatches << "," << window.eventsQueued << "," << window.motionsQueued
++                            << "," << window.consumerBatches << "," << window.eventsProcessed
++                            << "," << window.motionsCoalesced << "," << window.maxQueueDepth;
++    for (const auto *distribution : {&window.producerWait, &window.producerHold, &window.consumerWait, &window.consumerHold}) {
++        *m_inputTelemetryOutput << "," << distribution->count << "," << distribution->sumNs << "," << distribution->maxNs;
++        for (const uint64_t bucketCount : distribution->buckets) {
++            *m_inputTelemetryOutput << "," << bucketCount;
++        }
++    }
++    for (const auto &eventAge : window.eventAge) {
++        *m_inputTelemetryOutput << "," << eventAge.count << "," << eventAge.sumNs << "," << eventAge.maxNs;
++        for (const uint64_t bucketCount : eventAge.buckets) {
++            *m_inputTelemetryOutput << "," << bucketCount;
++        }
++    }
++    *m_inputTelemetryOutput << "\n";
++    // Capture tools read this file while KWin is still running. Flush the
++    // userspace stream once per completed window so the bounded trace sees the
++    // current interval. This is outside m_mutex and capture-only.
++    m_inputTelemetryOutput->flush();
+ }
+ 
+ void Connection::addDevice(libinput_device *nativeDevice)
+diff --git a/src/backends/libinput/connection.h b/src/backends/libinput/connection.h
+index 0dde61f104f6..ef3b1abbeb43 100644
+--- a/src/backends/libinput/connection.h
++++ b/src/backends/libinput/connection.h
+@@ -18,7 +18,12 @@
+ #include <QRecursiveMutex>
+ #include <QSize>
+ #include <QStringList>
++#include <array>
++#include <chrono>
++#include <cstdint>
+ #include <deque>
++#include <fstream>
++#include <optional>
+ 
+ class QSocketNotifier;
+ class QThread;
+@@ -77,8 +82,44 @@ private Q_SLOTS:
+     void slotKGlobalSettingsNotifyChange(int type, int arg);
+ 
+ private:
++    enum class InputTelemetryEventClass : std::size_t {
++        PointerMotion,
++        PointerButton,
++        KeyboardKey,
++        Other,
++        Count,
++    };
++    static constexpr std::size_t s_inputTelemetryAgeBucketCount = 16;
++
++    struct InputTelemetryDistribution
++    {
++        uint64_t count = 0;
++        uint64_t sumNs = 0;
++        uint64_t maxNs = 0;
++        std::array<uint64_t, s_inputTelemetryAgeBucketCount> buckets{};
++    };
++
++    struct InputTelemetryWindow
++    {
++        uint64_t producerBatches = 0;
++        uint64_t eventsQueued = 0;
++        uint64_t motionsQueued = 0;
++        uint64_t consumerBatches = 0;
++        uint64_t eventsProcessed = 0;
++        uint64_t motionsCoalesced = 0;
++        uint64_t maxQueueDepth = 0;
++        InputTelemetryDistribution producerWait;
++        InputTelemetryDistribution producerHold;
++        InputTelemetryDistribution consumerWait;
++        InputTelemetryDistribution consumerHold;
++        std::array<InputTelemetryDistribution, static_cast<std::size_t>(InputTelemetryEventClass::Count)> eventAge{};
++    };
++
+     Connection(std::unique_ptr<Context> &&input);
+     void handleEvent();
++    void recordInputTelemetryDuration(InputTelemetryDistribution &distribution, std::chrono::nanoseconds duration);
++    void recordInputTelemetryEvent(const Event *event, std::chrono::nanoseconds drainStart);
++    void writeInputTelemetry(const InputTelemetryWindow &window, std::chrono::nanoseconds intervalEnd, std::chrono::nanoseconds intervalDuration);
+     void applyDeviceConfig(Device *device);
+     void applyScreenToDevice(Device *device);
+     void doSetup();
+@@ -94,6 +135,16 @@ private:
+     std::unique_ptr<ConnectionAdaptor> m_connectionAdaptor;
+     std::unique_ptr<Context> m_input;
+     std::unique_ptr<Udev> m_udev;
++    bool m_inputTelemetryEnabled = false;
++    uint64_t m_inputTelemetrySampleDivisor;
++    uint64_t m_inputTelemetryProducerSampleCountdown = 1;
++    uint64_t m_inputTelemetryConsumerSampleCountdown = 1;
++    uint64_t m_inputTelemetryEventSampleCountdown = 1;
++    uint64_t m_inputTelemetryQueuedSamples = 0;
++    std::chrono::nanoseconds m_inputTelemetryInterval;
++    std::chrono::nanoseconds m_inputTelemetryWindowStart = std::chrono::nanoseconds::zero();
++    InputTelemetryWindow m_inputTelemetryWindow;
++    std::optional<std::fstream> m_inputTelemetryOutput;
+ };
+ 
+ }
+diff --git a/src/backends/libinput/events.h b/src/backends/libinput/events.h
+index e9bc7b220f53..17cdf698a853 100644
+--- a/src/backends/libinput/events.h
++++ b/src/backends/libinput/events.h
+@@ -27,6 +27,8 @@ public:
+     libinput_event_type type() const;
+     Device *device() const;
+     libinput_device *nativeDevice() const;
++    void setInputTelemetryQueuedTimestamp(std::chrono::nanoseconds timestamp);
++    std::chrono::nanoseconds inputTelemetryQueuedTimestamp() const;
+ 
+     operator libinput_event *()
+     {
+@@ -46,6 +48,7 @@ private:
+     libinput_event *m_event;
+     libinput_event_type m_type;
+     mutable Device *m_device;
++    std::chrono::nanoseconds m_inputTelemetryQueuedTimestamp = std::chrono::nanoseconds::zero();
+ };
+ 
+ class KeyEvent : public Event
+@@ -479,5 +482,15 @@ inline libinput_event_type Event::type() const
+     return m_type;
+ }
+ 
++inline void Event::setInputTelemetryQueuedTimestamp(std::chrono::nanoseconds timestamp)
++{
++    m_inputTelemetryQueuedTimestamp = timestamp;
++}
++
++inline std::chrono::nanoseconds Event::inputTelemetryQueuedTimestamp() const
++{
++    return m_inputTelemetryQueuedTimestamp;
++}
++
+ }
+ }
+diff --git a/src/compositor.cpp b/src/compositor.cpp
+index 0aa0e57d6b95..a2b6788a14b9 100644
+--- a/src/compositor.cpp
++++ b/src/compositor.cpp
+@@ -16,6 +16,7 @@
+ #include "core/drmdevice.h"
+ #include "core/gpumanager.h"
+ #include "core/graphicsbufferview.h"
++#include "core/latencyexperiment.h"
+ #include "core/outputbackend.h"
+ #include "core/outputlayer.h"
+ #include "core/renderbackend.h"
+@@ -43,6 +44,7 @@
+ 
+ #include <KCrash>
+ #include <QQuickWindow>
++#include <QScopeGuard>
+ #include <optional>
+ #include <ranges>
+ #include <sys/stat.h>
+@@ -50,6 +52,30 @@
+ namespace KWin
+ {
+ 
++static const bool s_latencyCaptureEnabled = LatencyExperiment::captureEnabled();
++
++static std::expected<void, OutputError> testPresentation(BackendOutput *output, const std::shared_ptr<OutputFrame> &frame)
++{
++    if (!s_latencyCaptureEnabled) {
++        return output->testPresentation(frame);
++    }
++    const auto start = std::chrono::steady_clock::now();
++    auto result = output->testPresentation(frame);
++    frame->recordPresentationTest(std::chrono::steady_clock::now() - start);
++    return result;
++}
++
++static std::expected<void, OutputError> presentOutput(BackendOutput *output, const QList<OutputLayer *> &layers, const std::shared_ptr<OutputFrame> &frame)
++{
++    if (!s_latencyCaptureEnabled) {
++        return output->present(layers, frame);
++    }
++    const auto start = std::chrono::steady_clock::now();
++    auto result = output->present(layers, frame);
++    frame->recordPresentQueue(std::chrono::steady_clock::now() - start);
++    return result;
++}
++
+ Compositor *Compositor::create(QObject *parent)
+ {
+     Q_ASSERT(!s_compositor);
+@@ -458,23 +484,66 @@ static Rect mapItemToOutputDeviceCoordinates(Item *item, RenderView *view, Logic
+     return backendOutput->transform().map(scaledItemRect.translated(backendOutput->deviceOffset() - scaledOutputPos), backendOutput->pixelSize());
+ }
+ 
++static DirectScanoutTelemetryReason directScanoutTelemetryReason(DirectScanoutCheckResult result)
++{
++    switch (result) {
++    case DirectScanoutCheckResult::Passed:
++        return DirectScanoutTelemetryReason::Accepted;
++    case DirectScanoutCheckResult::Disabled:
++        return DirectScanoutTelemetryReason::ScanoutDisabled;
++    case DirectScanoutCheckResult::NonPrimaryPlaneDisabled:
++        return DirectScanoutTelemetryReason::NonPrimaryPlaneDisabled;
++    case DirectScanoutCheckResult::ModesetPending:
++        return DirectScanoutTelemetryReason::ModesetPending;
++    case DirectScanoutCheckResult::ShadowBufferRequired:
++        return DirectScanoutTelemetryReason::ShadowBufferRequired;
++    case DirectScanoutCheckResult::ColorPipelineUnsupported:
++        return DirectScanoutTelemetryReason::ColorPipelineUnsupported;
++    case DirectScanoutCheckResult::FractionalSourceRect:
++        return DirectScanoutTelemetryReason::FractionalSourceRect;
++    case DirectScanoutCheckResult::TransformUnsupported:
++        return DirectScanoutTelemetryReason::TransformUnsupported;
++    case DirectScanoutCheckResult::BackendRejected:
++        return DirectScanoutTelemetryReason::EarlyChecksFailed;
++    }
++    Q_UNREACHABLE();
++}
++
+ static bool prepareDirectScanout(RenderView *view, LogicalOutput *logicalOutput, BackendOutput *backendOutput, const std::shared_ptr<OutputFrame> &frame)
+ {
+-    if (!view->isVisible() || !view->layer()->scanoutDevice()) {
++    if (!view->isVisible()) {
++        if (s_latencyCaptureEnabled) {
++            frame->recordDirectScanout(DirectScanoutTelemetryReason::ViewHidden);
++        }
++        return false;
++    }
++    if (!view->layer()->scanoutDevice()) {
++        if (s_latencyCaptureEnabled) {
++            frame->recordDirectScanout(DirectScanoutTelemetryReason::NoScanoutDevice);
++        }
+         return false;
+     }
+     const auto layer = view->layer();
+     const auto candidate = view->scanoutCandidate();
+     layer->setScanoutCandidate(candidate);
+     if (!candidate) {
++        if (s_latencyCaptureEnabled) {
++            frame->recordDirectScanout(DirectScanoutTelemetryReason::NoCandidate);
++        }
+         return false;
+     }
+     const auto buffer = candidate->buffer();
+     if (!buffer) {
++        if (s_latencyCaptureEnabled) {
++            frame->recordDirectScanout(DirectScanoutTelemetryReason::NoBuffer);
++        }
+         return false;
+     }
+     const auto attrs = buffer->dmabufAttributes();
+     if (!attrs) {
++        if (s_latencyCaptureEnabled) {
++            frame->recordDirectScanout(DirectScanoutTelemetryReason::NoDmaBufAttributes);
++        }
+         return false;
+     }
+     const auto compatibleDevice = GpuManager::self()->compatibleRenderDevice(layer->scanoutDevice());
+@@ -487,6 +556,9 @@ static bool prepareDirectScanout(RenderView *view, LogicalOutput *logicalOutput,
+         // - requesting clients to re-allocate from an incompatible device can trigger
+         //   driver bugs as well (like rendering freezing on Nvidia, when asked to
+         //   re-allocate for an integrated GPU)
++        if (s_latencyCaptureEnabled) {
++            frame->recordDirectScanout(DirectScanoutTelemetryReason::CrossDeviceBuffer);
++        }
+         return false;
+     }
+ 
+@@ -499,15 +571,32 @@ static bool prepareDirectScanout(RenderView *view, LogicalOutput *logicalOutput,
+     layer->setBufferTransform(candidate->bufferTransform());
+     layer->setOffloadTransform(candidate->bufferTransform().combine(backendOutput->transform().inverted()));
+     layer->setColor(candidate->colorDescription(), candidate->renderingIntent(), ColorPipeline::create(candidate->colorDescription(), backendOutput->layerBlendingColor(), candidate->renderingIntent(), bufferType));
+-    if (!layer->earlyScanoutChecks()) {
++    const auto scanoutCheck = layer->earlyScanoutCheckResult();
++    if (scanoutCheck != DirectScanoutCheckResult::Passed) {
++        if (s_latencyCaptureEnabled) {
++            frame->recordDirectScanout(directScanoutTelemetryReason(scanoutCheck));
++        }
+         return false;
+     }
+     const bool tearing = frame->presentationMode() == PresentationMode::Async || frame->presentationMode() == PresentationMode::AdaptiveAsync;
+     const auto formats = tearing ? layer->supportedAsyncDrmFormats() : layer->supportedDrmFormats();
+-    if (!formats.containsFormat(attrs->format, attrs->modifier) || !layer->importScanoutBuffer(candidate->buffer(), frame)) {
++    if (!formats.containsFormat(attrs->format, attrs->modifier)) {
++        if (s_latencyCaptureEnabled) {
++            frame->recordDirectScanout(DirectScanoutTelemetryReason::FormatUnsupported);
++        }
++        candidate->setScanoutHint(layer->scanoutDevice(), formats);
++        return false;
++    }
++    if (!layer->importScanoutBuffer(candidate->buffer(), frame)) {
++        if (s_latencyCaptureEnabled) {
++            frame->recordDirectScanout(DirectScanoutTelemetryReason::BufferImportFailed);
++        }
+         candidate->setScanoutHint(layer->scanoutDevice(), formats);
+         return false;
+     }
++    if (s_latencyCaptureEnabled) {
++        frame->recordDirectScanout(DirectScanoutTelemetryReason::Accepted);
++    }
+     return true;
+ }
+ 
+@@ -799,11 +888,18 @@ std::pair<QList<Compositor::LayerData>, std::expected<void, OutputError>> Compos
+ 
+     // import buffers and prepare rendering
+     for (auto &layer : layers) {
+-        if (layer.directScanout && !prepareDirectScanout(layer.view, logicalOutput, backendOutput, frame)) {
+-            return std::make_pair(layers, std::unexpected(OutputError{
+-                                              .code = OutputErrorCode::Other,
+-                                              .message = QStringLiteral("preparing direct scanout failed"),
+-                                          }));
++        if (layer.directScanout) {
++            const auto start = s_latencyCaptureEnabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
++            const bool success = prepareDirectScanout(layer.view, logicalOutput, backendOutput, frame);
++            if (s_latencyCaptureEnabled) {
++                frame->recordDirectScanoutPreparation(std::chrono::steady_clock::now() - start);
++            }
++            if (!success) {
++                return std::make_pair(layers, std::unexpected(OutputError{
++                                                  .code = OutputErrorCode::Other,
++                                                  .message = QStringLiteral("preparing direct scanout failed"),
++                                              }));
++            }
+         }
+     }
+     for (auto &layer : layers) {
+@@ -814,11 +910,12 @@ std::pair<QList<Compositor::LayerData>, std::expected<void, OutputError>> Compos
+                                           }));
+         }
+     }
+-    return std::make_pair(layers, backendOutput->testPresentation(frame));
++    return std::make_pair(layers, testPresentation(backendOutput, frame));
+ }
+ 
+ void Compositor::composite(RenderLoop *renderLoop)
+ {
++    const auto compositeStart = s_latencyCaptureEnabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+     if (m_backend->checkGraphicsReset()) {
+         qCDebug(KWIN_CORE) << "Graphics reset occurred";
+         reinitialize();
+@@ -841,6 +938,9 @@ void Compositor::composite(RenderLoop *renderLoop)
+ 
+     auto totalTimeQuery = std::make_unique<CpuRenderTimeQuery>();
+     auto frame = std::make_shared<OutputFrame>(renderLoop, std::chrono::nanoseconds(1'000'000'000'000 / output->refreshRate()));
++    if (s_latencyCaptureEnabled) {
++        frame->recordCompositeStart(compositeStart);
++    }
+     std::optional<double> desiredArtificalHdrHeadroom;
+ 
+     // brightness animations should be skipped when
+@@ -887,7 +987,13 @@ void Compositor::composite(RenderLoop *renderLoop)
+         frame->setPresentationMode(tearing ? PresentationMode::Async : PresentationMode::VSync);
+     }
+ 
+-    primaryView->prePaint(frame.get());
++    if (s_latencyCaptureEnabled) {
++        const auto start = std::chrono::steady_clock::now();
++        primaryView->prePaint(frame.get());
++        frame->recordPrePaint(std::chrono::steady_clock::now() - start);
++    } else {
++        primaryView->prePaint(frame.get());
++    }
+ 
+     // slowly adjust the artificial HDR headroom for the next frame. Note that
+     // - this has to happen (right) after prePaint, so that the scene's stacking order is valid
+@@ -905,6 +1011,7 @@ void Compositor::composite(RenderLoop *renderLoop)
+         frame->setArtificialHdrHeadroom(1);
+     }
+ 
++    const auto layerSetupStart = s_latencyCaptureEnabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+     QList<OutputLayer *> unusedOutputLayers = m_backend->compatibleOutputLayers(output);
+ 
+     const bool overlaysAllowed = m_allowOverlaysEnv.value_or(output->recommendsOverlayUse());
+@@ -941,6 +1048,9 @@ void Compositor::composite(RenderLoop *renderLoop)
+ 
+     // test and downgrade the configuration until the test is successful
+     if (!result) {
++        if (s_latencyCaptureEnabled) {
++            frame->recordPresentationFallback();
++        }
+         // first, fall back to composited primary + hardware cursor, if that's not already done
+         const bool fallback1 = layers.size() <= 2 && std::ranges::all_of(layers, [](const LayerData &layer) {
+             return layer.highPriority;
+@@ -954,13 +1064,25 @@ void Compositor::composite(RenderLoop *renderLoop)
+         // if this still doesn't work, fall back to primary only
+         const bool fallback2 = layers.size() == 1 && layers.front().view == primaryView;
+         if (!result && !fallback2) {
++            if (s_latencyCaptureEnabled) {
++                frame->recordPresentationFallback();
++            }
+             idealLayerAssignments = assignLayers(primaryView, sceneOnly, allowedOutputLayers);
+             std::tie(layers, result) = setupLayers(primaryView, logicalOutput, output, allowedOutputLayers,
+                                                    *idealLayerAssignments, frame, toUpdate);
+         }
+     }
++    if (s_latencyCaptureEnabled) {
++        frame->recordLayerSetup(std::chrono::steady_clock::now() - layerSetupStart);
++    }
+ 
+     const auto renderLayers = [&]() -> std::expected<void, OutputError> {
++        const auto start = s_latencyCaptureEnabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
++        const auto recordDuration = qScopeGuard([&] {
++            if (s_latencyCaptureEnabled) {
++                frame->recordCpuRenderLayers(std::chrono::steady_clock::now() - start);
++            }
++        });
+         for (auto &layer : layers) {
+             if (!layer.view->layer()->needsRepaint()) {
+                 continue;
+@@ -982,7 +1104,7 @@ void Compositor::composite(RenderLoop *renderLoop)
+     };
+     const auto present = [&]() {
+         // TODO make Output::present take a set instead of a list
+-        return output->present(toUpdate | std::ranges::to<QList>(), frame);
++        return presentOutput(output, toUpdate | std::ranges::to<QList>(), frame);
+     };
+ 
+     // now actually render the layers that need rendering
+@@ -1009,6 +1131,9 @@ void Compositor::composite(RenderLoop *renderLoop)
+         // legacy modesetting can't do (useful) presentation tests
+         // and even with atomic modesetting, drivers are buggy and atomic tests
+         // sometimes have false positives
++        if (s_latencyCaptureEnabled) {
++            frame->recordPresentationFallback();
++        }
+ 
+         // same fallbacks as above:
+         // first, fall back to composited primary + hardware cursor, if that's not already done
+@@ -1039,8 +1164,15 @@ void Compositor::composite(RenderLoop *renderLoop)
+         }
+     }
+ 
+-    scene->frame(primaryView, frame.get());
+-    primaryView->postPaint();
++    if (s_latencyCaptureEnabled) {
++        const auto start = std::chrono::steady_clock::now();
++        scene->frame(primaryView, frame.get());
++        primaryView->postPaint();
++        frame->recordPostPaint(std::chrono::steady_clock::now() - start);
++    } else {
++        scene->frame(primaryView, frame.get());
++        primaryView->postPaint();
++    }
+ 
+     // the layers have to stay valid until after postPaint, so this needs to happen after it
+     if (!result) {
+diff --git a/src/core/outputlayer.h b/src/core/outputlayer.h
+index e7183d38a6f3..f2df60c779ba 100644
+--- a/src/core/outputlayer.h
++++ b/src/core/outputlayer.h
+@@ -16,6 +16,7 @@
+ #include <QPointer>
+ 
+ #include <chrono>
++#include <cstdint>
+ #include <optional>
+ 
+ namespace KWin
+@@ -55,6 +56,18 @@ enum class OutputLayerType {
+     GenericLayer,
+ };
+ 
++enum class DirectScanoutCheckResult : uint8_t {
++    Passed = 0,
++    BackendRejected,
++    Disabled,
++    NonPrimaryPlaneDisabled,
++    ModesetPending,
++    ShadowBufferRequired,
++    ColorPipelineUnsupported,
++    FractionalSourceRect,
++    TransformUnsupported,
++};
++
+ class KWIN_EXPORT OutputLayer : public QObject
+ {
+     Q_OBJECT
+@@ -100,9 +113,18 @@ public:
+ 
+     /**
+      * Do checks if the current configuration of the layer could possibly work.
+-     * This can include checking things like color operations or offload transforms
++     * This can include checking things like color operations or offload transforms.
+      */
+     virtual bool earlyScanoutChecks();
++    /**
++     * The reason-coded form preserves the boolean API for other backends while
++     * allowing DRM capture to identify the exact early rejection. Backends that
++     * do not override it retain their existing check and report a generic result.
++     */
++    virtual DirectScanoutCheckResult earlyScanoutCheckResult()
++    {
++        return earlyScanoutChecks() ? DirectScanoutCheckResult::Passed : DirectScanoutCheckResult::BackendRejected;
++    }
+     /**
+      * Attempts to import the buffer for direct scanout
+      */

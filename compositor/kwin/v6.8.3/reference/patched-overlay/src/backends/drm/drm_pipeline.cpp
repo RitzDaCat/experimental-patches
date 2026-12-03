@@ -58,7 +58,7 @@ std::expected<void, OutputError> DrmPipeline::testPresent(const std::shared_ptr<
         // the compositor will have to do a fallback for when the real present fails
         return {};
     }
-    const bool tearingCommit = tearsWithOtherPlanes() && isTearingPending() && !needsModeset() && !m_pending.needsModesetProperties;
+    const bool tearingCommit = tearsWithOtherPlanes() && isTearingPending() && !needsModeset() && !m_pending.needsModesetProperties && !isCrtcColorChanged();
     const bool nonPrimaryEnabled = std::ranges::any_of(m_pending.layers, [](DrmPipelineLayer *layer) {
         return layer->isEnabled() && layer->type() != OutputLayerType::Primary;
     });
@@ -98,6 +98,13 @@ bool DrmPipeline::isTearingPending() const
     return m_pending.presentationMode == PresentationMode::Async || m_pending.presentationMode == PresentationMode::AdaptiveAsync;
 }
 
+bool DrmPipeline::isCrtcColorChanged() const
+{
+    return m_presentedCrtcColorCrtc != m_pending.crtc
+        || !m_presentedCrtcColorPipeline.has_value()
+        || *m_presentedCrtcColorPipeline != m_pending.crtcColorPipeline;
+}
+
 std::expected<void, OutputError> DrmPipeline::present(const QList<OutputLayer *> &layersToUpdate, const std::shared_ptr<OutputFrame> &frame)
 {
     Q_ASSERT(m_pending.crtc);
@@ -111,7 +118,7 @@ std::expected<void, OutputError> DrmPipeline::present(const QList<OutputLayer *>
             return ret;
         }
         // The kernel rejects async commits that change anything but the primary plane FB_ID
-        bool mayTear = !m_pending.needsModesetProperties;
+        bool mayTear = !m_pending.needsModesetProperties && !isCrtcColorChanged();
         for (const auto layer : layersToUpdate) {
             const auto pipelineLayer = static_cast<DrmPipelineLayer *>(layer);
             ret = prepareAtomicPlane(partialUpdate.get(), pipelineLayer->plane(), pipelineLayer, frame);
@@ -143,6 +150,8 @@ std::expected<void, OutputError> DrmPipeline::present(const QList<OutputLayer *>
         }
         m_next.needsModesetProperties = m_pending.needsModesetProperties = false;
         m_commitThread->addCommit(std::move(partialUpdate));
+        m_presentedCrtcColorCrtc = m_pending.crtc;
+        m_presentedCrtcColorPipeline = m_pending.crtcColorPipeline;
         return {};
     } else {
         return presentLegacy(layersToUpdate, frame);
@@ -223,6 +232,13 @@ std::expected<void, OutputError> DrmPipeline::commitPipelinesAtomic(const QList<
         }
         for (const auto pipeline : pipelines) {
             pipeline->m_next.needsModeset = pipeline->m_pending.needsModeset = false;
+            if (pipeline->activePending()) {
+                pipeline->m_presentedCrtcColorCrtc = pipeline->m_pending.crtc;
+                pipeline->m_presentedCrtcColorPipeline = pipeline->m_pending.crtcColorPipeline;
+            } else {
+                pipeline->m_presentedCrtcColorCrtc = nullptr;
+                pipeline->m_presentedCrtcColorPipeline.reset();
+            }
         }
         commit->pageFlipped(std::chrono::steady_clock::now().time_since_epoch());
         return {};
@@ -410,6 +426,8 @@ std::expected<void, OutputError> DrmPipeline::prepareAtomicPlane(DrmAtomicCommit
 
 void DrmPipeline::prepareAtomicDisable(DrmAtomicCommit *commit)
 {
+    m_presentedCrtcColorCrtc = nullptr;
+    m_presentedCrtcColorPipeline.reset();
     m_connector->disable(commit);
     if (m_pending.crtc) {
         m_pending.crtc->disable(commit);

@@ -6,7 +6,7 @@ import pytest
 
 import support
 
-pytestmark = pytest.mark.feature("input-telemetry", 34)
+pytestmark = pytest.mark.feature("input-telemetry", 35)
 
 
 CONNECTION = (support.ROOT / "reference" / "patched-overlay" / "src" / "backends"

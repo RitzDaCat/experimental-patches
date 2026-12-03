@@ -1,0 +1,1449 @@
+device: /dev/dri/card1
+client-cap universal-planes      : enabled
+client-cap atomic                : enabled
+client-cap plane-color-pipeline  : enabled
+
+plane 65 type=Primary crtc=201 fb=798 possible_crtcs=0x1
+  fb 3840x2160 format=AB30 modifier=0x300000000606014
+    type=1 (Primary)
+    FB_ID=798
+    IN_FENCE_FD=18446744073709551615
+    CRTC_ID=201
+    CRTC_X=0
+    CRTC_Y=0
+    CRTC_W=3840
+    CRTC_H=2160
+    SRC_X=0
+    SRC_Y=0
+    SRC_W=251658240
+    SRC_H=141557760
+    IN_FORMATS=66
+      blob-id=66 bytes=296
+        hex-prefix=01000000000000001a0000001800000007000000800000004152313558523135...
+    NV_INPUT_COLORSPACE=0 (None)
+    NV_HDR_STATIC_METADATA=0
+    NV_PLANE_LMS_CTM=0
+    NV_PLANE_LMS_TO_ITP_CTM=0
+    NV_PLANE_ITP_TO_LMS_CTM=0
+    NV_PLANE_TMO_LUT=0
+    NV_PLANE_TMO_LUT_SIZE=1024
+    NV_PLANE_TMO_SAT_CORR_ENABLE=0
+    NV_PLANE_BLEND_CTM=0
+    NV_PLANE_DEGAMMA_TF=0 (Default)
+    NV_PLANE_DEGAMMA_MULTIPLIER=4294967296 s31.32=1.000000000
+    NV_PLANE_DEGAMMA_LUT=0
+    NV_PLANE_DEGAMMA_LUT_SIZE=1024
+    COLOR_PIPELINE=0 (Bypass)
+    rotation=1
+  COLOR_PIPELINE: current=0 (Bypass), 5 choices
+  choice 0 (Bypass) [ACTIVE]
+  choice 69 (NVIDIA Full)
+    colorop 69 type=3x4 Matrix
+      TYPE=2 (3x4 Matrix) flags=immutable|enum
+        allowed-values: 0 1 2 3 4
+      BYPASS=1 flags=range
+        allowed-values: 0 1
+      NEXT=74 flags=immutable
+        allowed-values: 4210752250
+      DATA=0 flags=blob
+      colorop 74 type=1D Curve
+        TYPE=0 (1D Curve) flags=immutable|enum
+          allowed-values: 0 1 2 3 4
+        BYPASS=1 flags=range
+          allowed-values: 0 1
+        NEXT=79 flags=immutable
+          allowed-values: 4210752250
+        CURVE_1D_TYPE=2 (PQ 125 EOTF) flags=enum
+          allowed-values: 2
+        colorop 79 type=1D LUT
+          TYPE=1 (1D LUT) flags=immutable|enum
+            allowed-values: 0 1 2 3 4
+          BYPASS=0 flags=range
+            allowed-values: 0 1
+          NEXT=86 flags=immutable
+            allowed-values: 4210752250
+          SIZE=1024 flags=immutable|range
+            allowed-values: 0 4294967295
+          LUT1D_INTERPOLATION=0 (Linear) flags=enum
+            allowed-values: 0
+          DATA=829 flags=blob
+            blob-id=829 bytes=16384
+              hex-prefix=bac70000bac70000bac7000000000000bccb0000bccb0000bccb000000000000...
+              lut32-entries=1024 equal-rgb=yes
+                sample[0]=51130,51130,51130
+                sample[64]=9707730,9707730,9707730
+                sample[256]=203922480,203922480,203922480
+                sample[512]=936797952,936797952,936797952
+                sample[768]=2285771007,2285771007,2285771007
+                sample[960]=3734487039,3734487039,3734487039
+                sample[1023]=4294967295,4294967295,4294967295
+          colorop 86 type=Multiplier
+            TYPE=3 (Multiplier) flags=immutable|enum
+              allowed-values: 0 1 2 3 4
+            BYPASS=0 flags=range
+              allowed-values: 0 1
+            NEXT=91 flags=immutable
+              allowed-values: 4210752250
+            MULTIPLIER=342742466560 flags=range
+              allowed-values: 0 18446744073709551615
+            colorop 91 type=3x4 Matrix
+              TYPE=2 (3x4 Matrix) flags=immutable|enum
+                allowed-values: 0 1 2 3 4
+              BYPASS=0 flags=range
+                allowed-values: 0 1
+              NEXT=96 flags=immutable
+                allowed-values: 4210752250
+              DATA=830 flags=blob
+                blob-id=830 bytes=96
+                  hex-prefix=00d4f73e0100000080a6ea4200000000e0281e0f000000005d86610000000080...
+                  decoded-s31.32-matrix:
+                    +1.245969057083 +0.261392980814 +0.059053950012 -0.001488111215
+                    +0.081166982651 +1.472269654274 +0.012979104184 -0.001488111215
+                    +0.000043083215 +0.058906193823 +1.507466316223 -0.001488111215
+              colorop 96 type=1D Curve
+                TYPE=0 (1D Curve) flags=immutable|enum
+                  allowed-values: 0 1 2 3 4
+                NEXT=100 flags=immutable
+                  allowed-values: 4210752250
+                CURVE_1D_TYPE=3 (PQ 125 Inverse EOTF) flags=enum
+                  allowed-values: 3
+                colorop 100 type=3x4 Matrix
+                  TYPE=2 (3x4 Matrix) flags=immutable|enum
+                    allowed-values: 0 1 2 3 4
+                  BYPASS=1 flags=range
+                    allowed-values: 0 1
+                  NEXT=105 flags=immutable
+                    allowed-values: 4210752250
+                  DATA=0 flags=blob
+                  colorop 105 type=1D LUT
+                    TYPE=1 (1D LUT) flags=immutable|enum
+                      allowed-values: 0 1 2 3 4
+                    BYPASS=0 flags=range
+                      allowed-values: 0 1
+                    NEXT=112 flags=immutable
+                      allowed-values: 4210752250
+                    SIZE=1024 flags=immutable|range
+                      allowed-values: 0 4294967295
+                    LUT1D_INTERPOLATION=0 (Linear) flags=enum
+                      allowed-values: 0
+                    DATA=831 flags=blob
+                      blob-id=831 bytes=16384
+                        hex-prefix=402c371d402c371d402c371d00000000e098371de098371de098371d00000000...
+                        lut32-entries=1024 equal-rgb=yes
+                          sample[0]=490155072,490155072,490155072
+                          sample[64]=542302976,542302976,542302976
+                          sample[256]=876423168,876423168,876423168
+                          sample[512]=1271099648,1271099648,1271099648
+                          sample[768]=1660178560,1660178560,1660178560
+                          sample[960]=1975603456,1975603456,1975603456
+                          sample[1023]=2086738944,2086738944,2086738944
+                    colorop 112 type=3x4 Matrix
+                      TYPE=2 (3x4 Matrix) flags=immutable|enum
+                        allowed-values: 0 1 2 3 4
+                      BYPASS=1 flags=range
+                        allowed-values: 0 1
+                      NEXT=117 flags=immutable
+                        allowed-values: 4210752250
+                      DATA=0 flags=blob
+                      colorop 117 type=1D Curve
+                        TYPE=0 (1D Curve) flags=immutable|enum
+                          allowed-values: 0 1 2 3 4
+                        NEXT=121 flags=immutable
+                          allowed-values: 4210752250
+                        CURVE_1D_TYPE=2 (PQ 125 EOTF) flags=enum
+                          allowed-values: 2
+                        colorop 121 type=3x4 Matrix
+                          TYPE=2 (3x4 Matrix) flags=immutable|enum
+                            allowed-values: 0 1 2 3 4
+                          BYPASS=1 flags=range
+                            allowed-values: 0 1
+                          NEXT=0 flags=immutable
+                            allowed-values: 4210752250
+                          DATA=0 flags=blob
+                          next: bypass/end
+  choice 126 (NVIDIA Lite)
+    colorop 126 type=3x4 Matrix
+      TYPE=2 (3x4 Matrix) flags=immutable|enum
+        allowed-values: 0 1 2 3 4
+      BYPASS=1 flags=range
+        allowed-values: 0 1
+      NEXT=131 flags=immutable
+        allowed-values: 4210752250
+      DATA=0 flags=blob
+      colorop 131 type=1D Curve
+        TYPE=0 (1D Curve) flags=immutable|enum
+          allowed-values: 0 1 2 3 4
+        BYPASS=1 flags=range
+          allowed-values: 0 1
+        NEXT=136 flags=immutable
+          allowed-values: 4210752250
+        CURVE_1D_TYPE=2 (PQ 125 EOTF) flags=enum
+          allowed-values: 2
+        colorop 136 type=1D LUT
+          TYPE=1 (1D LUT) flags=immutable|enum
+            allowed-values: 0 1 2 3 4
+          BYPASS=0 flags=range
+            allowed-values: 0 1
+          NEXT=143 flags=immutable
+            allowed-values: 4210752250
+          SIZE=1024 flags=immutable|range
+            allowed-values: 0 4294967295
+          LUT1D_INTERPOLATION=0 (Linear) flags=enum
+            allowed-values: 0
+          DATA=818 flags=blob
+            blob-id=818 bytes=16384
+              hex-prefix=bac70000bac70000bac7000000000000bccb0000bccb0000bccb000000000000...
+              lut32-entries=1024 equal-rgb=yes
+                sample[0]=51130,51130,51130
+                sample[64]=9707730,9707730,9707730
+                sample[256]=203922480,203922480,203922480
+                sample[512]=936797952,936797952,936797952
+                sample[768]=2285771007,2285771007,2285771007
+                sample[960]=3734487039,3734487039,3734487039
+                sample[1023]=4294967295,4294967295,4294967295
+          colorop 143 type=Multiplier
+            TYPE=3 (Multiplier) flags=immutable|enum
+              allowed-values: 0 1 2 3 4
+            BYPASS=0 flags=range
+              allowed-values: 0 1
+            NEXT=148 flags=immutable
+              allowed-values: 4210752250
+            MULTIPLIER=342742466560 flags=range
+              allowed-values: 0 18446744073709551615
+            colorop 148 type=3x4 Matrix
+              TYPE=2 (3x4 Matrix) flags=immutable|enum
+                allowed-values: 0 1 2 3 4
+              BYPASS=0 flags=range
+                allowed-values: 0 1
+              NEXT=0 flags=immutable
+                allowed-values: 4210752250
+              DATA=824 flags=blob
+                blob-id=824 bytes=96
+                  hex-prefix=303d8d0200000000290b890000000000fef51e00000000000000000000000000...
+                  decoded-s31.32-matrix:
+                    +0.009967636317 +0.002091119299 +0.000472425949 +0.000000000000
+                    +0.000649328111 +0.011778020300 +0.000103831524 +0.000000000000
+                    +0.000000344589 +0.000471243868 +0.012059589848 +0.000000000000
+              next: bypass/end
+  choice 153 (NVIDIA FP Full)
+    colorop 153 type=3x4 Matrix
+      TYPE=2 (3x4 Matrix) flags=immutable|enum
+        allowed-values: 0 1 2 3 4
+      BYPASS=1 flags=range
+        allowed-values: 0 1
+      NEXT=158 flags=immutable
+        allowed-values: 4210752250
+      DATA=0 flags=blob
+      colorop 158 type=1D Curve
+        TYPE=0 (1D Curve) flags=immutable|enum
+          allowed-values: 0 1 2 3 4
+        NEXT=162 flags=immutable
+          allowed-values: 4210752250
+        CURVE_1D_TYPE=3 (PQ 125 Inverse EOTF) flags=enum
+          allowed-values: 3
+        colorop 162 type=3x4 Matrix
+          TYPE=2 (3x4 Matrix) flags=immutable|enum
+            allowed-values: 0 1 2 3 4
+          BYPASS=1 flags=range
+            allowed-values: 0 1
+          NEXT=167 flags=immutable
+            allowed-values: 4210752250
+          DATA=0 flags=blob
+          colorop 167 type=1D LUT
+            TYPE=1 (1D LUT) flags=immutable|enum
+              allowed-values: 0 1 2 3 4
+            BYPASS=1 flags=range
+              allowed-values: 0 1
+            NEXT=174 flags=immutable
+              allowed-values: 4210752250
+            SIZE=1024 flags=immutable|range
+              allowed-values: 0 4294967295
+            LUT1D_INTERPOLATION=0 (Linear) flags=enum
+              allowed-values: 0
+            DATA=0 flags=blob
+            colorop 174 type=3x4 Matrix
+              TYPE=2 (3x4 Matrix) flags=immutable|enum
+                allowed-values: 0 1 2 3 4
+              BYPASS=1 flags=range
+                allowed-values: 0 1
+              NEXT=179 flags=immutable
+                allowed-values: 4210752250
+              DATA=0 flags=blob
+              colorop 179 type=1D Curve
+                TYPE=0 (1D Curve) flags=immutable|enum
+                  allowed-values: 0 1 2 3 4
+                NEXT=183 flags=immutable
+                  allowed-values: 4210752250
+                CURVE_1D_TYPE=2 (PQ 125 EOTF) flags=enum
+                  allowed-values: 2
+                colorop 183 type=3x4 Matrix
+                  TYPE=2 (3x4 Matrix) flags=immutable|enum
+                    allowed-values: 0 1 2 3 4
+                  BYPASS=1 flags=range
+                    allowed-values: 0 1
+                  NEXT=0 flags=immutable
+                    allowed-values: 4210752250
+                  DATA=0 flags=blob
+                  next: bypass/end
+  choice 188 (NVIDIA FP Lite)
+    colorop 188 type=3x4 Matrix
+      TYPE=2 (3x4 Matrix) flags=immutable|enum
+        allowed-values: 0 1 2 3 4
+      BYPASS=1 flags=range
+        allowed-values: 0 1
+      NEXT=0 flags=immutable
+        allowed-values: 4210752250
+      DATA=0 flags=blob
+      next: bypass/end
+
+plane 195 type=Cursor crtc=0 fb=0 possible_crtcs=0x1
+  COLOR_PIPELINE: unavailable
+
+plane 202 type=Overlay crtc=0 fb=0 possible_crtcs=0x1
+  COLOR_PIPELINE: current=0 (Bypass), 3 choices
+  choice 0 (Bypass) [ACTIVE]
+  choice 206 (NVIDIA Lite)
+    colorop 206 type=3x4 Matrix
+      TYPE=2 (3x4 Matrix) flags=immutable|enum
+        allowed-values: 0 1 2 3 4
+      BYPASS=1 flags=range
+        allowed-values: 0 1
+      NEXT=211 flags=immutable
+        allowed-values: 4210752250
+      DATA=0 flags=blob
+      colorop 211 type=1D Curve
+        TYPE=0 (1D Curve) flags=immutable|enum
+          allowed-values: 0 1 2 3 4
+        BYPASS=1 flags=range
+          allowed-values: 0 1
+        NEXT=216 flags=immutable
+          allowed-values: 4210752250
+        CURVE_1D_TYPE=2 (PQ 125 EOTF) flags=enum
+          allowed-values: 2
+        colorop 216 type=1D LUT
+          TYPE=1 (1D LUT) flags=immutable|enum
+            allowed-values: 0 1 2 3 4
+          BYPASS=1 flags=range
+            allowed-values: 0 1
+          NEXT=223 flags=immutable
+            allowed-values: 4210752250
+          SIZE=1024 flags=immutable|range
+            allowed-values: 0 4294967295
+          LUT1D_INTERPOLATION=0 (Linear) flags=enum
+            allowed-values: 0
+          DATA=0 flags=blob
+          colorop 223 type=Multiplier
+            TYPE=3 (Multiplier) flags=immutable|enum
+              allowed-values: 0 1 2 3 4
+            BYPASS=1 flags=range
+              allowed-values: 0 1
+            NEXT=228 flags=immutable
+              allowed-values: 4210752250
+            MULTIPLIER=0 flags=range
+              allowed-values: 0 18446744073709551615
+            colorop 228 type=3x4 Matrix
+              TYPE=2 (3x4 Matrix) flags=immutable|enum
+                allowed-values: 0 1 2 3 4
+              BYPASS=1 flags=range
+                allowed-values: 0 1
+              NEXT=0 flags=immutable
+                allowed-values: 4210752250
+              DATA=0 flags=blob
+              next: bypass/end
+  choice 233 (NVIDIA FP Lite)
+    colorop 233 type=3x4 Matrix
+      TYPE=2 (3x4 Matrix) flags=immutable|enum
+        allowed-values: 0 1 2 3 4
+      BYPASS=1 flags=range
+        allowed-values: 0 1
+      NEXT=0 flags=immutable
+        allowed-values: 4210752250
+      DATA=0 flags=blob
+      next: bypass/end
+
+plane 242 type=Primary crtc=378 fb=809 possible_crtcs=0x2
+  fb 1920x1080 format=AB30 modifier=0x300000000606014
+    type=1 (Primary)
+    FB_ID=809
+    IN_FENCE_FD=18446744073709551615
+    CRTC_ID=378
+    CRTC_X=0
+    CRTC_Y=0
+    CRTC_W=1920
+    CRTC_H=1080
+    SRC_X=0
+    SRC_Y=0
+    SRC_W=125829120
+    SRC_H=70778880
+    IN_FORMATS=243
+      blob-id=243 bytes=296
+        hex-prefix=01000000000000001a0000001800000007000000800000004152313558523135...
+    NV_INPUT_COLORSPACE=0 (None)
+    NV_HDR_STATIC_METADATA=0
+    NV_PLANE_LMS_CTM=0
+    NV_PLANE_LMS_TO_ITP_CTM=0
+    NV_PLANE_ITP_TO_LMS_CTM=0
+    NV_PLANE_TMO_LUT=0
+    NV_PLANE_TMO_LUT_SIZE=1024
+    NV_PLANE_TMO_SAT_CORR_ENABLE=0
+    NV_PLANE_BLEND_CTM=0
+    NV_PLANE_DEGAMMA_TF=0 (Default)
+    NV_PLANE_DEGAMMA_MULTIPLIER=4294967296 s31.32=1.000000000
+    NV_PLANE_DEGAMMA_LUT=0
+    NV_PLANE_DEGAMMA_LUT_SIZE=1024
+    COLOR_PIPELINE=0 (Bypass)
+    rotation=1
+  COLOR_PIPELINE: current=0 (Bypass), 5 choices
+  choice 0 (Bypass) [ACTIVE]
+  choice 246 (NVIDIA Full)
+    colorop 246 type=3x4 Matrix
+      TYPE=2 (3x4 Matrix) flags=immutable|enum
+        allowed-values: 0 1 2 3 4
+      BYPASS=1 flags=range
+        allowed-values: 0 1
+      NEXT=251 flags=immutable
+        allowed-values: 4210752250
+      DATA=0 flags=blob
+      colorop 251 type=1D Curve
+        TYPE=0 (1D Curve) flags=immutable|enum
+          allowed-values: 0 1 2 3 4
+        BYPASS=1 flags=range
+          allowed-values: 0 1
+        NEXT=256 flags=immutable
+          allowed-values: 4210752250
+        CURVE_1D_TYPE=2 (PQ 125 EOTF) flags=enum
+          allowed-values: 2
+        colorop 256 type=1D LUT
+          TYPE=1 (1D LUT) flags=immutable|enum
+            allowed-values: 0 1 2 3 4
+          BYPASS=0 flags=range
+            allowed-values: 0 1
+          NEXT=263 flags=immutable
+            allowed-values: 4210752250
+          SIZE=1024 flags=immutable|range
+            allowed-values: 0 4294967295
+          LUT1D_INTERPOLATION=0 (Linear) flags=enum
+            allowed-values: 0
+          DATA=819 flags=blob
+            blob-id=819 bytes=16384
+              hex-prefix=261d0c00261d0c00261d0c000000000028210c0028210c0028210c0000000000...
+              lut32-entries=1024 equal-rgb=yes
+                sample[0]=793894,793894,793894
+                sample[64]=10448824,10448824,10448824
+                sample[256]=204630000,204630000,204630000
+                sample[512]=937378688,937378688,937378688
+                sample[768]=2286118399,2286118399,2286118399
+                sample[960]=3734583807,3734583807,3734583807
+                sample[1023]=4294967039,4294967039,4294967039
+          colorop 263 type=Multiplier
+            TYPE=3 (Multiplier) flags=immutable|enum
+              allowed-values: 0 1 2 3 4
+            BYPASS=0 flags=range
+              allowed-values: 0 1
+            NEXT=268 flags=immutable
+              allowed-values: 4210752250
+            MULTIPLIER=342801743872 flags=range
+              allowed-values: 0 18446744073709551615
+            colorop 268 type=3x4 Matrix
+              TYPE=2 (3x4 Matrix) flags=immutable|enum
+                allowed-values: 0 1 2 3 4
+              BYPASS=0 flags=range
+                allowed-values: 0 1
+              NEXT=273 flags=immutable
+                allowed-values: 4210752250
+              DATA=821 flags=blob
+                blob-id=821 bytes=96
+                  hex-prefix=001928fb0000000000fd1a8400000000c08fbd1100000000e082ea0500000080...
+                  decoded-s31.32-matrix:
+                    +0.981080591679 +0.516036808491 +0.069298729300 -0.023109607399
+                    +0.108494207263 +1.441941022873 +0.015980567783 -0.023109607399
+                    +0.025900086388 +0.139159828424 +1.401355624199 -0.023109607399
+              colorop 273 type=1D Curve
+                TYPE=0 (1D Curve) flags=immutable|enum
+                  allowed-values: 0 1 2 3 4
+                NEXT=277 flags=immutable
+                  allowed-values: 4210752250
+                CURVE_1D_TYPE=3 (PQ 125 Inverse EOTF) flags=enum
+                  allowed-values: 3
+                colorop 277 type=3x4 Matrix
+                  TYPE=2 (3x4 Matrix) flags=immutable|enum
+                    allowed-values: 0 1 2 3 4
+                  BYPASS=1 flags=range
+                    allowed-values: 0 1
+                  NEXT=282 flags=immutable
+                    allowed-values: 4210752250
+                  DATA=0 flags=blob
+                  colorop 282 type=1D LUT
+                    TYPE=1 (1D LUT) flags=immutable|enum
+                      allowed-values: 0 1 2 3 4
+                    BYPASS=0 flags=range
+                      allowed-values: 0 1
+                    NEXT=289 flags=immutable
+                      allowed-values: 4210752250
+                    SIZE=1024 flags=immutable|range
+                      allowed-values: 0 4294967295
+                    LUT1D_INTERPOLATION=0 (Linear) flags=enum
+                      allowed-values: 0
+                    DATA=828 flags=blob
+                      blob-id=828 bytes=16384
+                        hex-prefix=40f8b41d40f8b41d40f8b41d0000000060ffb41d60ffb41d60ffb41d00000000...
+                        lut32-entries=1024 equal-rgb=yes
+                          sample[0]=498399296,498399296,498399296
+                          sample[64]=502815648,502815648,502815648
+                          sample[256]=618139456,618139456,618139456
+                          sample[512]=906149312,906149312,906149312
+                          sample[768]=1229642368,1229642368,1229642368
+                          sample[960]=1504033792,1504033792,1504033792
+                          sample[1023]=1602825216,1602825216,1602825216
+                    colorop 289 type=3x4 Matrix
+                      TYPE=2 (3x4 Matrix) flags=immutable|enum
+                        allowed-values: 0 1 2 3 4
+                      BYPASS=1 flags=range
+                        allowed-values: 0 1
+                      NEXT=294 flags=immutable
+                        allowed-values: 4210752250
+                      DATA=0 flags=blob
+                      colorop 294 type=1D Curve
+                        TYPE=0 (1D Curve) flags=immutable|enum
+                          allowed-values: 0 1 2 3 4
+                        NEXT=298 flags=immutable
+                          allowed-values: 4210752250
+                        CURVE_1D_TYPE=2 (PQ 125 EOTF) flags=enum
+                          allowed-values: 2
+                        colorop 298 type=3x4 Matrix
+                          TYPE=2 (3x4 Matrix) flags=immutable|enum
+                            allowed-values: 0 1 2 3 4
+                          BYPASS=1 flags=range
+                            allowed-values: 0 1
+                          NEXT=0 flags=immutable
+                            allowed-values: 4210752250
+                          DATA=0 flags=blob
+                          next: bypass/end
+  choice 303 (NVIDIA Lite)
+    colorop 303 type=3x4 Matrix
+      TYPE=2 (3x4 Matrix) flags=immutable|enum
+        allowed-values: 0 1 2 3 4
+      BYPASS=1 flags=range
+        allowed-values: 0 1
+      NEXT=308 flags=immutable
+        allowed-values: 4210752250
+      DATA=0 flags=blob
+      colorop 308 type=1D Curve
+        TYPE=0 (1D Curve) flags=immutable|enum
+          allowed-values: 0 1 2 3 4
+        BYPASS=1 flags=range
+          allowed-values: 0 1
+        NEXT=313 flags=immutable
+          allowed-values: 4210752250
+        CURVE_1D_TYPE=2 (PQ 125 EOTF) flags=enum
+          allowed-values: 2
+        colorop 313 type=1D LUT
+          TYPE=1 (1D LUT) flags=immutable|enum
+            allowed-values: 0 1 2 3 4
+          BYPASS=0 flags=range
+            allowed-values: 0 1
+          NEXT=320 flags=immutable
+            allowed-values: 4210752250
+          SIZE=1024 flags=immutable|range
+            allowed-values: 0 4294967295
+          LUT1D_INTERPOLATION=0 (Linear) flags=enum
+            allowed-values: 0
+          DATA=802 flags=blob
+            blob-id=802 bytes=16384
+              hex-prefix=261d0c00261d0c00261d0c000000000028210c0028210c0028210c0000000000...
+              lut32-entries=1024 equal-rgb=yes
+                sample[0]=793894,793894,793894
+                sample[64]=10448824,10448824,10448824
+                sample[256]=204630000,204630000,204630000
+                sample[512]=937378688,937378688,937378688
+                sample[768]=2286118399,2286118399,2286118399
+                sample[960]=3734583807,3734583807,3734583807
+                sample[1023]=4294967039,4294967039,4294967039
+          colorop 320 type=Multiplier
+            TYPE=3 (Multiplier) flags=immutable|enum
+              allowed-values: 0 1 2 3 4
+            BYPASS=0 flags=range
+              allowed-values: 0 1
+            NEXT=325 flags=immutable
+              allowed-values: 4210752250
+            MULTIPLIER=342801743872 flags=range
+              allowed-values: 0 18446744073709551615
+            colorop 325 type=3x4 Matrix
+              TYPE=2 (3x4 Matrix) flags=immutable|enum
+                allowed-values: 0 1 2 3 4
+              BYPASS=0 flags=range
+                allowed-values: 0 1
+              NEXT=0 flags=immutable
+                allowed-values: 4210752250
+              DATA=813 flags=blob
+                blob-id=813 bytes=96
+                  hex-prefix=b19b2400000000006641130000000000f8950200000000000000000000000000...
+                  decoded-s31.32-matrix:
+                    +0.000558596337 +0.000293815043 +0.000039456412 +0.000000000000
+                    +0.000061772997 +0.000820995774 +0.000009098789 +0.000000000000
+                    +0.000014746562 +0.000079233199 +0.000797887798 +0.000000000000
+              next: bypass/end
+  choice 330 (NVIDIA FP Full)
+    colorop 330 type=3x4 Matrix
+      TYPE=2 (3x4 Matrix) flags=immutable|enum
+        allowed-values: 0 1 2 3 4
+      BYPASS=1 flags=range
+        allowed-values: 0 1
+      NEXT=335 flags=immutable
+        allowed-values: 4210752250
+      DATA=0 flags=blob
+      colorop 335 type=1D Curve
+        TYPE=0 (1D Curve) flags=immutable|enum
+          allowed-values: 0 1 2 3 4
+        NEXT=339 flags=immutable
+          allowed-values: 4210752250
+        CURVE_1D_TYPE=3 (PQ 125 Inverse EOTF) flags=enum
+          allowed-values: 3
+        colorop 339 type=3x4 Matrix
+          TYPE=2 (3x4 Matrix) flags=immutable|enum
+            allowed-values: 0 1 2 3 4
+          BYPASS=1 flags=range
+            allowed-values: 0 1
+          NEXT=344 flags=immutable
+            allowed-values: 4210752250
+          DATA=0 flags=blob
+          colorop 344 type=1D LUT
+            TYPE=1 (1D LUT) flags=immutable|enum
+              allowed-values: 0 1 2 3 4
+            BYPASS=1 flags=range
+              allowed-values: 0 1
+            NEXT=351 flags=immutable
+              allowed-values: 4210752250
+            SIZE=1024 flags=immutable|range
+              allowed-values: 0 4294967295
+            LUT1D_INTERPOLATION=0 (Linear) flags=enum
+              allowed-values: 0
+            DATA=0 flags=blob
+            colorop 351 type=3x4 Matrix
+              TYPE=2 (3x4 Matrix) flags=immutable|enum
+                allowed-values: 0 1 2 3 4
+              BYPASS=1 flags=range
+                allowed-values: 0 1
+              NEXT=356 flags=immutable
+                allowed-values: 4210752250
+              DATA=0 flags=blob
+              colorop 356 type=1D Curve
+                TYPE=0 (1D Curve) flags=immutable|enum
+                  allowed-values: 0 1 2 3 4
+                NEXT=360 flags=immutable
+                  allowed-values: 4210752250
+                CURVE_1D_TYPE=2 (PQ 125 EOTF) flags=enum
+                  allowed-values: 2
+                colorop 360 type=3x4 Matrix
+                  TYPE=2 (3x4 Matrix) flags=immutable|enum
+                    allowed-values: 0 1 2 3 4
+                  BYPASS=1 flags=range
+                    allowed-values: 0 1
+                  NEXT=0 flags=immutable
+                    allowed-values: 4210752250
+                  DATA=0 flags=blob
+                  next: bypass/end
+  choice 365 (NVIDIA FP Lite)
+    colorop 365 type=3x4 Matrix
+      TYPE=2 (3x4 Matrix) flags=immutable|enum
+        allowed-values: 0 1 2 3 4
+      BYPASS=1 flags=range
+        allowed-values: 0 1
+      NEXT=0 flags=immutable
+        allowed-values: 4210752250
+      DATA=0 flags=blob
+      next: bypass/end
+
+plane 372 type=Cursor crtc=378 fb=822 possible_crtcs=0x2
+  fb 256x256 format=AR24 modifier=0x0
+    type=2 (Cursor)
+    FB_ID=822
+    IN_FENCE_FD=18446744073709551615
+    CRTC_ID=378
+    CRTC_X=457
+    CRTC_Y=1011
+    CRTC_W=256
+    CRTC_H=256
+    SRC_X=0
+    SRC_Y=0
+    SRC_W=16777216
+    SRC_H=16777216
+    IN_FORMATS=373
+      blob-id=373 bytes=56
+        hex-prefix=0100000000000000010000001800000001000000200000004152323400000000...
+    alpha=65535
+    pixel blend mode=0 (Pre-multiplied)
+  COLOR_PIPELINE: unavailable
+
+plane 379 type=Overlay crtc=0 fb=0 possible_crtcs=0x2
+  COLOR_PIPELINE: current=0 (Bypass), 3 choices
+  choice 0 (Bypass) [ACTIVE]
+  choice 383 (NVIDIA Lite)
+    colorop 383 type=3x4 Matrix
+      TYPE=2 (3x4 Matrix) flags=immutable|enum
+        allowed-values: 0 1 2 3 4
+      BYPASS=1 flags=range
+        allowed-values: 0 1
+      NEXT=388 flags=immutable
+        allowed-values: 4210752250
+      DATA=0 flags=blob
+      colorop 388 type=1D Curve
+        TYPE=0 (1D Curve) flags=immutable|enum
+          allowed-values: 0 1 2 3 4
+        BYPASS=1 flags=range
+          allowed-values: 0 1
+        NEXT=393 flags=immutable
+          allowed-values: 4210752250
+        CURVE_1D_TYPE=2 (PQ 125 EOTF) flags=enum
+          allowed-values: 2
+        colorop 393 type=1D LUT
+          TYPE=1 (1D LUT) flags=immutable|enum
+            allowed-values: 0 1 2 3 4
+          BYPASS=1 flags=range
+            allowed-values: 0 1
+          NEXT=400 flags=immutable
+            allowed-values: 4210752250
+          SIZE=1024 flags=immutable|range
+            allowed-values: 0 4294967295
+          LUT1D_INTERPOLATION=0 (Linear) flags=enum
+            allowed-values: 0
+          DATA=0 flags=blob
+          colorop 400 type=Multiplier
+            TYPE=3 (Multiplier) flags=immutable|enum
+              allowed-values: 0 1 2 3 4
+            BYPASS=1 flags=range
+              allowed-values: 0 1
+            NEXT=405 flags=immutable
+              allowed-values: 4210752250
+            MULTIPLIER=0 flags=range
+              allowed-values: 0 18446744073709551615
+            colorop 405 type=3x4 Matrix
+              TYPE=2 (3x4 Matrix) flags=immutable|enum
+                allowed-values: 0 1 2 3 4
+              BYPASS=1 flags=range
+                allowed-values: 0 1
+              NEXT=0 flags=immutable
+                allowed-values: 4210752250
+              DATA=0 flags=blob
+              next: bypass/end
+  choice 410 (NVIDIA FP Lite)
+    colorop 410 type=3x4 Matrix
+      TYPE=2 (3x4 Matrix) flags=immutable|enum
+        allowed-values: 0 1 2 3 4
+      BYPASS=1 flags=range
+        allowed-values: 0 1
+      NEXT=0 flags=immutable
+        allowed-values: 4210752250
+      DATA=0 flags=blob
+      next: bypass/end
+
+plane 419 type=Primary crtc=0 fb=0 possible_crtcs=0x4
+  COLOR_PIPELINE: current=0 (Bypass), 5 choices
+  choice 0 (Bypass) [ACTIVE]
+  choice 423 (NVIDIA Full)
+    colorop 423 type=3x4 Matrix
+      TYPE=2 (3x4 Matrix) flags=immutable|enum
+        allowed-values: 0 1 2 3 4
+      BYPASS=1 flags=range
+        allowed-values: 0 1
+      NEXT=428 flags=immutable
+        allowed-values: 4210752250
+      DATA=0 flags=blob
+      colorop 428 type=1D Curve
+        TYPE=0 (1D Curve) flags=immutable|enum
+          allowed-values: 0 1 2 3 4
+        BYPASS=1 flags=range
+          allowed-values: 0 1
+        NEXT=433 flags=immutable
+          allowed-values: 4210752250
+        CURVE_1D_TYPE=2 (PQ 125 EOTF) flags=enum
+          allowed-values: 2
+        colorop 433 type=1D LUT
+          TYPE=1 (1D LUT) flags=immutable|enum
+            allowed-values: 0 1 2 3 4
+          BYPASS=1 flags=range
+            allowed-values: 0 1
+          NEXT=440 flags=immutable
+            allowed-values: 4210752250
+          SIZE=1024 flags=immutable|range
+            allowed-values: 0 4294967295
+          LUT1D_INTERPOLATION=0 (Linear) flags=enum
+            allowed-values: 0
+          DATA=0 flags=blob
+          colorop 440 type=Multiplier
+            TYPE=3 (Multiplier) flags=immutable|enum
+              allowed-values: 0 1 2 3 4
+            BYPASS=1 flags=range
+              allowed-values: 0 1
+            NEXT=445 flags=immutable
+              allowed-values: 4210752250
+            MULTIPLIER=0 flags=range
+              allowed-values: 0 18446744073709551615
+            colorop 445 type=3x4 Matrix
+              TYPE=2 (3x4 Matrix) flags=immutable|enum
+                allowed-values: 0 1 2 3 4
+              BYPASS=1 flags=range
+                allowed-values: 0 1
+              NEXT=450 flags=immutable
+                allowed-values: 4210752250
+              DATA=0 flags=blob
+              colorop 450 type=1D Curve
+                TYPE=0 (1D Curve) flags=immutable|enum
+                  allowed-values: 0 1 2 3 4
+                NEXT=454 flags=immutable
+                  allowed-values: 4210752250
+                CURVE_1D_TYPE=3 (PQ 125 Inverse EOTF) flags=enum
+                  allowed-values: 3
+                colorop 454 type=3x4 Matrix
+                  TYPE=2 (3x4 Matrix) flags=immutable|enum
+                    allowed-values: 0 1 2 3 4
+                  BYPASS=1 flags=range
+                    allowed-values: 0 1
+                  NEXT=459 flags=immutable
+                    allowed-values: 4210752250
+                  DATA=0 flags=blob
+                  colorop 459 type=1D LUT
+                    TYPE=1 (1D LUT) flags=immutable|enum
+                      allowed-values: 0 1 2 3 4
+                    BYPASS=1 flags=range
+                      allowed-values: 0 1
+                    NEXT=466 flags=immutable
+                      allowed-values: 4210752250
+                    SIZE=1024 flags=immutable|range
+                      allowed-values: 0 4294967295
+                    LUT1D_INTERPOLATION=0 (Linear) flags=enum
+                      allowed-values: 0
+                    DATA=0 flags=blob
+                    colorop 466 type=3x4 Matrix
+                      TYPE=2 (3x4 Matrix) flags=immutable|enum
+                        allowed-values: 0 1 2 3 4
+                      BYPASS=1 flags=range
+                        allowed-values: 0 1
+                      NEXT=471 flags=immutable
+                        allowed-values: 4210752250
+                      DATA=0 flags=blob
+                      colorop 471 type=1D Curve
+                        TYPE=0 (1D Curve) flags=immutable|enum
+                          allowed-values: 0 1 2 3 4
+                        NEXT=475 flags=immutable
+                          allowed-values: 4210752250
+                        CURVE_1D_TYPE=2 (PQ 125 EOTF) flags=enum
+                          allowed-values: 2
+                        colorop 475 type=3x4 Matrix
+                          TYPE=2 (3x4 Matrix) flags=immutable|enum
+                            allowed-values: 0 1 2 3 4
+                          BYPASS=1 flags=range
+                            allowed-values: 0 1
+                          NEXT=0 flags=immutable
+                            allowed-values: 4210752250
+                          DATA=0 flags=blob
+                          next: bypass/end
+  choice 480 (NVIDIA Lite)
+    colorop 480 type=3x4 Matrix
+      TYPE=2 (3x4 Matrix) flags=immutable|enum
+        allowed-values: 0 1 2 3 4
+      BYPASS=1 flags=range
+        allowed-values: 0 1
+      NEXT=485 flags=immutable
+        allowed-values: 4210752250
+      DATA=0 flags=blob
+      colorop 485 type=1D Curve
+        TYPE=0 (1D Curve) flags=immutable|enum
+          allowed-values: 0 1 2 3 4
+        BYPASS=1 flags=range
+          allowed-values: 0 1
+        NEXT=490 flags=immutable
+          allowed-values: 4210752250
+        CURVE_1D_TYPE=2 (PQ 125 EOTF) flags=enum
+          allowed-values: 2
+        colorop 490 type=1D LUT
+          TYPE=1 (1D LUT) flags=immutable|enum
+            allowed-values: 0 1 2 3 4
+          BYPASS=1 flags=range
+            allowed-values: 0 1
+          NEXT=497 flags=immutable
+            allowed-values: 4210752250
+          SIZE=1024 flags=immutable|range
+            allowed-values: 0 4294967295
+          LUT1D_INTERPOLATION=0 (Linear) flags=enum
+            allowed-values: 0
+          DATA=0 flags=blob
+          colorop 497 type=Multiplier
+            TYPE=3 (Multiplier) flags=immutable|enum
+              allowed-values: 0 1 2 3 4
+            BYPASS=1 flags=range
+              allowed-values: 0 1
+            NEXT=502 flags=immutable
+              allowed-values: 4210752250
+            MULTIPLIER=0 flags=range
+              allowed-values: 0 18446744073709551615
+            colorop 502 type=3x4 Matrix
+              TYPE=2 (3x4 Matrix) flags=immutable|enum
+                allowed-values: 0 1 2 3 4
+              BYPASS=1 flags=range
+                allowed-values: 0 1
+              NEXT=0 flags=immutable
+                allowed-values: 4210752250
+              DATA=0 flags=blob
+              next: bypass/end
+  choice 507 (NVIDIA FP Full)
+    colorop 507 type=3x4 Matrix
+      TYPE=2 (3x4 Matrix) flags=immutable|enum
+        allowed-values: 0 1 2 3 4
+      BYPASS=1 flags=range
+        allowed-values: 0 1
+      NEXT=512 flags=immutable
+        allowed-values: 4210752250
+      DATA=0 flags=blob
+      colorop 512 type=1D Curve
+        TYPE=0 (1D Curve) flags=immutable|enum
+          allowed-values: 0 1 2 3 4
+        NEXT=516 flags=immutable
+          allowed-values: 4210752250
+        CURVE_1D_TYPE=3 (PQ 125 Inverse EOTF) flags=enum
+          allowed-values: 3
+        colorop 516 type=3x4 Matrix
+          TYPE=2 (3x4 Matrix) flags=immutable|enum
+            allowed-values: 0 1 2 3 4
+          BYPASS=1 flags=range
+            allowed-values: 0 1
+          NEXT=521 flags=immutable
+            allowed-values: 4210752250
+          DATA=0 flags=blob
+          colorop 521 type=1D LUT
+            TYPE=1 (1D LUT) flags=immutable|enum
+              allowed-values: 0 1 2 3 4
+            BYPASS=1 flags=range
+              allowed-values: 0 1
+            NEXT=528 flags=immutable
+              allowed-values: 4210752250
+            SIZE=1024 flags=immutable|range
+              allowed-values: 0 4294967295
+            LUT1D_INTERPOLATION=0 (Linear) flags=enum
+              allowed-values: 0
+            DATA=0 flags=blob
+            colorop 528 type=3x4 Matrix
+              TYPE=2 (3x4 Matrix) flags=immutable|enum
+                allowed-values: 0 1 2 3 4
+              BYPASS=1 flags=range
+                allowed-values: 0 1
+              NEXT=533 flags=immutable
+                allowed-values: 4210752250
+              DATA=0 flags=blob
+              colorop 533 type=1D Curve
+                TYPE=0 (1D Curve) flags=immutable|enum
+                  allowed-values: 0 1 2 3 4
+                NEXT=537 flags=immutable
+                  allowed-values: 4210752250
+                CURVE_1D_TYPE=2 (PQ 125 EOTF) flags=enum
+                  allowed-values: 2
+                colorop 537 type=3x4 Matrix
+                  TYPE=2 (3x4 Matrix) flags=immutable|enum
+                    allowed-values: 0 1 2 3 4
+                  BYPASS=1 flags=range
+                    allowed-values: 0 1
+                  NEXT=0 flags=immutable
+                    allowed-values: 4210752250
+                  DATA=0 flags=blob
+                  next: bypass/end
+  choice 542 (NVIDIA FP Lite)
+    colorop 542 type=3x4 Matrix
+      TYPE=2 (3x4 Matrix) flags=immutable|enum
+        allowed-values: 0 1 2 3 4
+      BYPASS=1 flags=range
+        allowed-values: 0 1
+      NEXT=0 flags=immutable
+        allowed-values: 4210752250
+      DATA=0 flags=blob
+      next: bypass/end
+
+plane 549 type=Cursor crtc=0 fb=0 possible_crtcs=0x4
+  COLOR_PIPELINE: unavailable
+
+plane 556 type=Overlay crtc=0 fb=0 possible_crtcs=0x4
+  COLOR_PIPELINE: current=0 (Bypass), 3 choices
+  choice 0 (Bypass) [ACTIVE]
+  choice 560 (NVIDIA Lite)
+    colorop 560 type=3x4 Matrix
+      TYPE=2 (3x4 Matrix) flags=immutable|enum
+        allowed-values: 0 1 2 3 4
+      BYPASS=1 flags=range
+        allowed-values: 0 1
+      NEXT=565 flags=immutable
+        allowed-values: 4210752250
+      DATA=0 flags=blob
+      colorop 565 type=1D Curve
+        TYPE=0 (1D Curve) flags=immutable|enum
+          allowed-values: 0 1 2 3 4
+        BYPASS=1 flags=range
+          allowed-values: 0 1
+        NEXT=570 flags=immutable
+          allowed-values: 4210752250
+        CURVE_1D_TYPE=2 (PQ 125 EOTF) flags=enum
+          allowed-values: 2
+        colorop 570 type=1D LUT
+          TYPE=1 (1D LUT) flags=immutable|enum
+            allowed-values: 0 1 2 3 4
+          BYPASS=1 flags=range
+            allowed-values: 0 1
+          NEXT=577 flags=immutable
+            allowed-values: 4210752250
+          SIZE=1024 flags=immutable|range
+            allowed-values: 0 4294967295
+          LUT1D_INTERPOLATION=0 (Linear) flags=enum
+            allowed-values: 0
+          DATA=0 flags=blob
+          colorop 577 type=Multiplier
+            TYPE=3 (Multiplier) flags=immutable|enum
+              allowed-values: 0 1 2 3 4
+            BYPASS=1 flags=range
+              allowed-values: 0 1
+            NEXT=582 flags=immutable
+              allowed-values: 4210752250
+            MULTIPLIER=0 flags=range
+              allowed-values: 0 18446744073709551615
+            colorop 582 type=3x4 Matrix
+              TYPE=2 (3x4 Matrix) flags=immutable|enum
+                allowed-values: 0 1 2 3 4
+              BYPASS=1 flags=range
+                allowed-values: 0 1
+              NEXT=0 flags=immutable
+                allowed-values: 4210752250
+              DATA=0 flags=blob
+              next: bypass/end
+  choice 587 (NVIDIA FP Lite)
+    colorop 587 type=3x4 Matrix
+      TYPE=2 (3x4 Matrix) flags=immutable|enum
+        allowed-values: 0 1 2 3 4
+      BYPASS=1 flags=range
+        allowed-values: 0 1
+      NEXT=0 flags=immutable
+        allowed-values: 4210752250
+      DATA=0 flags=blob
+      next: bypass/end
+
+plane 596 type=Primary crtc=0 fb=0 possible_crtcs=0x8
+  COLOR_PIPELINE: current=0 (Bypass), 5 choices
+  choice 0 (Bypass) [ACTIVE]
+  choice 600 (NVIDIA Full)
+    colorop 600 type=3x4 Matrix
+      TYPE=2 (3x4 Matrix) flags=immutable|enum
+        allowed-values: 0 1 2 3 4
+      BYPASS=1 flags=range
+        allowed-values: 0 1
+      NEXT=605 flags=immutable
+        allowed-values: 4210752250
+      DATA=0 flags=blob
+      colorop 605 type=1D Curve
+        TYPE=0 (1D Curve) flags=immutable|enum
+          allowed-values: 0 1 2 3 4
+        BYPASS=1 flags=range
+          allowed-values: 0 1
+        NEXT=610 flags=immutable
+          allowed-values: 4210752250
+        CURVE_1D_TYPE=2 (PQ 125 EOTF) flags=enum
+          allowed-values: 2
+        colorop 610 type=1D LUT
+          TYPE=1 (1D LUT) flags=immutable|enum
+            allowed-values: 0 1 2 3 4
+          BYPASS=1 flags=range
+            allowed-values: 0 1
+          NEXT=617 flags=immutable
+            allowed-values: 4210752250
+          SIZE=1024 flags=immutable|range
+            allowed-values: 0 4294967295
+          LUT1D_INTERPOLATION=0 (Linear) flags=enum
+            allowed-values: 0
+          DATA=0 flags=blob
+          colorop 617 type=Multiplier
+            TYPE=3 (Multiplier) flags=immutable|enum
+              allowed-values: 0 1 2 3 4
+            BYPASS=1 flags=range
+              allowed-values: 0 1
+            NEXT=622 flags=immutable
+              allowed-values: 4210752250
+            MULTIPLIER=0 flags=range
+              allowed-values: 0 18446744073709551615
+            colorop 622 type=3x4 Matrix
+              TYPE=2 (3x4 Matrix) flags=immutable|enum
+                allowed-values: 0 1 2 3 4
+              BYPASS=1 flags=range
+                allowed-values: 0 1
+              NEXT=627 flags=immutable
+                allowed-values: 4210752250
+              DATA=0 flags=blob
+              colorop 627 type=1D Curve
+                TYPE=0 (1D Curve) flags=immutable|enum
+                  allowed-values: 0 1 2 3 4
+                NEXT=631 flags=immutable
+                  allowed-values: 4210752250
+                CURVE_1D_TYPE=3 (PQ 125 Inverse EOTF) flags=enum
+                  allowed-values: 3
+                colorop 631 type=3x4 Matrix
+                  TYPE=2 (3x4 Matrix) flags=immutable|enum
+                    allowed-values: 0 1 2 3 4
+                  BYPASS=1 flags=range
+                    allowed-values: 0 1
+                  NEXT=636 flags=immutable
+                    allowed-values: 4210752250
+                  DATA=0 flags=blob
+                  colorop 636 type=1D LUT
+                    TYPE=1 (1D LUT) flags=immutable|enum
+                      allowed-values: 0 1 2 3 4
+                    BYPASS=1 flags=range
+                      allowed-values: 0 1
+                    NEXT=643 flags=immutable
+                      allowed-values: 4210752250
+                    SIZE=1024 flags=immutable|range
+                      allowed-values: 0 4294967295
+                    LUT1D_INTERPOLATION=0 (Linear) flags=enum
+                      allowed-values: 0
+                    DATA=0 flags=blob
+                    colorop 643 type=3x4 Matrix
+                      TYPE=2 (3x4 Matrix) flags=immutable|enum
+                        allowed-values: 0 1 2 3 4
+                      BYPASS=1 flags=range
+                        allowed-values: 0 1
+                      NEXT=648 flags=immutable
+                        allowed-values: 4210752250
+                      DATA=0 flags=blob
+                      colorop 648 type=1D Curve
+                        TYPE=0 (1D Curve) flags=immutable|enum
+                          allowed-values: 0 1 2 3 4
+                        NEXT=652 flags=immutable
+                          allowed-values: 4210752250
+                        CURVE_1D_TYPE=2 (PQ 125 EOTF) flags=enum
+                          allowed-values: 2
+                        colorop 652 type=3x4 Matrix
+                          TYPE=2 (3x4 Matrix) flags=immutable|enum
+                            allowed-values: 0 1 2 3 4
+                          BYPASS=1 flags=range
+                            allowed-values: 0 1
+                          NEXT=0 flags=immutable
+                            allowed-values: 4210752250
+                          DATA=0 flags=blob
+                          next: bypass/end
+  choice 657 (NVIDIA Lite)
+    colorop 657 type=3x4 Matrix
+      TYPE=2 (3x4 Matrix) flags=immutable|enum
+        allowed-values: 0 1 2 3 4
+      BYPASS=1 flags=range
+        allowed-values: 0 1
+      NEXT=662 flags=immutable
+        allowed-values: 4210752250
+      DATA=0 flags=blob
+      colorop 662 type=1D Curve
+        TYPE=0 (1D Curve) flags=immutable|enum
+          allowed-values: 0 1 2 3 4
+        BYPASS=1 flags=range
+          allowed-values: 0 1
+        NEXT=667 flags=immutable
+          allowed-values: 4210752250
+        CURVE_1D_TYPE=2 (PQ 125 EOTF) flags=enum
+          allowed-values: 2
+        colorop 667 type=1D LUT
+          TYPE=1 (1D LUT) flags=immutable|enum
+            allowed-values: 0 1 2 3 4
+          BYPASS=1 flags=range
+            allowed-values: 0 1
+          NEXT=674 flags=immutable
+            allowed-values: 4210752250
+          SIZE=1024 flags=immutable|range
+            allowed-values: 0 4294967295
+          LUT1D_INTERPOLATION=0 (Linear) flags=enum
+            allowed-values: 0
+          DATA=0 flags=blob
+          colorop 674 type=Multiplier
+            TYPE=3 (Multiplier) flags=immutable|enum
+              allowed-values: 0 1 2 3 4
+            BYPASS=1 flags=range
+              allowed-values: 0 1
+            NEXT=679 flags=immutable
+              allowed-values: 4210752250
+            MULTIPLIER=0 flags=range
+              allowed-values: 0 18446744073709551615
+            colorop 679 type=3x4 Matrix
+              TYPE=2 (3x4 Matrix) flags=immutable|enum
+                allowed-values: 0 1 2 3 4
+              BYPASS=1 flags=range
+                allowed-values: 0 1
+              NEXT=0 flags=immutable
+                allowed-values: 4210752250
+              DATA=0 flags=blob
+              next: bypass/end
+  choice 684 (NVIDIA FP Full)
+    colorop 684 type=3x4 Matrix
+      TYPE=2 (3x4 Matrix) flags=immutable|enum
+        allowed-values: 0 1 2 3 4
+      BYPASS=1 flags=range
+        allowed-values: 0 1
+      NEXT=689 flags=immutable
+        allowed-values: 4210752250
+      DATA=0 flags=blob
+      colorop 689 type=1D Curve
+        TYPE=0 (1D Curve) flags=immutable|enum
+          allowed-values: 0 1 2 3 4
+        NEXT=693 flags=immutable
+          allowed-values: 4210752250
+        CURVE_1D_TYPE=3 (PQ 125 Inverse EOTF) flags=enum
+          allowed-values: 3
+        colorop 693 type=3x4 Matrix
+          TYPE=2 (3x4 Matrix) flags=immutable|enum
+            allowed-values: 0 1 2 3 4
+          BYPASS=1 flags=range
+            allowed-values: 0 1
+          NEXT=698 flags=immutable
+            allowed-values: 4210752250
+          DATA=0 flags=blob
+          colorop 698 type=1D LUT
+            TYPE=1 (1D LUT) flags=immutable|enum
+              allowed-values: 0 1 2 3 4
+            BYPASS=1 flags=range
+              allowed-values: 0 1
+            NEXT=705 flags=immutable
+              allowed-values: 4210752250
+            SIZE=1024 flags=immutable|range
+              allowed-values: 0 4294967295
+            LUT1D_INTERPOLATION=0 (Linear) flags=enum
+              allowed-values: 0
+            DATA=0 flags=blob
+            colorop 705 type=3x4 Matrix
+              TYPE=2 (3x4 Matrix) flags=immutable|enum
+                allowed-values: 0 1 2 3 4
+              BYPASS=1 flags=range
+                allowed-values: 0 1
+              NEXT=710 flags=immutable
+                allowed-values: 4210752250
+              DATA=0 flags=blob
+              colorop 710 type=1D Curve
+                TYPE=0 (1D Curve) flags=immutable|enum
+                  allowed-values: 0 1 2 3 4
+                NEXT=714 flags=immutable
+                  allowed-values: 4210752250
+                CURVE_1D_TYPE=2 (PQ 125 EOTF) flags=enum
+                  allowed-values: 2
+                colorop 714 type=3x4 Matrix
+                  TYPE=2 (3x4 Matrix) flags=immutable|enum
+                    allowed-values: 0 1 2 3 4
+                  BYPASS=1 flags=range
+                    allowed-values: 0 1
+                  NEXT=0 flags=immutable
+                    allowed-values: 4210752250
+                  DATA=0 flags=blob
+                  next: bypass/end
+  choice 719 (NVIDIA FP Lite)
+    colorop 719 type=3x4 Matrix
+      TYPE=2 (3x4 Matrix) flags=immutable|enum
+        allowed-values: 0 1 2 3 4
+      BYPASS=1 flags=range
+        allowed-values: 0 1
+      NEXT=0 flags=immutable
+        allowed-values: 4210752250
+      DATA=0 flags=blob
+      next: bypass/end
+
+plane 726 type=Cursor crtc=0 fb=0 possible_crtcs=0x8
+  COLOR_PIPELINE: unavailable
+
+plane 733 type=Overlay crtc=0 fb=0 possible_crtcs=0x8
+  COLOR_PIPELINE: current=0 (Bypass), 3 choices
+  choice 0 (Bypass) [ACTIVE]
+  choice 737 (NVIDIA Lite)
+    colorop 737 type=3x4 Matrix
+      TYPE=2 (3x4 Matrix) flags=immutable|enum
+        allowed-values: 0 1 2 3 4
+      BYPASS=1 flags=range
+        allowed-values: 0 1
+      NEXT=742 flags=immutable
+        allowed-values: 4210752250
+      DATA=0 flags=blob
+      colorop 742 type=1D Curve
+        TYPE=0 (1D Curve) flags=immutable|enum
+          allowed-values: 0 1 2 3 4
+        BYPASS=1 flags=range
+          allowed-values: 0 1
+        NEXT=747 flags=immutable
+          allowed-values: 4210752250
+        CURVE_1D_TYPE=2 (PQ 125 EOTF) flags=enum
+          allowed-values: 2
+        colorop 747 type=1D LUT
+          TYPE=1 (1D LUT) flags=immutable|enum
+            allowed-values: 0 1 2 3 4
+          BYPASS=1 flags=range
+            allowed-values: 0 1
+          NEXT=754 flags=immutable
+            allowed-values: 4210752250
+          SIZE=1024 flags=immutable|range
+            allowed-values: 0 4294967295
+          LUT1D_INTERPOLATION=0 (Linear) flags=enum
+            allowed-values: 0
+          DATA=0 flags=blob
+          colorop 754 type=Multiplier
+            TYPE=3 (Multiplier) flags=immutable|enum
+              allowed-values: 0 1 2 3 4
+            BYPASS=1 flags=range
+              allowed-values: 0 1
+            NEXT=759 flags=immutable
+              allowed-values: 4210752250
+            MULTIPLIER=0 flags=range
+              allowed-values: 0 18446744073709551615
+            colorop 759 type=3x4 Matrix
+              TYPE=2 (3x4 Matrix) flags=immutable|enum
+                allowed-values: 0 1 2 3 4
+              BYPASS=1 flags=range
+                allowed-values: 0 1
+              NEXT=0 flags=immutable
+                allowed-values: 4210752250
+              DATA=0 flags=blob
+              next: bypass/end
+  choice 764 (NVIDIA FP Lite)
+    colorop 764 type=3x4 Matrix
+      TYPE=2 (3x4 Matrix) flags=immutable|enum
+        allowed-values: 0 1 2 3 4
+      BYPASS=1 flags=range
+        allowed-values: 0 1
+      NEXT=0 flags=immutable
+        allowed-values: 4210752250
+      DATA=0 flags=blob
+      next: bypass/end
+
+crtc 201
+  ACTIVE=1
+  MODE_ID=826
+    blob-id=826 bytes=68
+      hex-prefix=60952300000f300f500fa00f00007008730878087d090000f000000009000000...
+  OUT_FENCE_PTR=0
+  VRR_ENABLED=0
+  PASSIVE_VRR_DISABLED=0
+  NV_CRTC_REGAMMA_TF=0 (Default)
+  NV_CRTC_REGAMMA_DIVISOR=4294967296 s31.32=1.000000000
+  NV_CRTC_REGAMMA_LUT=812
+    blob-id=812 bytes=8192
+      lut16-entries=1024 equal-rgb=yes
+        sample[0]=0,0,0
+        sample[32]=5429,5429,5429
+        sample[64]=9612,9612,9612
+        sample[96]=12877,12877,12877
+        sample[128]=15579,15579,15579
+        sample[160]=17894,17894,17894
+        sample[192]=19923,19923,19923
+        sample[224]=21732,21732,21732
+        sample[256]=23365,23365,23365
+        sample[288]=24854,24854,24854
+        sample[320]=26223,26223,26223
+        sample[352]=27490,27490,27490
+        sample[384]=28669,28669,28669
+        sample[416]=29772,29772,29772
+        sample[448]=30808,30808,30808
+        sample[480]=31784,31784,31784
+        sample[512]=32707,32707,32707
+        sample[544]=33583,33583,33583
+        sample[576]=34416,34416,34416
+        sample[608]=35210,35210,35210
+        sample[640]=35969,35969,35969
+        sample[672]=36695,36695,36695
+        sample[704]=37390,37390,37390
+        sample[736]=38059,38059,38059
+        sample[768]=38702,38702,38702
+        sample[800]=39321,39321,39321
+        sample[832]=39918,39918,39918
+        sample[864]=40494,40494,40494
+        sample[896]=41051,41051,41051
+        sample[928]=41590,41590,41590
+        sample[960]=42112,42112,42112
+        sample[992]=42619,42619,42619
+        sample[1023]=43095,43095,43095
+  NV_CRTC_REGAMMA_LUT_SIZE=1024
+  DEGAMMA_LUT=0
+  DEGAMMA_LUT_SIZE=1024
+  CTM=0
+  GAMMA_LUT=0
+  GAMMA_LUT_SIZE=1024
+
+crtc 378
+  ACTIVE=1
+  MODE_ID=815
+    blob-id=815 bytes=68
+      hex-prefix=da2302008007b007d0072008000038043b044004640400003c00000009000000...
+  OUT_FENCE_PTR=0
+  VRR_ENABLED=0
+  PASSIVE_VRR_DISABLED=0
+  NV_CRTC_REGAMMA_TF=0 (Default)
+  NV_CRTC_REGAMMA_DIVISOR=4294967296 s31.32=1.000000000
+  NV_CRTC_REGAMMA_LUT=810
+    blob-id=810 bytes=8192
+      lut16-entries=1024 equal-rgb=yes
+        sample[0]=0,0,0
+        sample[32]=5211,5211,5211
+        sample[64]=9285,9285,9285
+        sample[96]=12479,12479,12479
+        sample[128]=15130,15130,15130
+        sample[160]=17407,17407,17407
+        sample[192]=19406,19406,19406
+        sample[224]=21190,21190,21190
+        sample[256]=22802,22802,22802
+        sample[288]=24274,24274,24274
+        sample[320]=25628,25628,25628
+        sample[352]=26882,26882,26882
+        sample[384]=28050,28050,28050
+        sample[416]=29143,29143,29143
+        sample[448]=30170,30170,30170
+        sample[480]=31139,31139,31139
+        sample[512]=32056,32056,32056
+        sample[544]=32925,32925,32925
+        sample[576]=33753,33753,33753
+        sample[608]=34542,34542,34542
+        sample[640]=35296,35296,35296
+        sample[672]=36018,36018,36018
+        sample[704]=36710,36710,36710
+        sample[736]=37375,37375,37375
+        sample[768]=38015,38015,38015
+        sample[800]=38631,38631,38631
+        sample[832]=39225,39225,39225
+        sample[864]=39800,39800,39800
+        sample[896]=40355,40355,40355
+        sample[928]=40892,40892,40892
+        sample[960]=41412,41412,41412
+        sample[992]=41917,41917,41917
+        sample[1023]=42391,42391,42391
+  NV_CRTC_REGAMMA_LUT_SIZE=1024
+  DEGAMMA_LUT=0
+  DEGAMMA_LUT_SIZE=1024
+  CTM=0
+  GAMMA_LUT=0
+  GAMMA_LUT_SIZE=1024
+
+crtc 555
+  ACTIVE=0
+  MODE_ID=0
+  OUT_FENCE_PTR=0
+  VRR_ENABLED=0
+  PASSIVE_VRR_DISABLED=0
+  NV_CRTC_REGAMMA_TF=0 (Default)
+  NV_CRTC_REGAMMA_DIVISOR=4294967296 s31.32=1.000000000
+  NV_CRTC_REGAMMA_LUT=0
+  NV_CRTC_REGAMMA_LUT_SIZE=1024
+  DEGAMMA_LUT=0
+  DEGAMMA_LUT_SIZE=1024
+  CTM=0
+  GAMMA_LUT=0
+  GAMMA_LUT_SIZE=1024
+
+crtc 732
+  ACTIVE=0
+  MODE_ID=0
+  OUT_FENCE_PTR=0
+  VRR_ENABLED=0
+  PASSIVE_VRR_DISABLED=0
+  NV_CRTC_REGAMMA_TF=0 (Default)
+  NV_CRTC_REGAMMA_DIVISOR=4294967296 s31.32=1.000000000
+  NV_CRTC_REGAMMA_LUT=0
+  NV_CRTC_REGAMMA_LUT_SIZE=1024
+  DEGAMMA_LUT=0
+  DEGAMMA_LUT_SIZE=1024
+  CTM=0
+  GAMMA_LUT=0
+  GAMMA_LUT_SIZE=1024
+
+non-bypass plane pipeline choices: 24
+planes with an active non-bypass pipeline: 0

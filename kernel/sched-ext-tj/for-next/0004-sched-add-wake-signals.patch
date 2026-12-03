@@ -372,7 +372,7 @@ index 000000000000..1d9f1b7e8e02
 +
 +#endif
 diff --git a/kernel/sched/core.c b/kernel/sched/core.c
-index 04b62c16fa8c..5347ae1d639d 100644
+index f7a452123ef5..04dc6f446b50 100644
 --- a/kernel/sched/core.c
 +++ b/kernel/sched/core.c
 @@ -39,6 +39,7 @@
@@ -406,7 +406,7 @@ index 04b62c16fa8c..5347ae1d639d 100644
  int wake_up_state(struct task_struct *p, unsigned int state)
  {
  	return try_to_wake_up(p, state, 0);
-@@ -7670,7 +7680,7 @@ asmlinkage __visible void __sched preempt_schedule_irq(void)
+@@ -7673,7 +7683,7 @@ asmlinkage __visible void __sched preempt_schedule_irq(void)
  int default_wake_function(wait_queue_entry_t *curr, unsigned mode, int wake_flags,
  			  void *key)
  {
@@ -416,7 +416,7 @@ index 04b62c16fa8c..5347ae1d639d 100644
  }
  EXPORT_SYMBOL(default_wake_function);
 diff --git a/kernel/sched/ext/ext.c b/kernel/sched/ext/ext.c
-index c363418dcbbc..5fe14a9c96e8 100644
+index 0ab95e82b05b..69d0b9263c4a 100644
 --- a/kernel/sched/ext/ext.c
 +++ b/kernel/sched/ext/ext.c
 @@ -12,6 +12,7 @@
@@ -445,7 +445,7 @@ index c363418dcbbc..5fe14a9c96e8 100644
  DEFINE_PERCPU_RWSEM(scx_fork_rwsem);
  static atomic_t scx_enable_state_var = ATOMIC_INIT(SCX_DISABLED);
  static DEFINE_RAW_SPINLOCK(scx_bypass_lock);
-@@ -3562,6 +3574,8 @@ static void scx_start_task_running(struct rq *rq, struct task_struct *p)
+@@ -3616,6 +3628,8 @@ static void scx_start_task_running(struct rq *rq, struct task_struct *p)
  
  	if (SCX_HAS_OP(sch, running))
  		SCX_CALL_OP_TASK(sch, running, rq, p);
@@ -454,7 +454,7 @@ index c363418dcbbc..5fe14a9c96e8 100644
  
  	p->scx.flags |= SCX_TASK_RUN_TRACKED;
  }
-@@ -4596,6 +4610,7 @@ int __scx_init_task(struct scx_sched *sch, struct task_struct *p,
+@@ -4657,6 +4671,7 @@ int __scx_init_task(struct scx_sched *sch, struct task_struct *p,
  	int ret;
  
  	p->scx.disallow = false;
@@ -462,7 +462,7 @@ index c363418dcbbc..5fe14a9c96e8 100644
  
  	if (SCX_HAS_OP(sch, init_task)) {
  		struct scx_init_task_args args = {
-@@ -7669,6 +7684,7 @@ static void scx_root_disable(struct scx_sched *sch)
+@@ -7742,6 +7757,7 @@ static void scx_root_disable(struct scx_sched *sch)
  
  	/* no task is on scx, turn off all the switches and flush in-progress calls */
  	static_branch_disable(&__scx_enabled);
@@ -470,7 +470,7 @@ index c363418dcbbc..5fe14a9c96e8 100644
  	static_branch_disable(&__scx_is_cid_type);
  	if (sch->ops.flags & SCX_OPS_TID_TO_TASK)
  		static_branch_disable(&__scx_tid_to_task_enabled);
-@@ -8623,6 +8639,12 @@ int scx_validate_ops(struct scx_sched *sch, const struct sched_ext_ops *ops)
+@@ -8703,6 +8719,12 @@ int scx_validate_ops(struct scx_sched *sch, const struct sched_ext_ops *ops)
  	 * may set it to declare a dependency; reject if the root hasn't
  	 * enabled it.
  	 */
@@ -483,16 +483,16 @@ index c363418dcbbc..5fe14a9c96e8 100644
  	if ((ops->flags & SCX_OPS_TID_TO_TASK) && scx_parent(sch) &&
  	    !(sch->ancestors[0]->ops.flags & SCX_OPS_TID_TO_TASK)) {
  		scx_error(sch, "SCX_OPS_TID_TO_TASK requires root scheduler to enable it");
-@@ -8993,6 +9015,8 @@ static void scx_root_enable_workfn(struct kthread_work *work)
+@@ -9073,6 +9095,8 @@ static void scx_root_enable_workfn(struct kthread_work *work)
  	 */
- 	WRITE_ONCE(scx_switching_all, !(ops->flags & SCX_OPS_SWITCH_PARTIAL));
+ 	WARN_ON_ONCE(scx_task_switch_enabled);
  	static_branch_enable(&__scx_enabled);
 +	if (ops->flags & SCX_OPS_WAKE_SIGNAL)
 +		static_branch_enable(&scx_wake_signal_enabled);
- 
- 	/*
- 	 * We're fully committed and can't fail. The task READY -> ENABLED
-@@ -11699,6 +11723,49 @@ __bpf_kfunc s32 scx_bpf_cidperf_set(s32 cid, u32 perf,
+ 	WRITE_ONCE(scx_switching_all, !(ops->flags & SCX_OPS_SWITCH_PARTIAL));
+ 	/* pairs with smp_load_acquire() in task_should_scx() */
+ 	smp_store_release(&scx_task_switch_enabled, true);
+@@ -11832,6 +11856,49 @@ __bpf_kfunc s32 scx_bpf_cidperf_set(s32 cid, u32 perf,
  	return scx_cpuperf_set(sch, cpu, perf);
  }
  
@@ -542,7 +542,7 @@ index c363418dcbbc..5fe14a9c96e8 100644
  /**
   * scx_bpf_nr_node_ids - Return the number of possible node IDs
   *
-@@ -12139,6 +12206,8 @@ __bpf_kfunc u32 scx_bpf_cgroup_nr_cpus(struct cgroup *cgrp)
+@@ -12268,6 +12335,8 @@ __bpf_kfunc u32 scx_bpf_cgroup_nr_cpus(struct cgroup *cgrp)
  __bpf_kfunc_end_defs();
  
  BTF_KFUNCS_START(scx_kfunc_ids_any)
@@ -581,10 +581,10 @@ index d32bc01071b0..f02a9006cbb5 100644
  static inline void scx_pre_fork(struct task_struct *p) {}
  static inline int scx_fork(struct task_struct *p, struct kernel_clone_args *kargs) { return 0; }
 diff --git a/kernel/sched/ext/internal.h b/kernel/sched/ext/internal.h
-index 5795226a0a83..19d3ff2673a6 100644
+index c5abed1e07b3..e068c32f0ec1 100644
 --- a/kernel/sched/ext/internal.h
 +++ b/kernel/sched/ext/internal.h
-@@ -247,6 +247,8 @@ enum scx_ops_flags {
+@@ -250,6 +250,8 @@ enum scx_ops_flags {
  	SCX_OPS_LEAN_IDLE		= 1LLU << 11,
  	/* Defer a successful claim's SMT-bit clear to the CPU's busy transition. */
  	SCX_OPS_LEAN_IDLE_LAZY_SMT	= 1LLU << 12,
@@ -593,7 +593,7 @@ index 5795226a0a83..19d3ff2673a6 100644
  
  	SCX_OPS_ALL_FLAGS		= SCX_OPS_KEEP_BUILTIN_IDLE |
  					  SCX_OPS_ENQ_LAST |
-@@ -260,7 +262,8 @@ enum scx_ops_flags {
+@@ -263,7 +265,8 @@ enum scx_ops_flags {
  					  SCX_OPS_LAZY_RESCHED |
  					  SCX_OPS_ENQ_BLOCKED |
  					  SCX_OPS_LEAN_IDLE |

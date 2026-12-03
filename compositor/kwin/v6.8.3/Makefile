@@ -1,4 +1,4 @@
-.PHONY: help status install enable esports disable test snapshot build rollback
+.PHONY: help status install regate enable esports disable test snapshot build rollback
 
 CTL := ./bin/kwin-latencyctl
 
@@ -10,6 +10,9 @@ status:
 
 install:
 	@$(CTL) install
+
+regate:
+	@$(CTL) regate
 
 enable:
 	@$(CTL) enable

@@ -10,7 +10,7 @@ import pytest
 
 import support
 
-pytestmark = pytest.mark.feature("latencyctl", 34)
+pytestmark = pytest.mark.feature("latencyctl", 35)
 
 
 ROOT = support.ROOT
@@ -47,6 +47,8 @@ class LatencyControlTest(support.TestCase):
     def test_help_exposes_one_policy_without_presets(self):
         output = self.run_ctl("help").stdout
         self.assertIn("one reviewed low-latency policy", output)
+        self.assertIn("regate [--kernel REL]", output)
+        self.assertIn("/etc/kwin-latency/allowed-kernel", output)
         self.assertIn("capture-on", output)
         self.assertIn("capture-off", output)
         self.assertIn("--capture", output)
@@ -180,6 +182,8 @@ class LatencyControlTest(support.TestCase):
             "RenderBudgetMode",
             "VrrRepaintCoalescing",
             "SchedulerMarginUs",
+            "NvidiaOutputLut",
+            "LinearCursorOffload",
         ):
             self.assertIn(
                 "DRY RUN: kwriteconfig6 --file kwinrc --group LatencyExperiment "
@@ -233,12 +237,14 @@ class LatencyControlTest(support.TestCase):
         self.assertIn("kwinrc_delete_group", install)
         self.assertNotIn("disable_policy", support.shell_function(CTL, "rollback_command"))
 
-    def test_install_step_receives_the_named_kernel(self):
-        # Without it the install step printed the running kernel as the
-        # "Safety gate target" while the package was baked for --kernel.
+    def test_install_step_receives_the_named_kernel_and_uses_local_release(self):
+        # install.sh must pass --kernel "$target" so /etc/kwin-latency/allowed-kernel
+        # tracks the validated kernel, and write local promotion to LOCAL_RELEASE_FILE
+        # rather than dirtying git-tracked artifacts/RELEASE.
         installer = (ROOT / "install.sh").read_text()
-        self.assertIn('INSTALL_KERNEL=(--kernel "$2")', installer)
-        self.assertIn('install --package "$package" "${INSTALL_KERNEL[@]}"', installer)
+        self.assertIn('install --package "$package" --kernel "$target"', installer)
+        self.assertIn('LOCAL_RELEASE_FILE', installer)
+        self.assertNotIn('sed -i "s/^PROJECT_REVISION=', installer)
 
     def test_snapshot_covers_every_interactive_pipeline_domain(self):
         script = CTL.read_text()
@@ -289,23 +295,30 @@ class LatencyControlTest(support.TestCase):
         self.assertEqual(support.bash_array(CTL, "kwinrc_keys"),
                          re.findall(r'readEntry\("(\w+)"', LATENCY_EXPERIMENT.read_text()))
 
-    def test_pacman_hook_reads_the_baked_release_as_status_does(self):
-        # The hook is installed alone, so it cannot source the controller.
-        # It differs only in tolerating a system without strings(1).
-        hook = support.shell_function(GATE, "baked_release").replace(
-            "    command -v strings >/dev/null || return 0\n", "")
-        self.assertEqual(hook, support.shell_function(CTL, "installed_baked_release"))
+    def test_pacman_hook_reads_the_allowed_release_as_status_does(self):
+        # The hook is installed alone, so it cannot source the controller; its
+        # root-owned gate reader must match the controller's byte-for-byte.
+        self.assertEqual(
+            support.shell_function(GATE, "allowed_release"),
+            support.shell_function(CTL, "allowed_kernel_release"),
+        )
 
-    def test_baked_release_pattern_accepts_every_arch_kernel_naming(self):
-        # The pattern once required x.y.z-N-name, so status called a build
-        # gated on linux or linux-zen a stock library.
-        pattern = re.search(r"grep -m1 -xE '([^']+)'",
-                            support.shell_function(CTL, "installed_baked_release")).group(1)
+    def test_regate_validates_kernel_release_and_module_tree(self):
+        # Installed bootable kernels are accepted in dry-run across every Arch
+        # kernel naming convention; a missing module tree or whitespace fails.
         for release in ("6.12.1-arch1-1", "6.12.1-zen1-1-zen", "7.3.6-3-cachyos",
-                        "6.13.0-rc1-1-mainline"):
-            self.assertTrue(re.fullmatch(pattern, release), release)
-        # A bare version is KWin's own, not a kernel release.
-        self.assertIsNone(re.fullmatch(pattern, "6.8.3"))
+                        "7.3.7-2-cachyos", "6.13.0-rc1-1-mainline"):
+            (self.home / "modules" / release).mkdir(parents=True, exist_ok=True)
+            output = self.run_ctl("--dry-run", "regate", "--kernel", release).stdout
+            self.assertIn(f"write '{release}' to /etc/kwin-latency/allowed-kernel", output)
+
+        with self.assertRaises(subprocess.CalledProcessError) as missing:
+            self.run_ctl("--dry-run", "regate", "--kernel", "9.9.9-missing")
+        self.assertIn("no module tree for '9.9.9-missing'", missing.exception.stderr)
+
+        with self.assertRaises(subprocess.CalledProcessError) as invalid:
+            self.run_ctl("--dry-run", "regate", "--kernel", "bad kernel")
+        self.assertIn("invalid kernel release", invalid.exception.stderr)
 
     def test_trace_requires_the_exact_capture_live_schema(self):
         controller = CTL.read_text()

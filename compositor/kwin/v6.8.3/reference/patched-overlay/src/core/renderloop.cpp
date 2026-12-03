@@ -399,10 +399,11 @@ void RenderLoopPrivate::scheduleRepaint(std::chrono::nanoseconds lastTargetTimes
     std::chrono::nanoseconds targetTimestamp;
 
     // Estimate when it's a good time to perform the next compositing cycle.
-    scheduledAdaptiveMarginPath = adaptiveMarginPath(presentationMode);
-    wakeSampleEligible = true;
-    appliedSchedulerMargin = compositorSchedulingMargin();
-    std::chrono::nanoseconds expectedCompositingTime = std::min(renderPrediction() + safetyMargin + appliedSchedulerMargin, 2 * vblankInterval);
+    // Stage sample metadata in locals so an early return below cannot corrupt an active arm.
+    const auto targetAdaptiveMarginPath = adaptiveMarginPath(presentationMode);
+    bool targetWakeSampleEligible = true;
+    const std::chrono::nanoseconds targetSchedulerMargin = compositorSchedulingMargin();
+    std::chrono::nanoseconds expectedCompositingTime = std::min(renderPrediction() + safetyMargin + targetSchedulerMargin, 2 * vblankInterval);
 
     if (presentationMode == PresentationMode::VSync) {
         // normal presentation: pageflips only happen at vblank
@@ -421,7 +422,7 @@ void RenderLoopPrivate::scheduleRepaint(std::chrono::nanoseconds lastTargetTimes
             // if it's been a while since the last frame, the GPU is likely in a low power state and render time will be increased
             // -> take that into account and start compositing very early
             expectedCompositingTime = std::max(vblankInterval - 1us, expectedCompositingTime);
-            wakeSampleEligible = false;
+            targetWakeSampleEligible = false;
         }
         uint64_t pageflipsInAdvance = std::min<int64_t>(expectedCompositingTime / vblankInterval + 1, maxPendingFrameCount);
 
@@ -490,6 +491,9 @@ void RenderLoopPrivate::scheduleRepaint(std::chrono::nanoseconds lastTargetTimes
     }
 
     lastPresentNotBefore = presentNotBefore;
+    scheduledAdaptiveMarginPath = targetAdaptiveMarginPath;
+    wakeSampleEligible = targetWakeSampleEligible;
+    appliedSchedulerMargin = targetSchedulerMargin;
 
     const std::chrono::nanoseconds nextRenderTimestamp = nextPresentationTimestamp - expectedCompositingTime;
     desiredWakeTimestamp = nextRenderTimestamp;

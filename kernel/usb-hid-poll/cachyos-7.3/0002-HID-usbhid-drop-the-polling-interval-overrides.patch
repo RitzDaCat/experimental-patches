@@ -1,0 +1,170 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
+Date: Thu, 26 Nov 2026 20:50:47 -0600
+Subject: [PATCH 2/3] HID: usbhid: drop the polling interval overrides
+
+USB core now sets bInterval of every HID interrupt endpoint to the
+shortest interval the bus can encode, so the interval usbhid finds in
+the descriptor is already the one to use.
+
+The mousepoll, jspoll and kbpoll parameters could only lengthen it from
+there, and HID_QUIRK_FULLSPEED_INTERVAL would turn the AF9016's 125 us
+back into 1 ms on hosts that honour the URB interval. Remove the three
+parameters, the quirk, its one table entry and the AF9016 ids that only
+that entry used, and pass the endpoint's bInterval straight to the URB.
+---
+ .../admin-guide/kernel-parameters.txt         |  9 ----
+ drivers/hid/hid-ids.h                         |  3 --
+ drivers/hid/hid-quirks.c                      |  1 -
+ drivers/hid/usbhid/hid-core.c                 | 45 +------------------
+ include/linux/hid.h                           |  2 -
+ 5 files changed, 2 insertions(+), 58 deletions(-)
+
+diff --git a/Documentation/admin-guide/kernel-parameters.txt b/Documentation/admin-guide/kernel-parameters.txt
+index 5c1c7e276c8e..575001b290e4 100644
+--- a/Documentation/admin-guide/kernel-parameters.txt
++++ b/Documentation/admin-guide/kernel-parameters.txt
+@@ -8235,15 +8235,6 @@ Kernel parameters
+ 					Windows' behavior);
+ 			Example: quirks=0781:5580:bk,0a5c:5834:gij
+ 
+-	usbhid.mousepoll=
+-			[USBHID] The interval which mice are to be polled at.
+-
+-	usbhid.jspoll=
+-			[USBHID] The interval which joysticks are to be polled at.
+-
+-	usbhid.kbpoll=
+-			[USBHID] The interval which keyboards are to be polled at.
+-
+ 	usb-storage.delay_use=
+ 			[UMS] The delay in seconds before a new device is
+ 			scanned for Logical Units (default 1).
+diff --git a/drivers/hid/hid-ids.h b/drivers/hid/hid-ids.h
+index 30122c84eb78..d6e224e7f94f 100644
+--- a/drivers/hid/hid-ids.h
++++ b/drivers/hid/hid-ids.h
+@@ -51,9 +51,6 @@
+ #define USB_VENDOR_ID_ADS_TECH		0x06e1
+ #define USB_DEVICE_ID_ADS_TECH_RADIO_SI470X	0xa155
+ 
+-#define USB_VENDOR_ID_AFATECH		0x15a4
+-#define USB_DEVICE_ID_AFATECH_AF9016	0x9016
+-
+ #define USB_VENDOR_ID_AIPTEK		0x08ca
+ #define USB_DEVICE_ID_AIPTEK_01		0x0001
+ #define USB_DEVICE_ID_AIPTEK_10		0x0010
+diff --git a/drivers/hid/hid-quirks.c b/drivers/hid/hid-quirks.c
+index d15a587f10c5..2d076bcd0255 100644
+--- a/drivers/hid/hid-quirks.c
++++ b/drivers/hid/hid-quirks.c
+@@ -30,7 +30,6 @@ static const struct hid_device_id hid_quirks[] = {
+ 	{ HID_USB_DEVICE(USB_VENDOR_ID_AASHIMA, USB_DEVICE_ID_AASHIMA_PREDATOR), HID_QUIRK_BADPAD },
+ 	{ HID_USB_DEVICE(USB_VENDOR_ID_ADATA_XPG, USB_VENDOR_ID_ADATA_XPG_WL_GAMING_MOUSE), HID_QUIRK_ALWAYS_POLL },
+ 	{ HID_USB_DEVICE(USB_VENDOR_ID_ADATA_XPG, USB_VENDOR_ID_ADATA_XPG_WL_GAMING_MOUSE_DONGLE), HID_QUIRK_ALWAYS_POLL },
+-	{ HID_USB_DEVICE(USB_VENDOR_ID_AFATECH, USB_DEVICE_ID_AFATECH_AF9016), HID_QUIRK_FULLSPEED_INTERVAL },
+ 	{ HID_USB_DEVICE(USB_VENDOR_ID_AIREN, USB_DEVICE_ID_AIREN_SLIMPLUS), HID_QUIRK_NOGET },
+ 	{ HID_USB_DEVICE(USB_VENDOR_ID_AKAI_09E8, USB_DEVICE_ID_AKAI_09E8_MIDIMIX), HID_QUIRK_NO_INIT_REPORTS },
+ 	{ HID_USB_DEVICE(USB_VENDOR_ID_AKAI, USB_DEVICE_ID_AKAI_MPKMINI2), HID_QUIRK_NO_INIT_REPORTS },
+diff --git a/drivers/hid/usbhid/hid-core.c b/drivers/hid/usbhid/hid-core.c
+index d7cf2b56e117..0cf03716835a 100644
+--- a/drivers/hid/usbhid/hid-core.c
++++ b/drivers/hid/usbhid/hid-core.c
+@@ -48,18 +48,6 @@
+  * Module parameters.
+  */
+ 
+-static unsigned int hid_mousepoll_interval;
+-module_param_named(mousepoll, hid_mousepoll_interval, uint, 0644);
+-MODULE_PARM_DESC(mousepoll, "Polling interval of mice");
+-
+-static unsigned int hid_jspoll_interval;
+-module_param_named(jspoll, hid_jspoll_interval, uint, 0644);
+-MODULE_PARM_DESC(jspoll, "Polling interval of joysticks");
+-
+-static unsigned int hid_kbpoll_interval;
+-module_param_named(kbpoll, hid_kbpoll_interval, uint, 0644);
+-MODULE_PARM_DESC(kbpoll, "Polling interval of keyboards");
+-
+ static unsigned int ignoreled;
+ module_param_named(ignoreled, ignoreled, uint, 0644);
+ MODULE_PARM_DESC(ignoreled, "Autosuspend with active leds");
+@@ -1120,40 +1108,11 @@ static int usbhid_start(struct hid_device *hid)
+ 	for (n = 0; n < interface->desc.bNumEndpoints; n++) {
+ 		struct usb_endpoint_descriptor *endpoint;
+ 		int pipe;
+-		int interval;
+ 
+ 		endpoint = &interface->endpoint[n].desc;
+ 		if (!usb_endpoint_xfer_int(endpoint))
+ 			continue;
+ 
+-		interval = endpoint->bInterval;
+-
+-		/* Some vendors give fullspeed interval on highspeed devices */
+-		if (hid->quirks & HID_QUIRK_FULLSPEED_INTERVAL &&
+-		    dev->speed == USB_SPEED_HIGH) {
+-			interval = fls(endpoint->bInterval*8);
+-			pr_info("%s: Fixing fullspeed to highspeed interval: %d -> %d\n",
+-				hid->name, endpoint->bInterval, interval);
+-		}
+-
+-		/* Change the polling interval of mice, joysticks
+-		 * and keyboards.
+-		 */
+-		switch (hid->collection->usage) {
+-		case HID_GD_MOUSE:
+-			if (hid_mousepoll_interval > 0)
+-				interval = hid_mousepoll_interval;
+-			break;
+-		case HID_GD_JOYSTICK:
+-			if (hid_jspoll_interval > 0)
+-				interval = hid_jspoll_interval;
+-			break;
+-		case HID_GD_KEYBOARD:
+-			if (hid_kbpoll_interval > 0)
+-				interval = hid_kbpoll_interval;
+-			break;
+-		}
+-
+ 		ret = -ENOMEM;
+ 		if (usb_endpoint_dir_in(endpoint)) {
+ 			if (usbhid->urbin)
+@@ -1162,7 +1121,7 @@ static int usbhid_start(struct hid_device *hid)
+ 				goto fail;
+ 			pipe = usb_rcvintpipe(dev, endpoint->bEndpointAddress);
+ 			usb_fill_int_urb(usbhid->urbin, dev, pipe, usbhid->inbuf, insize,
+-					 hid_irq_in, hid, interval);
++					 hid_irq_in, hid, endpoint->bInterval);
+ 			usbhid->urbin->transfer_dma = usbhid->inbuf_dma;
+ 			usbhid->urbin->transfer_flags |= URB_NO_TRANSFER_DMA_MAP;
+ 		} else {
+@@ -1172,7 +1131,7 @@ static int usbhid_start(struct hid_device *hid)
+ 				goto fail;
+ 			pipe = usb_sndintpipe(dev, endpoint->bEndpointAddress);
+ 			usb_fill_int_urb(usbhid->urbout, dev, pipe, usbhid->outbuf, 0,
+-					 hid_irq_out, hid, interval);
++					 hid_irq_out, hid, endpoint->bInterval);
+ 			usbhid->urbout->transfer_dma = usbhid->outbuf_dma;
+ 			usbhid->urbout->transfer_flags |= URB_NO_TRANSFER_DMA_MAP;
+ 		}
+diff --git a/include/linux/hid.h b/include/linux/hid.h
+index e5522bb1fcb5..c6cab189e90b 100644
+--- a/include/linux/hid.h
++++ b/include/linux/hid.h
+@@ -388,7 +388,6 @@ struct hid_item {
+  * | @HID_QUIRK_INCREMENT_USAGE_ON_DUPLICATE:
+  * | @HID_QUIRK_IGNORE_SPECIAL_DRIVER
+  * | @HID_QUIRK_POWER_ON_AFTER_BACKLIGHT
+- * | @HID_QUIRK_FULLSPEED_INTERVAL:
+  * | @HID_QUIRK_NO_INIT_REPORTS:
+  * | @HID_QUIRK_NO_IGNORE:
+  * | @HID_QUIRK_NO_INPUT_SYNC:
+@@ -416,7 +415,6 @@ struct hid_item {
+ #define HID_QUIRK_NOINVERT			BIT(21)
+ #define HID_QUIRK_IGNORE_SPECIAL_DRIVER		BIT(22)
+ #define HID_QUIRK_POWER_ON_AFTER_BACKLIGHT	BIT(23)
+-#define HID_QUIRK_FULLSPEED_INTERVAL		BIT(28)
+ #define HID_QUIRK_NO_INIT_REPORTS		BIT(29)
+ #define HID_QUIRK_NO_IGNORE			BIT(30)
+ #define HID_QUIRK_NO_INPUT_SYNC			BIT(31)

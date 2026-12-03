@@ -23,6 +23,12 @@ def pytest_addoption(parser):
         metavar="NAME",
         help="run only tests tagged with this feature (repeatable)",
     )
+    parser.addoption(
+        "--strict-features",
+        action="store_true",
+        default=False,
+        help="fail if any test is deselected as stale relative to tests/features.toml",
+    )
 
 
 def pytest_configure(config):
@@ -77,3 +83,8 @@ def pytest_terminal_summary(terminalreporter, config):
         terminalreporter.section("stale tests left out")
         for line in sorted(stale):
             terminalreporter.write_line(line)
+
+
+def pytest_sessionfinish(session, exitstatus):
+    if session.config.getoption("strict_features") and session.config.stash.get(STALE_KEY, set()):
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED

@@ -109,7 +109,7 @@ DrmCommitThread::DrmCommitThread(DrmGpu *gpu, const QString &name)
                 if (s_latencyCaptureEnabled) {
                     m_readinessRetries++;
                 }
-                if (m_vrr || m_tearing) {
+                if (m_vrr || m_tearing || m_commits.front()->isTearing()) {
                     if (LatencyExperiment::earlyBufferApply() && waitForBuffers(lock)) {
                         m_targetPageflipTime = std::max(m_targetPageflipTime, std::chrono::steady_clock::now());
                     } else {
@@ -191,6 +191,7 @@ void DrmCommitThread::submit()
     const uint64_t telemetryQueueDepth = m_commits.size();
     const auto success = commit->commit();
     if (success) {
+        const bool wasTearing = m_tearing;
         m_vrr = vrr.value_or(m_vrr);
         if (commit->presentationMode()) {
             // a cursor move doesn't change how frames are presented
@@ -205,7 +206,9 @@ void DrmCommitThread::submit()
         m_lastCommitTime = std::chrono::steady_clock::now();
         m_committedTarget = m_targetPageflipTime;
         m_committedLead = m_targetPageflipTime - m_lastCommitTime;
-        m_committedTrains = LatencyExperiment::adaptiveSafetyMargin() && !m_vrr && !m_tearing;
+        // Only fixed-refresh, non-tearing flips following a fixed-refresh flip train the allowance;
+        // a cursor-demoted frame after an async flip is off the vblank grid.
+        m_committedTrains = LatencyExperiment::adaptiveSafetyMargin() && !m_vrr && !m_tearing && !wasTearing;
         if (s_latencyCaptureEnabled) {
             m_pendingCommitTelemetry = commitTelemetry(*commit, telemetryStart, m_lastCommitTime, telemetryQueueDepth);
             m_readinessRetries = 0;
@@ -397,7 +400,7 @@ void DrmCommitThread::addCommit(std::unique_ptr<DrmAtomicCommit> &&commit)
     m_commits.push_back(std::move(commit));
     const auto now = std::chrono::steady_clock::now();
     TimePoint newTarget;
-    if (m_tearing) {
+    if (m_tearing || m_commits.back()->isTearing()) {
         newTarget = now;
     } else if (m_vrr && now >= m_lastPageflip + m_minVblankInterval) {
         newTarget = now;
@@ -440,6 +443,10 @@ bool DrmCommitThread::waitForBuffers(std::unique_lock<std::mutex> &lock)
     for (const auto &buffer : m_waitBuffers) {
         buffer->addReadinessFds(m_waitFds);
     }
+    if (m_waitFds.size() == 1) {
+        m_waitBuffers.clear();
+        return true;
+    }
     timespec timeout{};
     if (deadline) {
         const auto remaining = std::max<std::chrono::nanoseconds>(*deadline - std::chrono::steady_clock::now(), 0ns);
@@ -460,6 +467,13 @@ bool DrmCommitThread::waitForBuffers(std::unique_lock<std::mutex> &lock)
     if (m_waitFds.front().revents & POLLIN) {
         uint64_t count;
         std::ignore = read(m_bufferWaitWake.get(), &count, sizeof(count));
+    }
+    for (size_t i = 1; i < m_waitFds.size(); ++i) {
+        const short revents = m_waitFds[i].revents;
+        if ((revents & (POLLERR | POLLHUP | POLLNVAL)) && !(revents & POLLIN)) {
+            qCWarning(KWIN_DRM, "Buffer readiness fd reported error revents=0x%x; falling back to timed retry", revents);
+            return false;
+        }
     }
     return true;
 }

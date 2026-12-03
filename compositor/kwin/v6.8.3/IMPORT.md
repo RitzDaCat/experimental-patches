@@ -96,4 +96,4 @@ The copied dated research documents describe their original observations and
 may cover older bases. The current build base and experiment revision are
 specified by `PKGBUILD` and `artifacts/RELEASE`. The revision 31 series was
 compiled in full against KWin 6.8.3 and its patched-path tests pass; no
-package has been built, installed or visually tested.
+package has been built, installed or visually tested. Synced to revision 35 (`81fcbbadd373dd0006041778800dda4d810344de`) on 2026-12-03 via `sync_mirror.py`: consolidated the 27-patch stack into 9 orthogonal subsystem patches (0001-0009), replaced the compiled-in kernel gate with root-owned `/etc/kwin-latency/allowed-kernel` and `kwin-latencyctl regate`, gated `NvidiaOutputLut` and `LinearCursorOffload` behind `LatencyExperiment`, added dynamic Arch/CachyOS `KWIN_LATENCY_PKGREL` support and `artifacts/LOCAL_RELEASE`, synced `artifacts/RELEASE` to rev 35, and fixed DRM/RenderLoop edge cases.

@@ -5,7 +5,7 @@ import pytest
 
 import support
 
-pytestmark = pytest.mark.feature("adaptive-render-budget", 34)
+pytestmark = pytest.mark.feature("adaptive-render-budget", 35)
 
 
 class AdaptiveRenderBudgetControllerTest(unittest.TestCase):

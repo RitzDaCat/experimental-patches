@@ -65,7 +65,7 @@ DrmFramebuffer::DrmFramebuffer(const std::shared_ptr<DrmFramebufferData> &data, 
     }
     m_syncFd = std::move(readFence);
 #if defined(Q_OS_LINUX)
-    if (!m_syncFd.isValid()) {
+    if (!m_syncFd.isValid() && buffer && buffer->dmabufAttributes() && buffer->dmabufAttributes()->fd[0].isValid()) {
         dma_buf_export_sync_file req{
             .flags = DMA_BUF_SYNC_READ,
             .fd = -1,
@@ -104,7 +104,11 @@ bool DrmFramebuffer::isReadable()
     } else if (m_syncFd.isValid()) {
         return m_readable = m_syncFd.isReadable();
     } else {
-        const auto &fds = m_bufferRef->dmabufAttributes()->fd;
+        const auto *dmabuf = m_bufferRef ? m_bufferRef->dmabufAttributes() : nullptr;
+        if (!dmabuf) {
+            return m_readable = true;
+        }
+        const auto &fds = dmabuf->fd;
         m_readable = std::ranges::all_of(fds, [](const auto &fd) {
             return !fd.isValid() || fd.isReadable();
         });
@@ -147,7 +151,11 @@ void DrmFramebuffer::addReadinessFds(std::vector<pollfd> &fds) const
         fds.push_back(pollfd{.fd = m_syncFd.get(), .events = POLLIN, .revents = 0});
         return;
     }
-    for (const auto &fd : m_bufferRef->dmabufAttributes()->fd) {
+    const auto *dmabuf = m_bufferRef ? m_bufferRef->dmabufAttributes() : nullptr;
+    if (!dmabuf) {
+        return;
+    }
+    for (const auto &fd : dmabuf->fd) {
         // a plane that is already readable would end the poll at once
         if (fd.isValid() && !fd.isReadable()) {
             fds.push_back(pollfd{.fd = fd.get(), .events = POLLIN, .revents = 0});

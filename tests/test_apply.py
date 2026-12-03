@@ -77,8 +77,11 @@ class ApplyTests(unittest.TestCase):
     def test_wrong_base_is_rejected_even_if_hunk_would_apply(self):
         self.patch("0001.patch", "original\n", "updated\n")
         self.series("0001.patch\n")
+        (self.patch_set / "base.json").write_text('{"tag": "v1.0.0", "commit": "' + "a" * 40 + '"}\n')
         (self.source / "value.txt").write_text("original\nextra local work\n")
-        self.run_helper(expected=1)
+        result = self.run_helper(expected=1)
+        self.assertIn("value.txt: FAILED", result.stderr)
+        self.assertIn("tag=v1.0.0", result.stderr)
         self.assertEqual((self.source / "value.txt").read_text(), "original\nextra local work\n")
 
     def test_missing_later_patch_is_rejected_before_source_changes(self):

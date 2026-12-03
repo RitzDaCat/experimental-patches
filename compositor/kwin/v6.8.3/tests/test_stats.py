@@ -3,7 +3,7 @@ import unittest
 from tools.stats import nearest_rank
 import pytest
 
-pytestmark = pytest.mark.feature("stats", 34)
+pytestmark = pytest.mark.feature("stats", 35)
 
 
 class NearestRankTest(unittest.TestCase):

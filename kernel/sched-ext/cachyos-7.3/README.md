@@ -5,14 +5,16 @@ informed, plus an identity patch that tags the build -exp. They were written
 for scx_cake, but nothing in them is specific to it: any sched_ext scheduler
 can use the new kfuncs and flags.
 
-The set covers every CachyOS 7.3 release. base.json pins the newest one that
-was checked; the table below lists every release the series was verified on.
+This set targets CachyOS 7.3 and pins the exact checked tag in `base.json` and
+`base.sha256` (`apply.sh` enforces exact file hashes and refuses drifted
+releases). The table below lists every tag the series was verified on.
 The patches are exported from branch exp/7.3 of the kernel fork
 [RitzDaCat/linux-exp](https://github.com/RitzDaCat/linux-exp) with
 scripts/export_series.py, so do not edit them here by hand.
 
 | CachyOS tag | Base commit | Result |
 | --- | --- | --- |
+| cachyos-7.3.7-2 | d2e2a8345394 | rebased and re-exported; all 13 touched objects compile (clang 23.1.5, LLVM=1, ThinLTO, 0 warnings) |
 | cachyos-7.3.1-1 | 36ae4c219cfb | touched files unchanged from 7.3.0-3; rebased with no changes |
 | cachyos-7.3.0-3 | eb735bde0575 | full port from 7.2.10 |
 
@@ -49,8 +51,8 @@ Use a clean checkout of the matching tag from
 config and packaging. From this collection's root:
 
 ```bash
-scripts/apply.sh kernel/sched-ext/cachyos-7.3 /path/to/cachyos-7.3.1-1 --series series.all --check
-scripts/apply.sh kernel/sched-ext/cachyos-7.3 /path/to/cachyos-7.3.1-1 --series series.all
+scripts/apply.sh kernel/sched-ext/cachyos-7.3 /path/to/cachyos-7.3.7-2 --series series.all --check
+scripts/apply.sh kernel/sched-ext/cachyos-7.3 /path/to/cachyos-7.3.7-2 --series series.all
 ```
 
 Leave out --series for identity only, or pass series.proven for the measured
@@ -190,6 +192,7 @@ set of that time; the code of each feature is the same unless noted.
 
 | Date | Kernel | Patches | How far | Machine | Result |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-03 | CachyOS 7.3.7-2 source | 1-5 | compiles | - | rebased from 7.3.6-3 onto cachyos-7.3.7-2 (`d2e2a8345394`); series, series.proven and series.all apply with zero fuzz; all 13 touched objects compile with the 7.3.7-2 CachyOS config (clang 23.1.5, LLVM=1, ThinLTO), 0 warnings; not linked or booted |
 | 2026-11-02 | CachyOS 7.3.1-1 source | 1-5 | compiles | - | touched files identical to 7.3.0-3; series, series.proven and series.all apply; the 12 touched objects compile with the 7.3.0-5 CachyOS config (clang 23.1.4, LLVM=1, ThinLTO), 0 warnings; not linked or booted |
 | 2026-10-22 | CachyOS 7.3.0-3 source | 1-5 | compiles | - | port from 7.2.10; applies with no fuzz; the 12 touched objects compile (clang 23.1.3); scalar_bitops BPF object and skeleton build; not loaded, linked or booted |
 | 2026-10-13 | CachyOS 7.2.10-1 source | 1-5 | compiles | - | reordered proven first; same code, only the SCX_OPS bits move (lean idle 9, 10; wake signals 11); touched objects compile, 0 warnings; not booted |

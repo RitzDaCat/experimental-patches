@@ -4,7 +4,7 @@ import unittest
 
 import pytest
 
-pytestmark = pytest.mark.feature("evdev-probe", 34)
+pytestmark = pytest.mark.feature("evdev-probe", 35)
 
 probe = pytest.importorskip("tools.evdev_latency_probe", reason="python-evdev is not installed")
 

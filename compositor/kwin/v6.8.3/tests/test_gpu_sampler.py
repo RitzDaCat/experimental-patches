@@ -4,7 +4,7 @@ import pytest
 
 import support
 
-pytestmark = pytest.mark.feature("gpu-sampler", 34)
+pytestmark = pytest.mark.feature("gpu-sampler", 35)
 
 
 ROOT = support.ROOT

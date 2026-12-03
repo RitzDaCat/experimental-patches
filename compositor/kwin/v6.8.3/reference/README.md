@@ -5,13 +5,9 @@ This directory preserves the exact source boundary for the latency experiment.
 ## Pristine upstream snapshot
 
 `upstream/kwin-6.8.3/` is the complete, unmodified extraction of KDE's
-`kwin-6.8.3.tar.xz` release archive. It is not committed;
-`scripts/verify_reference_sources.sh` extracts it from the hash-checked archive.
-To keep a local copy for browsing:
-
-```bash
-bsdtar -xf artifacts/sources/kwin-6.8.3.tar.xz -C reference/upstream/
-```
+`kwin-6.8.3.tar.xz` release archive. It is optional and not tracked; vendor it
+locally when needed with the `bsdtar` line in `.gitignore`, and remove trees
+vendored for other releases so no document is read against the wrong baseline.
 
 - Source URL: `https://download.kde.org/stable/plasma/6.8.3/kwin-6.8.3.tar.xz`
 - SHA-256: `fd5cb783f220ea4526a9afee2f72b582c3e87ef7f91b19bc5c7a6662ffe7fbdc`

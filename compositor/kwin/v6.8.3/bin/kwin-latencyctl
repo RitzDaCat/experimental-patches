@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: GPL-2.0-only
-# Modified 2026-10-08: add standalone source-only verification.
 
 set -euo pipefail
 
@@ -14,6 +12,9 @@ PROFILE="${XDG_CONFIG_HOME:-$HOME/.config}/environment.d/$PROFILE_NAME.conf"
 # rather than in whichever checkout ran the command.
 PROFILE_BACKUP_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/kwin-latency/profile-backups"
 PROFILE_HEADER='# Managed by kwin-latencyctl. Use "disable" instead of editing this file.'
+GATE_DIR=/etc/kwin-latency
+GATE_FILE=$GATE_DIR/allowed-kernel
+MODULES_DIR=${KWIN_LATENCY_MODULES_DIR:-/usr/lib/modules}
 GAME_WRAPPER="$ROOT/bin/kwin-latency-game"
 # shellcheck source=../scripts/lib/capture-common.sh
 source "$ROOT/scripts/lib/capture-common.sh"
@@ -47,6 +48,8 @@ kwinrc_keys=(
     VrrRepaintCoalescing
     SchedulerMarginUs
     AdaptiveSafetyMargin
+    NvidiaOutputLut
+    LinearCursorOffload
     TearingWithOtherPlanes
     EarlyBufferApply
 )
@@ -64,6 +67,8 @@ managed_variables=(
     KWIN_COMPOSITOR_TELEMETRY_SAMPLE_DIVISOR
     KWIN_COMPOSITOR_SCHEDULING_MARGIN_US
     KWIN_ADAPTIVE_DRM_SAFETY_MARGIN
+    KWIN_NVIDIA_OUTPUT_LUT
+    KWIN_LINEAR_CURSOR_OFFLOAD
     KWIN_TEARING_WITH_OTHER_PLANES
     KWIN_EARLY_BUFFER_APPLY
     KWIN_INPUT_LATENCY_TELEMETRY
@@ -79,33 +84,29 @@ Usage: ./bin/kwin-latencyctl [--dry-run] [--yes] COMMAND [OPTIONS]
 
 Commands:
   status                  Show installed, candidate, kernel-gate, and live state
-  install [OPTIONS]       Install the candidate with the reviewed policy on
+  install [OPTIONS]       Install the candidate and set /etc/kwin-latency/allowed-kernel
+  regate [--kernel REL]   Approve an installed kernel in /etc/kwin-latency/allowed-kernel (no rebuild)
   enable [--kernel REL]   Turn the one reviewed low-latency policy back on (active render budget)
   esports [--kernel REL]  Turn it on and pin the active render budget in kwinrc and the profile
   game [--off] -- CMD     Set the policy for one command only, then restore (Steam)
   capture-on [OPTIONS]    Enable bounded tracing for the next KWin session
   capture-off [OPTIONS]   Return to the lowest-overhead reviewed policy
   disable                 Write Enabled=false: stock policy, live now
-  test [--source-only]    Verify models, graphs, source overlay; optionally package
+  test                    Verify models, graphs, source overlay, and package
   snapshot [LABEL]        Save read-only system and display evidence
   trace [LABEL]           Measure precision timing plus isolated state sampling
   color-test              Show exact RGB/CMY/gray blocks for visual validation
-  build [--kernel REL]    Build a new package into artifacts/packages
+  build [--kernel REL]    Build a kernel-independent package into artifacts/packages
   rollback                Restore signed repository KWin and remove project config
   help                    Show this help
 
 Install options:
   --package PATH          Package to install (default: the RELEASE candidate)
-  --kernel REL            Exact kernel allowed to activate the experiment
+  --kernel REL            Exact kernel written to /etc/kwin-latency/allowed-kernel
   --capture               Stage bounded capture with the install for one reboot
 
-Capture options:
-  --kernel REL            Exact kernel allowed to activate capture
-
-Build options:
-  --kernel REL            Kernel release to bake in as the default gate
-                          (default: the running kernel; name the kernel you
-                          will boot into when that differs)
+Regate / Capture options:
+  --kernel REL            Exact kernel allowed to activate the experiment
 
 Global options:
   --dry-run               Print mutations without executing them
@@ -113,12 +114,14 @@ Global options:
 
 Policy switch (revision 32 and later):
   The compositor defaults ON. Installing the package runs the reviewed policy,
-  as long as the exact-kernel gate matches; any other kernel fails closed to
-  stock. Every behaviour keeps its kwinrc key in the LatencyExperiment group,
-  so one with a compatibility problem can be set to false on its own.
-  "disable" writes Enabled=false with --notify, which the running compositor
-  applies immediately; "enable" and "esports" write Enabled=true. "status"
-  prints the resulting state on one line. Revisions 22 to 31 defaulted off.
+  as long as the running kernel matches /etc/kwin-latency/allowed-kernel; any
+  other kernel fails closed to stock. After a kernel update, run "regate"
+  instead of rebuilding KWin. Every behaviour keeps its kwinrc key in the
+  LatencyExperiment group, so one with a compatibility problem can be set to
+  false on its own. "disable" writes Enabled=false with --notify, which the
+  running compositor applies immediately; "enable" and "esports" write
+  Enabled=true. "status" prints the resulting state on one line. Revisions 22
+  to 31 defaulted off.
 
 Per-game policy:
   Add this to a Steam title's launch options to run one title on stock policy:
@@ -166,9 +169,10 @@ confirm() {
     [[ $reply == y || $reply == Y || $reply == yes || $reply == YES ]] || die "cancelled"
 }
 
-# Print one KEY=value field of artifacts/RELEASE.
+# Print one KEY=value field of the active release file (machine-local
+# artifacts/LOCAL_RELEASE if present, otherwise tracked artifacts/RELEASE).
 release_field() {
-    kv_field "$1" "$RELEASE_FILE"
+    kv_field "$1" "$(active_release_file)"
 }
 
 candidate_package() {
@@ -177,21 +181,38 @@ candidate_package() {
     [[ -f $PACKAGE_DIR/$candidate ]] && printf '%s\n' "$PACKAGE_DIR/$candidate"
 }
 
-# The build bakes the build machine's kernel release into libkwin as the
-# default experiment gate. Read it back from the installed library so status
-# can say whether the running kernel still matches. A mismatch is the
-# silent-stock trap: every patch fails closed and a measurement means nothing.
-# The release is the only strings(1) line shaped like x.y.z-suffix, which
-# covers 6.12.1-arch1-1, 6.12.1-zen1-1-zen and 6.13.0-rc1-1-mainline as well
-# as 7.3.6-3-cachyos. Verified on the 6.8.3 build: one line in the experiment
-# library, none in the repository one. No match means a stock library.
-installed_baked_release() {
-    local library
-    library=$(ls -1 /usr/lib/libkwin.so.[0-9]*.[0-9]*.[0-9]* 2>/dev/null | head -n 1)
-    [[ -n $library ]] || return 0
-    strings -a "$library" 2>/dev/null \
-        | grep -m1 -xE '[0-9]+\.[0-9]+\.[0-9]+-[A-Za-z0-9._+-]+' \
-        || true
+# Read the root-owned allowed-kernel gate file, mirroring KWin's own safety
+# checks (root-owned dir & regular file, not symlinked, not group/world writable).
+allowed_kernel_release() {
+    [[ -d $GATE_DIR && ! -L $GATE_DIR ]] || return 0
+    [[ -f $GATE_FILE && ! -L $GATE_FILE ]] || return 0
+    local dir_meta file_meta
+    dir_meta=$(stat -c '%u %a' "$GATE_DIR" 2>/dev/null) || return 0
+    file_meta=$(stat -c '%u %a' "$GATE_FILE" 2>/dev/null) || return 0
+    local dir_uid dir_mode file_uid file_mode
+    read -r dir_uid dir_mode <<<"$dir_meta"
+    read -r file_uid file_mode <<<"$file_meta"
+    [[ $dir_uid == 0 && $file_uid == 0 ]] || return 0
+    (( (8#$dir_mode & 0022) == 0 && (8#$file_mode & 0022) == 0 )) || return 0
+    local line
+    IFS= read -r line < "$GATE_FILE" 2>/dev/null || true
+    line=${line%$'\r'}
+    printf '%s\n' "$line"
+}
+
+# Return 0 if the installed libkwin carries the experiment gate marker.
+installed_experiment_binary() {
+    local library= candidate
+    for candidate in /usr/lib/libkwin.so.[0-9]*.[0-9]*.[0-9]*; do
+        if [[ -f $candidate && ! -L $candidate ]]; then
+            library=$candidate
+            break
+        fi
+    done
+    [[ -n $library ]] || return 1
+    command -v strings >/dev/null || return 2
+    # Avoid grep -q in a pipeline under pipefail: closing stdin early SIGPIPEs strings(1).
+    strings -a "$library" 2>/dev/null | grep -F 'KWIN_COMPOSITOR_EXPERIMENT_KERNEL_RELEASE' >/dev/null
 }
 
 # Fail unless a marker string is present in the extracted library strings.
@@ -260,6 +281,7 @@ extract_library_strings() {
 # so every marker applies; a revision that adds a feature appends its row.
 # Markers are char literals: QStrings are UTF-16 and invisible to strings(1).
 candidate_markers=(
+    'exact|/etc/kwin-latency/allowed-kernel|the root-owned kernel gate file'
     'exact|KWIN_VRR_REPAINT_COALESCING|the VRR repaint policy'
     'exact|KWIN_LATENCY_CAPTURE|bounded capture mode'
     'substring|frame created timestamp|correlated frame capture'
@@ -268,6 +290,8 @@ candidate_markers=(
     'substring| duration_ns=|color wall-clock measurements'
     'exact|KWIN_LATENCY_EXPERIMENT|the runtime opt-in policy'
     'exact|KWIN_ADAPTIVE_DRM_SAFETY_MARGIN|the learned DRM commit allowance'
+    'exact|KWIN_NVIDIA_OUTPUT_LUT|gated NVIDIA output LUT'
+    'exact|KWIN_LINEAR_CURSOR_OFFLOAD|gated linear cursor offload'
     'exact|KWIN_TEARING_WITH_OTHER_PLANES|tearing with the cursor plane'
     'substring|(kernel gate=%d, enabled=%d)|the default-on policy'
     'exact|KWIN_EARLY_BUFFER_APPLY|early buffer apply'
@@ -400,10 +424,33 @@ note_kwinrc_effect() {
     note "The kwinrc policy applies to the running compositor at once."
 }
 
-# A kernel release becomes a line of the profile and the gate baked into the
-# build, so it must be one non-empty line.
+# A kernel release becomes a line of the profile or /etc/kwin-latency/allowed-kernel,
+# so it must be one non-empty token with no whitespace or control characters.
 require_kernel_release() {
-    [[ -n $1 && $1 != *$'\n'* ]] || die "invalid kernel release"
+    [[ -n $1 && $1 != *[[:space:]]* && $1 =~ ^[A-Za-z0-9._+-]+$ ]] || die "invalid kernel release"
+}
+
+# Atomically install the root-owned /etc/kwin-latency/allowed-kernel gate file.
+write_allowed_kernel() {
+    local kernel=$1 tmp available
+    require_kernel_release "$kernel"
+    if [[ ! -d $MODULES_DIR/$kernel ]]; then
+        available=$(installed_kernels | tr '\n' ' ' || true)
+        die "no module tree for '$kernel' in $MODULES_DIR -- that kernel cannot boot (installed: ${available:-none}; pass --kernel REL)"
+    fi
+    if (( DRY_RUN )); then
+        run sudo install -d -m 0755 -o root -g root "$GATE_DIR"
+        note "DRY RUN: write '$kernel' to $GATE_FILE (root:root 0644)"
+        return 0
+    fi
+    tmp=$(mktemp)
+    trap 'rm -f -- "$tmp"' RETURN
+    printf '%s\n' "$kernel" > "$tmp"
+    sudo install -d -m 0755 -o root -g root "$GATE_DIR"
+    sudo install -m 0644 -o root -g root "$tmp" "$GATE_FILE"
+    rm -f -- "$tmp"
+    trap - RETURN
+    note "Kernel gate updated: $GATE_FILE -> $kernel"
 }
 
 write_policy() {
@@ -494,11 +541,11 @@ kwinrc_status() {
 
 # Print the release of every kernel with a module tree, oldest first.
 installed_kernels() {
-    find /usr/lib/modules -mindepth 1 -maxdepth 1 -printf '%f\n' 2>/dev/null | sort -V
+    find "$MODULES_DIR" -mindepth 1 -maxdepth 1 -printf '%f\n' 2>/dev/null | sort -V
 }
 
 status_command() {
-    local candidate installed gate adaptive vrr budget capture live_pid live_environ live_gate live_capture kernels baked
+    local candidate installed gate adaptive vrr budget capture live_pid live_environ live_gate live_capture effective_live_gate kernels allowed bin_rc=0
     installed=$(pacman -Q kwin 2>/dev/null || true)
     candidate=$(candidate_package || true)
     gate=$(profile_value KWIN_COMPOSITOR_EXPERIMENT_KERNEL_RELEASE)
@@ -511,17 +558,30 @@ status_command() {
     note "Installed:       ${installed:-not found}"
     note "Running kernel:  $(uname -r)"
     note "Bootable kernels: ${kernels:-not found}"
-    baked=$(installed_baked_release)
-    if ! command -v strings >/dev/null; then
-        note "Baked gate:      unknown (strings from binutils is not installed)"
-    elif [[ -z $baked ]]; then
-        note "Baked gate:      none found in libkwin -- the installed KWin is not the experiment build,"
-        note "                 so the policy lines below take no effect until it is installed"
-    elif [[ $baked == "$(uname -r)" ]]; then
-        note "Baked gate:      $baked (matches the running kernel)"
+    installed_experiment_binary || bin_rc=$?
+    allowed=$(allowed_kernel_release)
+    if (( bin_rc == 2 )); then
+        note "Installed build: unknown (strings from binutils is not installed)"
+    elif (( bin_rc != 0 )); then
+        note "Installed build: stock KWin -- experiment patches are not installed"
     else
-        note "Baked gate:      $baked -- MISMATCH with running $(uname -r)"
-        note "                 every patch is inert (stock behavior); rebuild with ./install.sh to re-gate"
+        note "Installed build: experiment KWin"
+    fi
+    if [[ -z $allowed ]]; then
+        if [[ -e $GATE_FILE ]]; then
+            note "Kernel gate:     UNTRUSTED ($GATE_FILE must be a root-owned 0644 regular file; fails closed)"
+        else
+            note "Kernel gate:     unset ($GATE_FILE absent; fails closed until 'regate' or 'install')"
+        fi
+    elif [[ $allowed == "$(uname -r)" ]]; then
+        note "Kernel gate:     $allowed ($GATE_FILE matches the running kernel)"
+        if [[ ! -d $MODULES_DIR/$allowed ]]; then
+            note "                 WARNING: $MODULES_DIR/$allowed is gone (kernel updated);"
+            note "                 the next reboot will fail closed until you run: ./bin/kwin-latencyctl regate"
+        fi
+    else
+        note "Kernel gate:     $allowed -- MISMATCH with running $(uname -r)"
+        note "                 every gated patch is inert (stock behavior); run ./bin/kwin-latencyctl regate"
     fi
     note "Candidate:       ${candidate:-not found}"
     if [[ -f $PROFILE ]]; then
@@ -532,7 +592,7 @@ status_command() {
         else
             note "Policy:          legacy/custom profile (run 'enable' to normalize)"
         fi
-        note "Kernel gate:     ${gate:-invalid profile}"
+        note "Profile gate:    ${gate:-unset}"
         if [[ $capture == 1 ]]; then
             note "Capture:         enabled after KWin restart"
         else
@@ -541,10 +601,10 @@ status_command() {
         if [[ $gate == "$(uname -r)" ]]; then
             note "Gate state:      active after KWin restart"
         else
-            note "Gate state:      fail-closed (release mismatch)"
+            note "Gate state:      fail-closed (profile release mismatch)"
         fi
     else
-        note "Policy:          no profile (revision 20+ compiled defaults apply)"
+        note "Policy:          no profile (compiled defaults apply behind $GATE_FILE)"
     fi
     kwinrc_status
 
@@ -555,9 +615,10 @@ status_command() {
             live_environ=$(tr '\0' '\n' < "/proc/$live_pid/environ")
             live_gate=$(kv_field KWIN_COMPOSITOR_EXPERIMENT_KERNEL_RELEASE <<<"$live_environ")
             live_capture=$(kv_field KWIN_LATENCY_CAPTURE <<<"$live_environ")
-            note "Live kernel gate: ${live_gate:-unset}"
+            effective_live_gate=${live_gate:-$allowed}
+            note "Live env gate:    ${live_gate:-unset (uses $GATE_FILE)}"
             note "Live capture:     ${live_capture:-off}"
-            [[ $live_gate == "$(uname -r)" ]] || note "Live state:       stock/fail-closed until restart"
+            [[ $effective_live_gate == "$(uname -r)" ]] || note "Live state:       stock/fail-closed until restart"
         else
             note "Live policy env:  protected by process security"
         fi
@@ -571,13 +632,13 @@ status_command() {
 }
 
 install_command() {
-    local package kernel capture=0 kernel_explicit=0
+    local package kernel capture=0
     package=$(candidate_package || true)
     kernel=$(uname -r)
     while (( $# )); do
         case $1 in
             --package) [[ $# -ge 2 ]] || die "--package needs a path"; package=$2; shift 2 ;;
-            --kernel) [[ $# -ge 2 ]] || die "--kernel needs a release"; kernel=$2; kernel_explicit=1; shift 2 ;;
+            --kernel) [[ $# -ge 2 ]] || die "--kernel needs a release"; kernel=$2; shift 2 ;;
             --capture) capture=1; shift ;;
             *) die "unknown install option: $1" ;;
         esac
@@ -585,22 +646,35 @@ install_command() {
     [[ -n $package ]] || die "no local KWin package found in $PACKAGE_DIR"
     package=$(realpath "$package")
     verify_package "$package"
-    note "Safety gate target: $kernel"
+    note "Safety gate target: $kernel ($GATE_FILE)"
     if [[ $capture == 1 ]]; then
         confirm "Install $(basename "$package") and stage bounded capture for one reboot?"
     else
         confirm "Install $(basename "$package") and enable the reviewed policy?"
     fi
     run sudo pacman -U "$package"
-    if [[ $capture == 1 || $kernel_explicit == 1 ]]; then
+    write_allowed_kernel "$kernel"
+    if [[ $capture == 1 ]]; then
         write_policy "$kernel" "$capture"
         # A leftover Enabled=false from an earlier "disable" would keep the
         # policy this install enables off.
         kwinrc_delete_group
     else
-        # Revision 20+ bakes the gate and the low-latency defaults into the
-        # binary; a plain install needs no environment.d profile at all.
+        # No sticky environment.d profile is needed: the root-owned gate file
+        # controls kernel approval and the compiled defaults enable the policy.
         clear_policy
+    fi
+}
+
+regate_command() {
+    local kernel
+    kernel=$(uname -r)
+    parse_kernel_option kernel regate "$@"
+    write_allowed_kernel "$kernel"
+    if [[ $kernel == "$(uname -r)" ]]; then
+        note "Log out and back in (or reboot) for KWin to re-evaluate $GATE_FILE."
+    else
+        note "Gate staged for next boot into $kernel."
     fi
 }
 
@@ -655,28 +729,19 @@ capture_command() {
     local capture=$1 kernel
     shift
     kernel=$(profile_value KWIN_COMPOSITOR_EXPERIMENT_KERNEL_RELEASE)
+    kernel=${kernel:-$(allowed_kernel_release)}
     kernel=${kernel:-$(uname -r)}
     parse_kernel_option kernel capture "$@"
     write_policy "$kernel" "$capture"
 }
 
 test_command() {
-    local source_only=0
-    if [[ ${1:-} == --source-only && $# == 1 ]]; then
-        source_only=1
-    elif (( $# )); then
-        die "test accepts only --source-only"
-    fi
     note "Running every feature's tests..."
     "$ROOT/scripts/test-full" -q
     note "Checking generated README graphs..."
     (cd "$ROOT" && python3 scripts/generate_readme_graphs.py --check)
     note "Verifying pristine and fully patched source references..."
     "$ROOT/scripts/verify_reference_sources.sh"
-    if (( source_only )); then
-        note "Source verification passed; package, live behavior and performance were not checked."
-        return 0
-    fi
     local package candidate_name
     package=$(candidate_package || true)
     candidate_name=$(release_field CANDIDATE_PACKAGE)
@@ -920,15 +985,20 @@ trace_command() {
 
 build_command() {
     command -v makepkg >/dev/null || die "makepkg is required"
-    local kernel
-    kernel=$(uname -r)
+    local kernel= repo_version repo_pkgver repo_pkgrel build_pkgver pkgrel_env=()
     parse_kernel_option kernel build "$@"
-    require_kernel_release "$kernel"
-    # The gate is an exact string match at KWin startup. A release with no
-    # module tree cannot be booted, so a package gated on it is stock forever.
-    [[ -d /usr/lib/modules/$kernel ]] \
-        || warn "no module tree for '$kernel' in /usr/lib/modules; the gate will never match unless that kernel is installed"
-    note "Baking kernel gate: $kernel"
+    if [[ -n $kernel ]]; then
+        note "Note: builds are kernel-independent; kernel approval is written to $GATE_FILE at install/regate time."
+    fi
+    build_pkgver=$(bash -c 'source "$1"/PKGBUILD; printf "%s" "$pkgver"' _ "$ROOT")
+    if repo_version=$(repository_kwin_version); then
+        repo_pkgver=$(upstream_pkgver "$repo_version")
+        repo_pkgrel=$(version_pkgrel "$repo_version")
+        if [[ $repo_pkgver == "$build_pkgver" ]]; then
+            pkgrel_env=("KWIN_LATENCY_PKGREL=$repo_pkgrel")
+            note "Matching repository KWin version: $build_pkgver-$repo_pkgrel"
+        fi
+    fi
     run mkdir -p "$PACKAGE_DIR" "$PACKAGE_DIR/history" "$SOURCE_DIR" "$BUILD_DIR"
     local candidate previous_revision archived stem
     candidate="$PACKAGE_DIR/$(release_field CANDIDATE_PACKAGE)"
@@ -958,13 +1028,16 @@ build_command() {
         "PKGDEST=$PACKAGE_DIR" \
         "SRCDEST=$SOURCE_DIR" \
         "BUILDDIR=$BUILD_DIR" \
-        "KWIN_LATENCY_GATE_KERNEL=$kernel" \
+        "${pkgrel_env[@]}" \
         makepkg --cleanbuild --syncdeps --force
 }
 
 rollback_command() {
     confirm "Disable experiments and restore signed repository KWin?"
     clear_policy
+    if [[ -e $GATE_FILE ]]; then
+        run sudo rm -f "$GATE_FILE"
+    fi
     run sudo pacman -S kwin
     note "Repository rollback staged. Reboot or fully log out/in to start the restored compositor."
 }
@@ -994,6 +1067,7 @@ case $command in
     help|-h|--help) usage ;;
     status) (( $# == 0 )) || die "status takes no options"; status_command ;;
     install) install_command "$@" ;;
+    regate) regate_command "$@" ;;
     # Only reached with an option before "game"; the wrapped command gets
     # every argument, so no option may be read here.
     game) die "game takes no options before it; run: $0 game [--off] -- COMMAND" ;;
@@ -1002,7 +1076,7 @@ case $command in
     capture-on) capture_command 1 "$@" ;;
     capture-off) capture_command 0 "$@" ;;
     disable) (( $# == 0 )) || die "disable takes no options"; disable_policy ;;
-    test) test_command "$@" ;;
+    test) (( $# == 0 )) || die "test takes no options"; test_command ;;
     snapshot) (( $# <= 1 )) || die "snapshot takes at most one label"; snapshot_command "$@" ;;
     trace) (( $# <= 1 )) || die "trace takes at most one label"; trace_command "$@" ;;
     color-test) (( $# == 0 )) || die "color-test takes no options"; "$ROOT/scripts/run_color_validation.sh" ;;

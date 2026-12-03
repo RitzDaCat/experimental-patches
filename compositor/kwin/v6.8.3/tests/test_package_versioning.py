@@ -5,7 +5,7 @@ import pytest
 
 import support
 
-pytestmark = pytest.mark.feature("package-versioning", 34)
+pytestmark = pytest.mark.feature("package-versioning", 35)
 
 
 ROOT = support.ROOT
@@ -105,4 +105,23 @@ class PackageVersioningTest(support.TestCase):
             if hashlib.sha256((ROOT / path).read_bytes()).hexdigest() != pinned:
                 mismatched.append(path)
         self.assertEqual(mismatched, [])
+
+    def test_pkgbuild_supports_arch_pkgrel_override_and_strict_fuzz_zero(self):
+        script = """
+            KWIN_LATENCY_PKGREL=3
+            source PKGBUILD
+            printf '%s\n%s\n' "$pkgver-$pkgrel" "${arch[*]}"
+        """
+        output = support.run(
+            ["bash", "-c", script],
+            cwd=ROOT,
+            check=True,
+            capture_output=True,
+        ).stdout.splitlines()
+        self.assertEqual(output[0], "6.8.3-3")
+        for arch_name in ("x86_64", "x86_64_v3", "x86_64_v4"):
+            self.assertIn(arch_name, output[1].split())
+        pkgbuild = (ROOT / "PKGBUILD").read_text()
+        self.assertIn("--fuzz=0", pkgbuild)
+        self.assertNotIn("KWIN_LATENCY_BAKED_KERNEL_RELEASE", pkgbuild)
 

@@ -566,9 +566,10 @@ NvidiaOutputLutConfig nvidiaOutputLutConfig(const std::deque<ColorOp::Operation>
                 return s_nvidiaOutputLutOnly;
             }
             // the PQ curve takes luminance normalized to its range; the LUT
-            // after it corrects the remaining offset and per-channel scale
+            // after it corrects the remaining offset and per-channel scale.
+            // Keep one integer step below 2^31 so llround(divisor * 2^32) stays within int64_t.
             const double divisor = (inverseTf->tf.maxLuminance - inverseTf->tf.minLuminance) / scale;
-            if (!std::isfinite(divisor) || divisor >= s_nvidiaDivisorLimit) {
+            if (!std::isfinite(divisor) || divisor >= s_nvidiaDivisorLimit - 1.0) {
                 return s_nvidiaOutputLutOnly;
             }
             return NvidiaOutputLutConfig{
@@ -610,6 +611,9 @@ NvidiaOutputLutColorOp::NvidiaOutputLutColorOp(DrmAbstractColorOp *next, DrmEnum
 
 std::optional<DrmAbstractColorOp::Priority> NvidiaOutputLutColorOp::colorOpPreference(const ColorOp::Operation &op)
 {
+    if (!LatencyExperiment::nvidiaOutputLut()) {
+        return DrmLutColorOp16::colorOpPreference(op);
+    }
     if (const auto inverseTf = std::get_if<InverseColorTransferFunction>(&op)) {
         if (inverseTf->tf.type == TransferFunction::PerceptualQuantizer) {
             return Priority::High;
@@ -626,7 +630,7 @@ std::optional<DrmAbstractColorOp::Priority> NvidiaOutputLutColorOp::colorOpPrefe
 
 void NvidiaOutputLutColorOp::program(DrmAtomicCommit *commit, const std::deque<ColorOp::Operation> &operations)
 {
-    m_config = nvidiaOutputLutConfig(operations);
+    m_config = LatencyExperiment::nvidiaOutputLut() ? nvidiaOutputLutConfig(operations) : s_nvidiaOutputLutOnly;
     DrmLutColorOp16::program(commit, operations);
     commit->addEnum(*m_transferFunction, m_config.transferFunction);
     commit->addProperty(*m_divisor, uint64_t(std::llround(m_config.divisor * s_nvidiaDivisorOne)));

@@ -8,6 +8,7 @@ machine.
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import unittest
@@ -125,12 +126,16 @@ def isolated_environment(base: Path) -> dict[str, str]:
     base, base/stubs comes first on PATH (see install_stubs), and the stubs
     log to base/argv.log and keep kwinrc keys in base/state."""
     (base / "state").mkdir(exist_ok=True)
+    modules = base / "modules"
+    (modules / os.uname().release).mkdir(parents=True, exist_ok=True)
     return {
         "PATH": f"{base / 'stubs'}:{SYSTEM_PATH}",
         "HOME": str(base),
         "XDG_CONFIG_HOME": str(base),
         "STUB_LOG": str(base / "argv.log"),
         "STUB_STATE": str(base / "state"),
+        "KWIN_LATENCY_MODULES_DIR": str(modules),
+        "KWIN_LATENCY_RELEASE_FILE": str(ROOT / "artifacts" / "RELEASE"),
         "LC_ALL": "C",
     }
 

@@ -32,32 +32,15 @@
       },
       "series": {
         "default": [
-          "0003-wakeup-instrumentation.patch",
-          "0004-adaptive-wakeup-margin.patch",
-          "0005-kernel-release-gate.patch",
-          "0006-adaptive-margin-v2.patch",
-          "0007-backends-libinput-add-gated-input-queue-telemetry.patch",
-          "0008-telemetry-sample-observers-outside-nanosecond-hot-paths.patch",
-          "0009-adaptive-render-budget.patch",
-          "0010-vrr-cadence-repaint-coalescing.patch",
-          "0011-bounded-latency-capture.patch",
-          "0012-reason-coded-capture.patch",
-          "0014-fix-inverse-srgb-linear-segment.patch",
-          "0017-exact-frame-and-color-capture.patch",
-          "0018-guard-wake-sample-consumption.patch",
-          "0019-default-low-latency-policy.patch",
-          "0020-runtime-optin-latency-policy.patch",
-          "0022-precisetimer-clamp-nonpositive-deadline.patch",
-          "0023-precisetimer-skip-idle-syscalls.patch",
-          "0024-renderloop-margin-stock-start.patch",
-          "0025-latency-experiment-shared-gate.patch",
-          "0026-drm-learned-commit-allowance.patch",
-          "0027-drm-nvidia-output-lut.patch",
-          "0029-keep-linear-offload-with-cursor.patch",
-          "0030-drm-tearing-with-other-planes.patch",
-          "0031-default-latency-policy-on.patch",
-          "0032-early-buffer-apply.patch",
-          "0033-latency-cleanup.patch"
+          "0001-core-latency-experiment-gate-and-policy.patch",
+          "0002-utils-precisetimer-clamping-and-idle-syscalls.patch",
+          "0003-core-renderloop-adaptive-timing-and-vrr-coalescing.patch",
+          "0004-telemetry-bounded-capture-and-input-probes.patch",
+          "0005-drm-learned-commit-allowance.patch",
+          "0006-drm-nvidia-output-lut.patch",
+          "0007-compositor-linear-offload-with-cursor.patch",
+          "0008-drm-tearing-with-other-planes.patch",
+          "0009-wayland-early-buffer-apply.patch"
         ]
       }
     },
@@ -68,8 +51,8 @@
       "current": true,
       "base": {
         "repository": "https://github.com/CachyOS/linux",
-        "commit": "36ae4c219cfbd02576048c7ca1d366cea5db8034",
-        "tag": "cachyos-7.3.1-1"
+        "commit": "d2e2a834539494377adfb9a0233624d9b6843946",
+        "tag": "cachyos-7.3.7-2"
       },
       "series": {
         "default": [
@@ -96,7 +79,7 @@
       "current": true,
       "base": {
         "repository": "https://git.kernel.org/pub/scm/linux/kernel/git/tj/sched_ext.git/",
-        "commit": "f7008fb94ee033c8de9f42ae2bf2911db73c17f9",
+        "commit": "05fb9c3599fafa37ff5d02519afec32d45c4a295",
         "branch": "for-next"
       },
       "series": {
@@ -146,14 +129,37 @@
       }
     },
     {
+      "component": "kernel/usb-hid-poll",
+      "version": "cachyos-7.3",
+      "path": "kernel/usb-hid-poll/cachyos-7.3",
+      "current": true,
+      "base": {
+        "repository": "https://github.com/CachyOS/linux",
+        "commit": "d2e2a834539494377adfb9a0233624d9b6843946",
+        "tag": "cachyos-7.3.7-2"
+      },
+      "series": {
+        "default": [
+          "0001-usb-core-service-HID-interrupt-endpoints-at-the-shor.patch",
+          "0002-HID-usbhid-drop-the-polling-interval-overrides.patch",
+          "0003-localversion-identify-experimental-build.patch"
+        ],
+        "all": [
+          "0001-usb-core-service-HID-interrupt-endpoints-at-the-shor.patch",
+          "0002-HID-usbhid-drop-the-polling-interval-overrides.patch",
+          "0003-localversion-identify-experimental-build.patch"
+        ]
+      }
+    },
+    {
       "component": "scheduler/scx-cake",
-      "version": "v1.2.2",
-      "path": "scheduler/scx-cake/v1.2.2",
+      "version": "v1.4.3",
+      "path": "scheduler/scx-cake/v1.4.3",
       "current": true,
       "base": {
         "repository": "https://github.com/sched-ext/scx",
-        "commit": "e7b3a219617472cf78880ac424714e52c932db61",
-        "tag": "v1.1.4"
+        "commit": "9e28779f65603bbab06b62392089adc96b9bcc65",
+        "tag": "v1.1.5"
       },
       "series": {
         "default": [
@@ -168,7 +174,7 @@
       "current": false,
       "base": {
         "repository": "https://github.com/RitzDaCat/scx",
-        "commit": "ff4212ae14a3abb778f561a9ecb093c276ea79e7",
+        "commit": "173f6b3d22fc59d58b491e1e25d618251a380392",
         "branch": "RitzDaCat/scx_cake-nightly"
       },
       "series": {
@@ -196,12 +202,12 @@
     },
     {
       "component": "wine",
-      "version": "cachyos-11.0-20261108",
-      "path": "wine/cachyos-11.0-20261108",
+      "version": "cachyos-11.0-20261203",
+      "path": "wine/cachyos-11.0-20261203",
       "current": true,
       "base": {
         "repository": "https://github.com/CachyOS/wine-cachyos",
-        "commit": "a872ee855be147e3f5ecf71a56ef8c97da6fafaf",
+        "commit": "5495ac83216428a4eda73a1ecde5d5030b6db0ca",
         "branch": "cachyos_11.0_release/dev"
       },
       "series": {
