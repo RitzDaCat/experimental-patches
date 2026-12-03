@@ -56,16 +56,18 @@ measured latency regression.
 
 The smallest behavior candidate is to swap `m_eventQueue` into a local deque
 while holding the mutex, release the mutex immediately, and process the local
-deque with the existing ordering and motion-coalescing rules. Gate that path to
-the exact CachyOS kernel and retain the original locked-drain path for LTS. Its
-keep/revert decision needs queue-wait telemetry before and after the change.
+deque with the existing ordering and motion-coalescing rules. Gate that path
+behind `/etc/kwin-latency/allowed-kernel` and retain the original locked-drain
+path on unapproved kernels. Its keep/revert decision needs queue-wait telemetry
+before and after the change.
 
 ## Experiment order
 
 1. Establish evdev kernel-to-reader latency under idle and game-load conditions.
-2. Add kernel-gated KWin counters for queue depth, newest-event age, number of
-   coalesced motions, button-event age, and time waiting for `m_mutex`. Keep
-   counters in memory; export only periodic aggregates so telemetry cannot
+2. Collect kernel-gated KWin counters (shipped in patch `0004`; see
+   `docs/INPUT_LATENCY_TELEMETRY.md`) for queue depth, newest-event age,
+   coalesced motions, button-event age, and time waiting for `m_mutex`. Counters
+   stay in memory and export only periodic aggregates so telemetry cannot
    become the latency source.
 3. Correlate KWin forwarding with the game's input sample and frame submission.
    Native Wayland and XWayland must be measured separately.

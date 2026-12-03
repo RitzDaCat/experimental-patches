@@ -1,6 +1,10 @@
 # Wayland frame pipeline and adaptive latency audit
 
-> This audit describes KWin 6.7.3 and NVIDIA 610.43.03. For the current versions, see
+> This historical audit describes KWin 6.7.3 and NVIDIA 610.43.03. KWin 6.8
+> replaced whole-ms wakeups with `PreciseTimer` and enabled `IN_FENCE_FD` on
+> NVIDIA upstream; revision 35 implements adaptive render budget (`0003`), VRR
+> coalescing (`0003`), learned DRM commit allowance (`0005`), and `ppoll()`
+> fence waits (`0009`). For current revision 35 behaviour, see
 > [KWIN_NVIDIA_REFERENCE_MAP](KWIN_NVIDIA_REFERENCE_MAP.md).
 
 Status: source audit and design proposal, not a claim of measured end-to-end

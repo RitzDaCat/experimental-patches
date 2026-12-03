@@ -64,8 +64,11 @@ Read two lines, every time, and again after any system update:
 ./bin/kwin-latencyctl enable
 ```
 
-Both apply live through the compositor's config watcher -- no logout. `enable`
-is the single reviewed policy; there are no tuning knobs to sweep.
+Both apply live through the compositor's config watcher -- no logout for
+timing, scanout, tearing, or early-apply policies (CRTC `NvidiaOutputLut`
+attachment is chosen at KWin startup, so switching between stock `GAMMA_LUT`
+and `NV_CRTC_REGAMMA_*` takes effect on the next login). `enable` is the single
+reviewed policy; there are no tuning knobs to sweep.
 
 ## Switch it per game from Steam
 
@@ -112,7 +115,7 @@ event that really happened.
 
 ## Report
 
-Open a **Test report** issue for results, good or bad. Open a **Bug report**
+Open a **Test result** issue for results, good or bad. Open a **Bug / regression**
 issue for anything that failed to build, install, or roll back. Both templates
 ask for the `status` output; paste it unedited.
 

@@ -50,19 +50,19 @@ only the replay part of the figure is this project's opportunity.
 
 This final chart covers only the fallback for unrelated damage while a fast
 active surface controls VRR. Continuous foreground damage cancels either
-fallback and schedules normally. Revision 3.9 tightens the stalled/transition
-ceiling without delaying the game path.
+fallback and schedules normally. Patch `0003` (originally revision 3.9)
+tightens the stalled/transition ceiling without delaying the game path.
 
 ### Claim boundaries
 
 | Evidence | Supports | Does not support |
 | --- | --- | --- |
 | KWin 6.7.4 source | The old delay is truncated to whole milliseconds and includes a fixed 1 ms allowance | A measured 1 ms end-to-end latency regression |
-| KWin 6.8.2 source | Wakeups use an absolute timerfd deadline; the fixed 1 ms allowance remains | A measured end-to-end cost of that allowance |
+| KWin 6.8.3 source | Wakeups use an absolute timerfd deadline; the fixed 1 ms allowance remains | A measured end-to-end cost of that allowance |
 | Instrumented timerfd capture | Precise wake delivery and raw per-output timing distributions | Input-to-photon latency without an external measurement device |
 | Legacy offline v2 replay | Controller behavior on the captured wake distribution | A live v2 result or a universal margin target |
 | Reference-model tests | Refresh scaling, reset behavior, path isolation, and outlier handling | Real GPU, KMS, VRR, or game stability |
-| Revision 3.9 source and model | The foreground branch is immediate and the fallback is phase/cadence derived | A measured gaming-latency reduction before A/B testing |
+| Patch `0003` source and model (rev 35) | The foreground branch is immediate and the fallback is phase/cadence derived | A measured gaming-latency reduction before A/B testing |
 
 At 240 Hz, one display interval is 4.17 ms. At 480 FPS, one game-render interval
 is 2.08 ms. A later compositor wake can reduce buffer age or occasionally allow

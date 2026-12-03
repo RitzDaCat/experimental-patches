@@ -13,6 +13,13 @@
 > the policy is on unless `Enabled=false`, so testers measure what they
 > installed. Live disable, one kwinrc key per behaviour and the exact-kernel
 > gate stay.
+>
+> **Status 2026-12-03:** revision 35 consolidates the gate and live `kwinrc`
+> policy into `patches/0001-core-latency-experiment-gate-and-policy.patch`,
+> replaces the compiled-in kernel string with root-owned
+> `/etc/kwin-latency/allowed-kernel` (refreshed via `kwin-latencyctl regate`
+> without rebuilding KWin), and adds `NvidiaOutputLut` and
+> `LinearCursorOffload` keys.
 
 Facts below come from `reference/patched-overlay/src/core/renderloop.cpp`,
 `bin/kwin-latencyctl`, `install.sh`, and

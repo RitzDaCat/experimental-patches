@@ -71,18 +71,22 @@ verify, compare against stock KWin, report, and recover.
 ## The patches
 
 All 9 consolidated subsystem patches, in apply order, in
-[`patches/`](v6.8.3/patches/). Every experimental behaviour stays off unless
-the running kernel matches `/etc/kwin-latency/allowed-kernel` (patch 1), and
-each behaviour has its own live `kwinrc` `[LatencyExperiment]` key.
+[`patches/`](v6.8.3/patches/). Patches 3 and 5–9 stay off unless the running
+kernel matches `/etc/kwin-latency/allowed-kernel` (patch 1) and `kwinrc`
+`[LatencyExperiment]` allows them (default on since revision 32; each has its
+own key, with patch 6 binding `NvidiaOutputLutColorOp` vs legacy `GAMMA_LUT` at
+CRTC startup). Patch 2 (`PreciseTimer`) is unconditional. Patch 4 (telemetry)
+is kernel-gated and default-off unless `KWIN_LATENCY_CAPTURE=1` or
+`KWIN_INPUT_LATENCY_TELEMETRY=1` is set.
 
 | # | Patch | What it does |
 | --- | --- | --- |
 | 1 | `0001-core-latency-experiment-gate-and-policy` | Exact-kernel fail-closed gate via root-owned `/etc/kwin-latency/allowed-kernel` (overridable by env) plus live `KConfigWatcher` `[LatencyExperiment]` policy switch |
-| 2 | `0002-utils-precisetimer-clamping-and-idle-syscalls` | Clamps non-positive timer deadlines to 1 ns and skips `timerfd` syscalls when stopping an already-inactive timer |
+| 2 | `0002-utils-precisetimer-clamping-and-idle-syscalls` | Unconditional: clamps non-positive timer deadlines to 1 ns and skips `timerfd` syscalls when stopping an already-inactive timer |
 | 3 | `0003-core-renderloop-adaptive-timing-and-vrr-coalescing` | Per-output, per-path adaptive wake reserve (starting at stock 1 ms), adaptive render budget, and VRR cadence-aligned unrelated-damage coalescing |
-| 4 | `0004-telemetry-bounded-capture-and-input-probes` | Exact-kernel-gated, default-off bounded capture of compositor, DRM, colour pipeline, and opt-in libinput queue timing |
-| 5 | `0005-drm-learned-commit-allowance` | Learns per-output DRM commit allowance (`DrmSafetyMargin`) from fixed-refresh page-flip outcomes with stock 1 ms ceiling (`AdaptiveSafetyMargin`) |
-| 6 | `0006-drm-nvidia-output-lut` | Programs NVIDIA `NV_CRTC_REGAMMA_TF`/`_DIVISOR`/`_LUT` for exact near-black PQ encoding (`NvidiaOutputLut`), plus inverse-sRGB round-trip test coverage |
+| 4 | `0004-telemetry-bounded-capture-and-input-probes` | Exact-kernel-gated, env-opt-in (`KWIN_LATENCY_CAPTURE=1` / `KWIN_INPUT_LATENCY_TELEMETRY=1`) bounded capture of compositor, DRM, colour pipeline, and libinput queue timing |
+| 5 | `0005-drm-learned-commit-allowance` | Learns per-output DRM commit allowance (`DrmSafetyMargin`) from fixed-refresh page-flip outcomes with stock `vblankTime + 1 ms` ceiling (`AdaptiveSafetyMargin`) |
+| 6 | `0006-drm-nvidia-output-lut` | Programs NVIDIA `NV_CRTC_REGAMMA_TF`/`_DIVISOR`/`_LUT` for exact near-black PQ encoding (`NvidiaOutputLut`, bound at CRTC startup), plus inverse-sRGB round-trip test coverage |
 | 7 | `0007-compositor-linear-offload-with-cursor` | Keeps linear blending and NVIDIA Lite direct scanout active while the hardware cursor is visible (`LinearCursorOffload`) |
-| 8 | `0008-drm-tearing-with-other-planes` | Keeps the cursor plane enabled during tearing and decides async presentation per commit, tracking CRTC colour state (`TearingWithOtherPlanes`) |
-| 9 | `0009-wayland-early-buffer-apply` | Applies a lone directly-scanned-out tearing/VRR surface before its acquire fence signals and waits on the DRM commit thread (`EarlyBufferApply`) |
+| 8 | `0008-drm-tearing-with-other-planes` | Keeps cursor/overlay planes enabled during tearing, decides async presentation per commit, tracks CRTC colour state, and excludes cursor-demoted frames from training `DrmSafetyMargin` (`TearingWithOtherPlanes`) |
+| 9 | `0009-wayland-early-buffer-apply` | Applies a lone directly-scanned-out tearing/VRR surface (explicit sync, no cursor) before its acquire fence signals and waits via `ppoll()` on the DRM commit thread (`EarlyBufferApply`) |

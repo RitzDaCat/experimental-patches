@@ -21,13 +21,15 @@ Current pass, 2026-12-03:
 
 - The CachyOS 7.3 `sched_ext` kernel set is rebased onto `cachyos-7.3.7-2`
   (`d2e2a8345394`, matching the live `linux-cachyos 7.3.7-2` package). All 5
-  patches apply with zero fuzz and all 13 touched objects compile with Clang
+  patches apply with zero fuzz and all 13 touched kernel `.c` files compile
+  individually (12 linked `.o` units in `kernel/sched/Makefile`) with Clang
   23.1.5 (`LLVM=1`, ThinLTO, 0 warnings); not booted.
 - USB HID minimum-interval polling (`kernel/usb-hid-poll/cachyos-7.3/`) is now
   published here on `cachyos-7.3.7-2`, with its standalone QEMU VM harness; all
   3 touched objects compile cleanly.
 - The TJ `for-next` track is rebased onto `05fb9c3599fa` (all 13 touched
-  objects compile cleanly); `for-7.4` remains current at `1f5dde349ac2`.
+  kernel `.c` files compile cleanly); `for-7.4` remains current at
+  `1f5dde349ac2`.
 - `scx_cake` release identity follows Arch/CachyOS `scx-scheds 1.1.5-1` (Cake
   `1.4.3-exp`), and the nightly identity follows `RitzDaCat/scx_cake-nightly`
   to `173f6b3d22fc` (Cake `1.4.5-exp`).
@@ -64,17 +66,17 @@ Before you test, make sure that:
 
 | Area | Patch set | Base | In short | Status |
 | --- | --- | --- | --- | --- |
-| Kernel | [sched-ext 7.3](kernel/sched-ext/cachyos-7.3/) | CachyOS 7.3.7-2 | bitops, lean idle, direct DSQ index, wake signals | series.all applies and all 13 touched objects compile on 7.3.7-2; not booted or measured |
-| Kernel | [usb-hid-poll 7.3](kernel/usb-hid-poll/cachyos-7.3/) | CachyOS 7.3.7-2 | service HID interrupt endpoints at minimum bus interval (1 ms FS / 125 us HS) | applies and all 3 touched objects compile on 7.3.7-2; standalone QEMU VM harness included |
+| Kernel | [sched-ext 7.3](kernel/sched-ext/cachyos-7.3/) | CachyOS 7.3.7-2 | bitops, lean idle, direct DSQ index, wake signals | series.all applies and all 13 touched `.c` files compile on 7.3.7-2 (12 linked `.o` units); not booted or measured |
+| Kernel | [usb-hid-poll 7.3](kernel/usb-hid-poll/cachyos-7.3/) | CachyOS 7.3.7-2 | service HID interrupt endpoints at minimum bus interval (1 ms FS / 125 us HS) | applies and all 3 touched objects compile on 7.3.7-2; standalone QEMU VM harness included (not booted on 7.3.7-2) |
 | Kernel | [TJ development tracks](kernel/sched-ext-tj/) | TJ for-7.4 (`1f5dde34`) and for-next (`05fb9c35`) | the same four features on upstream development | applies and affected objects build; not booted |
-| Kernel | [sched-ext upstream candidates](kernel/sched-ext/upstream/) | CachyOS 7.2.9-1 | the two measured wins (bitops kfuncs, lean idle), each standalone, for review | each applies and compiles alone; not for testers: no identity patch |
-| Scheduler | [scx_cake release identity](scheduler/scx-cake/v1.4.3/) | scx-scheds 1.1.5, Cake 1.4.3 | Arch/CachyOS release source; identity only | applies with zero fuzz; refreshed series not built |
-| Scheduler | [scx_cake nightly identity](scheduler/scx-cake/nightly/) | public scx_cake-nightly 173f6b3d22fc, Cake 1.4.5 | uses kernel patches 1, 2 and 4; falls back on a stock kernel | applies with zero fuzz; refreshed series not built |
+| Kernel | [sched-ext upstream candidates](kernel/sched-ext/upstream/) | CachyOS 7.2.9-1 (archival) | the two measured wins (bitops kfuncs, lean idle), each standalone, for review | archival 7.2 snapshot; each applies and compiles alone; not for testers: no identity patch |
+| Scheduler | [scx_cake release identity](scheduler/scx-cake/v1.4.3/) | scx-scheds 1.1.5, Cake 1.4.3 | Arch/CachyOS release source (already consumes kernel patches 1 and 4; falls back on stock kernels); identity patch only | applies with zero fuzz; refreshed series not built |
+| Scheduler | [scx_cake nightly identity](scheduler/scx-cake/nightly/) | public scx_cake-nightly 173f6b3d22fc, Cake 1.4.5 | post-1.4.3 Cake work; consumes kernel patches 1 and 4 (Cake >= 1.4.1 replaces Patch 2 with a private BPF idle word); falls back on stock kernels | applies with zero fuzz; refreshed series not built |
 | Compositor | [kwin](compositor/kwin/) | KWin 6.8.3 (Arch `6.8.3-3` / CachyOS `6.8.3-3.1`) | the compositor wakes later and more precisely | 9 consolidated subsystem patches (rev 35) with installer, `regate`, policy switch, capture and rollback tools; C++ and Python tests pass; no input-to-photon gain shown |
-| Audio | [goxlr-utility](audio/goxlr-utility/v1.2.4/) | v1.2.4 | no buffer allocation per sampler read | builds; not tested live |
+| Audio | [goxlr-utility](audio/goxlr-utility/v1.2.4/) | v1.2.4 | no buffer allocation per sampler read | builds and `--version` verified (debug); not tested live with hardware |
 | Wine | [wine](wine/cachyos-11.0-20261203/) | CachyOS Proton 11.0 dev 2026-12-03 (`5495ac83`) | in-process raw mouse input; render audio paced by the PipeWire graph; shorter XAudio2 output queue | rebased onto `5495ac83`; all 8 patches apply cleanly; earlier base measured with synthetic harnesses |
 | Proton | [proton-cachyos build](proton/proton-cachyos/cachyos-11.0-20261203/) | proton-cachyos dev `c41548ad` | builds a Steam Proton package with the Wine set | updated for `c41548ad` / Wine `5495ac83`; not yet rebuilt on this base |
-| Tools | [mangohud](tools/mangohud/v0.8.4/) | v0.8.4 | control socket fixes | in daily use on the author's machine |
+| Tools | [mangohud](tools/mangohud/v0.8.4/) | v0.8.4 | control socket fixes | patches 1-2 in daily use on the author's branch; 3-patch set applies cleanly |
 
 Status words: measured means numbers exist; shown means shown by reading
 the source; not shown means there is no evidence yet. A patch that builds
@@ -104,16 +106,17 @@ how to test it; kernel sets add compatibility and known issues. Each README
 has a test history: version, machine, and how far it got (applies,
 compiles, boots, daily use, measured).
 
-The kernel patches are developed as commits on the exp/* branches of
-[RitzDaCat/linux-exp](https://github.com/RitzDaCat/linux-exp), a fork of
-CachyOS/linux, and exported here with scripts/export_series.py.
+The `sched_ext` kernel patches are developed as commits on the `exp/*` branches
+of [RitzDaCat/linux-exp](https://github.com/RitzDaCat/linux-exp), a fork of
+CachyOS/linux, and exported here with `scripts/export_series.py`.
 
 Distributions and scripts should read [index.json](index.json), not folder
 names. Each entry gives component, version, path, current (the newest set
 of that component), base (repository and commit or tag, or archive and
-SHA-256) and series (patch lists in apply order). kernel/sched-ext/upstream/
-and research/ are not patch sets and are not listed. Whether a set still
-fits the current distribution or development source is recorded in
+SHA-256) and series (patch lists in apply order). `kernel/sched-ext/upstream/`,
+`kernel/sched-ext/research/`, `kernel/usb-hid-poll/vm/`, and
+`proton/proton-cachyos/` are not patch sets and are not listed. Whether a set
+still fits the current distribution or development source is recorded in
 [compatibility/targets.json](compatibility/targets.json).
 
 ```bash
@@ -143,8 +146,10 @@ fuzzy matching. Its temporary copies hold only the touched files and are
 removed on exit. Use a source tree you can throw away: a write failure
 during the final apply can leave partial changes.
 
-New kernel ports apply the identity patch only by default while boot tests
-are pending. Pass --series series.all for every feature.
+New `sched_ext` kernel ports apply the identity patch only by default while
+boot tests are pending. Pass `--series series.all` for every feature.
+(`kernel/usb-hid-poll/cachyos-7.3/` applies all 3 patches in its default
+`series`.)
 
 For KWin, follow its [bundled guide](compositor/kwin/v6.8.3/TESTING.md) and
 use its installer, which keeps the install and recovery checks.

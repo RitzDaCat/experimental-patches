@@ -33,7 +33,7 @@ typed DSQ compare is already present and is not reapplied.
 | Date | Gate | Result |
 | --- | --- | --- |
 | 2026-10-22 | Complete `series.all` | Applies with zero fuzz |
-| 2026-10-22 | Affected kernel objects | All 12 targets compile with Clang 23.1.3, with proxy execution disabled and enabled; sub-schedulers and IRQ accounting enabled |
+| 2026-10-22 | Affected kernel objects | All 12 linked `.o` units (covering all 13 touched `.c` files) compile with Clang 23.1.3, with proxy execution disabled and enabled; sub-schedulers and IRQ accounting enabled |
 | 2026-10-22 | Scalar-bitops BPF test | Object and skeleton build; verifier/runtime execution not performed |
 
 Patched touched-file bytes were checked against a fresh full-series application.

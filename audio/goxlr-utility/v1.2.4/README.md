@@ -6,18 +6,18 @@ the Linux daemon for TC-Helicon GoXLR mixers.
 | # | Patch | In short | Status |
 | --- | --- | --- | --- |
 | 1 | [audio-reuse-input-read-buffers](0001-audio-reuse-input-read-buffers.patch) | Stop allocating a new buffer on every sampler read | Builds; not installed or live-tested |
-| 2 | [identify-experimental-build](0002-identify-experimental-build.patch) | Daemon version ends in `-exp` | Builds; `--version` prints `1.2.4-exp` |
+| 2 | [identify-experimental-build](0002-identify-experimental-build.patch) | Daemon version ends in `-exp` | Builds; `--version` prints `goxlr-daemon 1.2.4-exp` |
 
 ## Before you start
 
 - Base: upstream tag `v1.2.4` (`0c093b4c9bfb59d3426357c008760ad6620f97ae`).
-- Source: the complete patch is included here; no private repository is needed.
+- Source: the complete patch series is included here; no private repository is needed.
 - License: MIT, with the [upstream notice](LICENSE) retained.
 - Apply: `scripts/apply.sh audio/goxlr-utility/v1.2.4 /path/to/goxlr-utility`
 - Verify: `goxlr-daemon --version` prints `goxlr-daemon 1.2.4-exp`.
 - Keep your current goxlr-utility package so you can reinstall it.
 
-Check out the matching public source tag, check and apply this patch, then
+Check out the matching public source tag, check and apply these patches, then
 follow the [upstream build guide](https://github.com/GoXLR-on-Linux/goxlr-utility/tree/v1.2.4)
 to build/package it for your distribution. `cargo check -p goxlr-audio` alone
 does not produce an installed daemon. Record the packaged daemon's identity and
@@ -42,16 +42,19 @@ back its existing read buffer directly.
 
 Why: The daemon records from the GoXLR's sampler input all the time it
 runs, so a sample can include about 30 ms of sound from before you pressed the
-button. On PipeWire each read returns 256 samples, about every 2.7 ms. The
-stock code builds a new vector for every read, copies the samples in, hands it
-over and frees it: roughly 370 allocations a second, forever, for audio that
-is usually thrown away.
+button. At 48 kHz stereo, each 1024-byte read yields 256 `f32` samples about
+every 2.67 ms (~375 reads/s). The stock PulseAudio path pushes into an
+unpreallocated `vec![]` (growing 0 → 4 → 8 → 16 → 32 → 64 → 128 → 256: 7
+heap allocations/reallocations per read, ~2,625 allocator calls/s) and frees it
+on every fragment for audio that is usually thrown away; the CPAL path also
+allocates a fresh `Vec` per read.
 
-Expected result: Slightly less CPU time for the GoXLR daemon, with
-identical audio. Nothing about how audio is handled changes: not the PipeWire
-quantum, fragment size, priority, routing, sample format or pre-record length.
-Not shown: it builds (`cargo check`, `cargo fmt --check`) but has not been
-packaged, installed or run.
+Expected result: Slightly less CPU time and allocator churn for the GoXLR
+daemon, with identical audio. Nothing about how audio is handled changes: not
+the PipeWire quantum, fragment size, priority, routing, sample format or
+pre-record length. Not shown: a debug build of `goxlr-daemon` compiles and
+prints `goxlr-daemon 1.2.4-exp`, and `cargo check` / `cargo fmt --check` pass,
+but it has not been packaged, installed, or live-tested against hardware.
 
 How to test:
 

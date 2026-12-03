@@ -1,9 +1,10 @@
 # Refresh-relative compositor timing controller
 
-Revision 3.8 adds an exact-kernel-gated controller for the two timing terms KWin
-can safely learn inside each output's `RenderLoop`: render prediction and timer
-wake reserve. The live policy has no fixed millisecond tuning constant. All
-durations are stored and evaluated as integer nanoseconds.
+Patch `0003` (revision 35; originally designed in revision 3.8) provides an
+exact-kernel-gated controller for the two timing terms KWin learns inside each
+output's `RenderLoop`: render prediction and timer wake reserve. The live
+policy has no fixed millisecond tuning constant. All durations are stored and
+evaluated as integer nanoseconds.
 
 ## Design boundary
 
@@ -25,7 +26,7 @@ be allowed to increase missed presentation deadlines.
 
 ## Per-output, per-path state
 
-KWin already owns one `RenderLoop` per output. Revision 3.8 stores four fixed
+KWin already owns one `RenderLoop` per output. Patch `0003` stores four fixed
 state records in each loop, one for each presentation path:
 
 - VSync;
@@ -35,8 +36,10 @@ state records in each loop, one for each presentation path:
 
 The 4K 240 Hz primary output therefore cannot learn from the 60 Hz secondary
 output. Changing an output's refresh rate resets both controllers for that
-output. Direct-scanout completions with no measured render work do not train the
-render predictor.
+output. Direct-scanout completions with no measured render work (`rawDuration <= 0 ns`)
+do not bootstrap or raise the render budget, but they still age the emergency
+reserve and advance the 128-sample decay window so a prior composited spike
+cannot stay latched forever during direct scanout.
 
 ## Refresh-derived bounds
 
@@ -79,7 +82,8 @@ recovery behavior. Exact-gated live mode never applies that floor:
    fixed array-free state record.
 4. Use the second-largest value as the persistent tail estimate, rejecting one
    isolated spike per window.
-5. Give a new single overrun an emergency reserve for eight composited frames.
+5. Give a new single overrun an emergency reserve for eight completed frames
+   (composited or direct scanout).
 6. If a second high observation arrives, raise the persistent budget
    immediately.
 7. After a clean window, remove one quarter of the excess, but at least one
@@ -90,25 +94,31 @@ no allocation, sorting, locking, file I/O, environment lookup, or clock read.
 
 ## Wake-margin update
 
-The existing v2 wake controller keeps its 256-sample, second-largest-tail
-policy and external-stall rejection. Revision 3.8 replaces its fixed 100 us
-floor, 50 us guard/decay, and 2 ms hard ceiling with the refresh formulas above.
+The wake controller uses a 256-sample, second-largest-tail policy with
+external-stall rejection, starting each path at stock's 1 ms allowance (clamped
+to the refresh-derived floor and ceiling) rather than fixed millisecond bounds.
 Clean-window descent is proportional rather than a fixed time step.
 
 ## Modes and kernel gate
 
-Both controls are evaluated only when
-`KWIN_COMPOSITOR_EXPERIMENT_KERNEL_RELEASE` exactly matches `uname -r` at KWin
-startup.
+Both controls are active only when the running kernel matches root-owned
+`/etc/kwin-latency/allowed-kernel` (overridable via
+`KWIN_COMPOSITOR_EXPERIMENT_KERNEL_RELEASE`) AND `[LatencyExperiment] Enabled`
+in `kwinrc` is true (default on since revision 32). Each control defaults to
+`2` (adaptive, active) when enabled and can be changed live via `kwinrc`
+(`SchedulerMarginMode`, `RenderBudgetMode`) or at startup via environment
+variables:
 
-| Variable | `0` | `1` | `2` |
+| Environment variable / `kwinrc` key | `0` | `1` | `2` (default when active) |
 | --- | --- | --- | --- |
-| `KWIN_ADAPTIVE_COMPOSITOR_MARGIN` | Configured fixed wake reserve | Learn only | Apply refresh-relative wake reserve |
-| `KWIN_ADAPTIVE_RENDER_BUDGET` | Stock render prediction | Learn only | Apply refresh-relative render prediction |
+| `KWIN_ADAPTIVE_COMPOSITOR_MARGIN` / `SchedulerMarginMode` | Fixed wake reserve (`SchedulerMarginUs`, stock 1 ms) | Learn only (shadow) | Apply refresh-relative wake reserve |
+| `KWIN_ADAPTIVE_RENDER_BUDGET` / `RenderBudgetMode` | Stock render prediction | Learn only (shadow) | Apply refresh-relative render prediction |
 
-On an LTS or recovery kernel with a different release, KWin uses the original
-timer, configured fixed wake allowance, and stock render predictor. Telemetry
-is not required for either live controller and can remain disabled.
+On a kernel mismatch (such as an unapproved LTS or recovery kernel), KWin fails
+closed to stock KWin 6.8.3 behaviour: stock `PreciseTimer`, the stock 1 ms
+fixed wake allowance (ignoring `KWIN_COMPOSITOR_SCHEDULING_MARGIN_US`), and
+stock render prediction. Telemetry is not required for either live controller
+and remains off by default.
 
 ## Test progression
 

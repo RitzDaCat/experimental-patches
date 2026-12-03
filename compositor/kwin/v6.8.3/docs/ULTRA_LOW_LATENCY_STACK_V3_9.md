@@ -1,5 +1,14 @@
 # Ultra-low-latency KWin stack, revision 3.9
 
+> **Status 2026-12-03 (revision 35 / KWin 6.8.3):** This is the original
+> revision 3.9 design note written against KWin 6.7.3. Since then, KWin 6.8
+> replaced `QBasicTimer` with `PreciseTimer` upstream, VRR cadence coalescing
+> moved into consolidated patch `0003` (default ON behind
+> `/etc/kwin-latency/allowed-kernel` and `[LatencyExperiment]` in `kwinrc`),
+> and the previously deferred DRM commit allowance shipped in patch `0005`. See
+> [KWIN_NVIDIA_REFERENCE_MAP](KWIN_NVIDIA_REFERENCE_MAP.md) for current rev 35
+> behaviour.
+
 ## Outcome
 
 Revision 3.9 keeps the active game repaint path immediate and replaces KWin's

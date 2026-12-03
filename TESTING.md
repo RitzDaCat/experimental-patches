@@ -1,11 +1,15 @@
 # Testing
 
 Check the [compatibility matrix](compatibility/) first. The CachyOS `7.3.7-2`
-and TJ development kernel ports apply and their affected objects compile; they
-have not been booted or measured. Pass `--series series.all` for all four
-`sched_ext` kernel features. The KWin bundle targets `6.8.3` (revision 35,
-matching Arch `6.8.3-3` or CachyOS `6.8.3-3.1`); it applies cleanly, compiles,
-and passes its patched C++ and Python tests.
+and TJ development `sched_ext` kernel ports apply and their touched objects
+compile; they have not been booted or measured. Pass `--series series.all` for
+all four `sched_ext` kernel features. The CachyOS `7.3.7-2`
+[USB HID polling set](kernel/usb-hid-poll/cachyos-7.3/) applies all 3 patches
+by default (`series`), compiles all 3 touched objects, and includes a
+standalone QEMU VM harness; `7.3.7-2` has not been booted on bare metal. The
+KWin bundle targets `6.8.3` (revision 35, matching Arch `6.8.3-3` or CachyOS
+`6.8.3-3.1`); it applies cleanly, compiles, and passes its patched C++ and
+Python tests.
 
 ## Before you start
 

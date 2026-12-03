@@ -11,15 +11,17 @@ is the current one.
 
 | Component | Version | Source read |
 | --- | --- | --- |
-| KWin | 6.8.3 plus this repository's series, revision 30 | dev tree `~/.cache/kwin-latency-dev/kwin-6.8.3`, branch `r30`; base `ff0e778` is upstream `v6.8.3` |
+| KWin | 6.8.3 plus this repository's series, revision 35 | upstream `v6.8.3` (`ff0e778`) + Arch `6.8.3-3` input fixes (`19404161`, `47f03822`) + consolidated patches `0001`–`0009` |
 | NVIDIA | open kernel modules 620.73.04 | `/usr/src/nvidia-620.73.04` (`kernel-open/nvidia-drm`, `src/nvidia-modeset`) |
-| Kernel | 7.3.5-2-cachyos | |
+| Kernel | 7.3.5-2-cachyos (capture baseline) | |
 | GPU | GeForce RTX 4090 | |
 | Hardware dumps | `tools/drm_color_pipeline_probe.cpp` | `docs/data/nvidia-620.73.04/` |
 
-KWin locations are `path:line` in the `r30` tree. Each KWin row says whether
-the code is upstream (U) or from a patch in this series (P and the patch
-number). NVIDIA locations are relative to `/usr/src/nvidia-620.73.04`.
+KWin `path:line` anchors below were recorded against the revision 30 tree (before
+the 27-patch to 9-patch consolidation); patch identifiers (`0001`–`0009`) and
+behavioral descriptions reflect revision 35. Each KWin row says whether the code
+is upstream (U) or from a patch in this series (`0001`–`0009`). NVIDIA locations
+are relative to `/usr/src/nvidia-620.73.04`.
 
 Short names: `nvidia-drm/` is `kernel-open/nvidia-drm/nvidia-drm-*.c`,
 `nvkms/` is `src/nvidia-modeset/src/nvkms-*.c`, `kapi` is
@@ -139,7 +141,8 @@ flowchart LR
 | `drm-probe-revision29-lockscreen.txt` | revision 29, lock screen, cursor visible | 4K head: primary plane on NVIDIA Full with an AR24 buffer, output TF Default (the pink case); 1080p head: NVIDIA Lite with output TF PQ and divisor 26.316 |
 
 The NVIDIA Full selection in the lock screen dump came from the compensation
-code that revision 30 removed. Revision 30 has not been probed yet.
+code that revision 30 removed. Revisions 30 through 35 have not been re-probed
+yet.
 
 ### 1.5 KWin colour decisions
 
@@ -180,7 +183,7 @@ flowchart TD
     N -- "yes" --> RS["resetPostBlendPipeline"]
     N -- "no" --> E{"a scanout candidate's<br/>desc to blendingColor<br/>is not identity?"}
     E -- "no" --> RS
-    E -- "yes" --> PB{"setPostBlendPipeline<br/>linear blend, CRTC encodes<br/>(P29 keeps this with a cursor)"}
+    E -- "yes" --> PB{"setPostBlendPipeline<br/>linear blend, CRTC encodes<br/>(0007 keeps this with a cursor)"}
     PB -- "refused or test fails" --> RS
     PB -- "ok" --> PL["plane pipeline =<br/>desc to layerBlendingColor"]
     RS --> PL
@@ -193,26 +196,29 @@ flowchart TD
     TP -- "fail" --> FB
     ERR --> FB["fall back: scene + cursor,<br/>then scene only<br/>compositor.cpp:1057-1081"]
     FB --> SG["scene composited: offload reset,<br/>scene renders into blendingColor"]
-    TP -- "pass" --> RL["renderLayers<br/>repaint layers with stale colour (P29)"]
+    TP -- "pass" --> RL["renderLayers<br/>repaint layers with stale colour (0007)"]
     SG --> RL
 ```
 
 | Step | Location |
 | --- | --- |
 | Overlay use off for NVIDIA in release builds | `src/backends/drm/drm_output.cpp:363-373` (U) |
-| Offload decision; replaces upstream's single-layer test | `src/compositor.cpp:865-891` (P29), reset at `892-895` (U) |
+| Offload decision; replaces upstream's single-layer test | `src/compositor.cpp:865-891` (`0007`), reset at `892-895` (U) |
 | `setPostBlendPipeline`: needs atomic, colour pipelines, no lease, no shadow buffer; skips the test in steady state | `drm_output.cpp:838-874` (U) |
-| Plane pipeline built and matched | `compositor.cpp:512-601` (U, P11 and P12 telemetry); `drm_pipeline.cpp:298-315` (U) |
+| Plane pipeline built and matched | `compositor.cpp:512-601` (U, `0004` telemetry); `drm_pipeline.cpp:298-315` (U) |
 | Early scanout checks: shadow buffer, PreferAccuracy | `drm_egl_layer.cpp:112-127` (U) |
-| Rendered layers without a shadow buffer (the cursor, and the scene when the offload is off) draw into `layerBlendingColor` | `drm_egl_layer_surface.cpp:171` (P29) |
-| Stale colour repaint | `compositor.cpp:1095-1099`, `drm_egl_layer.cpp:86-89`, `drm_egl_layer_surface.cpp:309-312` (P29) |
+| Rendered layers without a shadow buffer (the cursor, and the scene when the offload is off) draw into `layerBlendingColor` | `drm_egl_layer_surface.cpp:171` (`0007`) |
+| Stale colour repaint | `compositor.cpp:1095-1099`, `drm_egl_layer.cpp:86-89`, `drm_egl_layer_surface.cpp:309-312` (`0007`) |
 | Fallbacks | `compositor.cpp:1057-1081`, `1146-1176` (U) |
 
-Plane pipelines and the post-blend offload, and so all of P29's effect, exist
+Plane pipelines and the post-blend offload, and so all of `0007`'s effect, exist
 only when `KWIN_DRM_USE_COLOR_PIPELINE=1`: `setPostBlendPipeline` needs
 `colorPipelineSupported()` (`drm_output.cpp:844`), which is false otherwise.
 Upstream 6.8.3 defaults the variable to off (`src/backends/drm/drm_gpu.cpp:61`,
-`207`). Revision 30 has no NVIDIA-specific plane gate.
+`207`). In revision 35, `0007` is additionally gated behind `[LatencyExperiment]`
+`LinearCursorOffload` / `KWIN_LINEAR_CURSOR_OFFLOAD` (`0001`, default on when
+the running kernel matches `/etc/kwin-latency/allowed-kernel`). Revision 35 has
+no NVIDIA-specific plane gate.
 
 #### Pipeline pick
 
@@ -234,24 +240,28 @@ no retry with the next pipeline. Derived from the matcher
 
 | Output | Post-blend ops | NVIDIA output LUT | Location |
 | --- | --- | --- | --- |
-| HDR, offload on | multiplier, inverse PQ | TF PQ, divisor = range / scale | `drm_colorop.cpp:521-645` (P27) |
+| HDR, offload on | multiplier, inverse PQ | TF PQ, divisor = range / scale | `drm_colorop.cpp:521-645` (`0006`) |
 | HDR, offload off | gamma 2.2 TF, inverse PQ | TF Default, uniform LUT | same |
 | SDR, offload on | multiplier, inverse gamma 2.2 | TF Default, uniform LUT | same |
 
-With P27 the NVIDIA output LUT replaces `GAMMA_LUT`
-(`drm_crtc.cpp:65-88`, `116-119`). Connector properties (Colorspace,
-HDR_OUTPUT_METADATA from EDID, max bpc) are written on modeset commits, and on
-the next ordinary commit when `needsModesetProperties` is set
-(`drm_pipeline.cpp:91-96`, `199-204`, `395-470`, U).
+With `0006` (`[LatencyExperiment] NvidiaOutputLut` / `KWIN_NVIDIA_OUTPUT_LUT`,
+default on under `0001`), the NVIDIA output LUT replaces `GAMMA_LUT` at CRTC
+creation (`drm_crtc.cpp:65-88`, `116-119`). Toggling `NvidiaOutputLut=false`
+live on a CRTC created with `0006` active falls back to a uniform
+`NV_CRTC_REGAMMA_LUT` (rather than rebinding legacy `GAMMA_LUT`), and moving
+from disabled startup to `NV_CRTC_REGAMMA_*` requires a KWin restart. Connector
+properties (Colorspace, HDR_OUTPUT_METADATA from EDID, max bpc) are written on
+modeset commits, and on the next ordinary commit when `needsModesetProperties`
+is set (`drm_pipeline.cpp:91-96`, `199-204`, `395-470`, U).
 
 ### 1.6 Open colour items
 
-Found while mapping; none is fixed in revision 30.
+Found while mapping; none is fixed in revision 35.
 
 1. Test churn: if the offload test passes but scanout then fails, the fallback
    resets the offload and the next frame tests it again
    (`drm_output.cpp:838-874`, `compositor.cpp:1057-1081`, U; reached more often
-   with P29).
+   with `0007`).
 2. SDR with the offload, and HDR without it, encode through a uniform
    1024-entry LUT. Near black the first step spans about 4% of output. Not
    measured.
@@ -296,14 +306,14 @@ sequenceDiagram
     M->>C: wl_pointer / wl_keyboard, flushed at end of loop pass
     C->>C: render frame on GPU
     C->>M: wl_surface.commit + acquire fence
-    M->>M: transaction waits on fence (eventfd / sync file notifier)
+    M->>M: transaction waits on fence (0009 skips for lone direct-scanout VRR/tearing surface)
     M->>M: apply state, RenderLoop::scheduleRepaint
     M->>M: PreciseTimer wake = target - expected time
     M->>M: composite: setupLayers, atomic TEST_ONLY
     M->>M: render if composited, GL fence
-    M->>CT: present: addCommit, fence deadline set
+    M->>CT: present: addCommit, fence deadline set, wake eventfd (0009)
     CT->>CT: sleep_until target - safety margin
-    CT->>CT: poll(0) on buffer fences
+    CT->>CT: ppoll() on buffer fences + wake eventfd (0009) / poll(0) stock
     CT->>NV: DRM_IOCTL_MODE_ATOMIC NONBLOCK + PAGE_FLIP_EVENT
     NV->>P: flip latches at next vblank (VRR: when frame is ready)
     NV->>M: page flip event
@@ -351,9 +361,15 @@ flowchart TD
     CP -- "yes" --> WF["timer stopped,<br/>cursor goes with the frame<br/>compositor.cpp:838-842"]
 ```
 
-Under tearing the cursor plane is off (`drm_output.cpp:112-134`), and an
-enabled cursor or overlay plane downgrades a tearing request
-(`drm_output.cpp:307-314`). All upstream.
+Upstream disables the cursor plane under tearing (`drm_output.cpp:112-134`) and
+downgrades a tearing request whenever a cursor or overlay plane is enabled
+(`drm_output.cpp:307-314`). In revision 35, patch `0008`
+(`TearingWithOtherPlanes`, default on under `[LatencyExperiment]`) keeps the
+hardware cursor plane enabled and decides tearing per commit: a commit stays
+tearing while only the primary plane's `FB_ID` changes, and falls back to VSync
+when another plane changes, modeset properties change, or CRTC color-pipeline
+or CRTC assignment state changes. Cursor-demoted frames immediately following
+async flips are excluded from training `0005` (`DrmSafetyMargin`).
 
 ### 2.5 Client commit readiness
 
@@ -376,14 +392,20 @@ The FIFO barrier is cleared when the frame is queued by `present()`, not at
 the page flip (`surfaceitem_wayland.cpp:286`, `surface.cpp:1313-1326`). Frame
 callbacks go out after `present()` with the previous flip's timestamp;
 presentation feedback goes out at the page flip (`presentationtime.cpp:67-97`).
-All upstream.
+Under revision 35, patch `0009` (`EarlyBufferApply`, default on under
+`[LatencyExperiment]`) bypasses the main-thread `Transaction::watchSyncObj()`
+wait for a lone surface previously scanned out directly on a tearing or VRR
+output with explicit sync (`linux-drm-syncobj`), no hardware cursor shown, and
+no secondary consumer: it exports the acquire timeline point as a `sync_file`
+and applies the state immediately so `DrmCommitThread` waits on the fence in
+`ppoll()` instead of stalling `wl_surface.commit` on the main thread.
 
 ### 2.6 RenderLoop scheduling
 
 ```mermaid
 flowchart TD
     SR["scheduleRepaint<br/>renderloop.cpp:683-718"] --> VD{"VRR or tearing, an active window<br/>on this output at 33.3 ms or faster,<br/>and damage not from it?<br/>renderloop.cpp:731-748"}
-    VD -- "yes" --> DF["defer: stock 33.3 ms timer;<br/>P0010 coalescer: max(lastFlip + cadence, now)<br/>renderloop.cpp:226-245"]
+    VD -- "yes" --> DF["defer: stock 33.3 ms timer;<br/>0003 coalescer: max(lastFlip + cadence, now)<br/>renderloop.cpp:226-245"]
     VD -- "no" --> PF{"pending frames<br/>below cap? (1 VRR/tearing, 2 else)"}
     DF --> PF
     PF -- "no" --> RS["pendingReschedule"]
@@ -399,16 +421,20 @@ flowchart TD
     DI --> CM["Compositor::composite"]
 ```
 
-This series' controllers run only when the kernel release matches and kwinrc
-`[LatencyExperiment] Enabled` is set (`src/core/latencyexperiment.cpp:33-50`,
-`70-106`, P20 and P25); otherwise the stock values run on the same paths.
+This series' gated controllers run when the running kernel matches
+`/etc/kwin-latency/allowed-kernel` (overridable via
+`KWIN_COMPOSITOR_EXPERIMENT_KERNEL_RELEASE`) and `kwinrc`
+`[LatencyExperiment] Enabled` is on (default on since revision 32;
+`src/core/latencyexperiment.cpp`, `0001`). Patch `0002` (`PreciseTimer`
+clamping and idle syscall elision) is unconditional; otherwise stock values run
+on the same paths.
 
 | Controller | What it learns | Location |
 | --- | --- | --- |
-| Wake margin | timer lateness (actual minus armed wake): second-largest plus a guard, per presentation mode, window 256; floor refresh/256, ceiling refresh/4 | `renderloop.cpp:257-371` (P04, P06, P18, P24) |
-| Render budget | raw render span without the stock 2 ms floor; floor refresh/64, ceiling 2 x refresh, window 128 | `renderloop.cpp:82-219` (P09) |
-| Commit allowance | whole DRM safety base from fixed-refresh page flip timestamps, hit or miss within interval/8; floor refresh/2048, ceiling stock | `drm_commit_thread.cpp:522`, `578-595`; `drm_safety_margin.cpp:16-62` (P26) |
-| VRR repaint coalescing | defer non-driver damage to the game's cadence instead of 33.3 ms | `renderloop.cpp:226-236` (P10) |
+| Wake margin | timer lateness (actual minus armed wake): second-largest plus a guard, per presentation mode, window 256; floor refresh/256, ceiling refresh/4 | `renderloop.cpp:257-371` (`0003`) |
+| Render budget | raw render span without the stock 2 ms floor; floor refresh/64, ceiling 2 x refresh, window 128 | `renderloop.cpp:82-219` (`0003`) |
+| Commit allowance | whole DRM safety base from fixed-refresh page flip timestamps, hit or miss within interval/8; floor refresh/2048, ceiling stock (`vblank + 1 ms`) | `drm_commit_thread.cpp:522`, `578-595`; `drm_safety_margin.cpp:16-62` (`0005`) |
+| VRR repaint coalescing | defer non-driver damage to the game's cadence instead of 33.3 ms | `renderloop.cpp:226-236` (`0003`) |
 
 The stock DRM safety margin is a base of vblank time plus 1 ms (overridable
 with `KWIN_DRM_OVERRIDE_SAFETY_MARGIN`) plus an extra of up to
@@ -431,17 +457,21 @@ flowchart TD
     IF -- "yes" --> WC["wait on condition variable,<br/>1 s page flip timeout"]
     IF -- "no" --> SU["sleep_until target - safety<br/>not woken by new commits<br/>drm_commit_thread.cpp:85-95"]
     SU --> OP["optimizeCommits: merge,<br/>TEST_ONLY on this thread"]
-    OP --> RY{"ready: target + 500 us reached<br/>and poll(0) shows every buffer fence signalled<br/>drm_commit.cpp:329-333"}
-    RY -- "not ready" --> RT["retry: +50 us VRR/tearing,<br/>+1 vblank VSync"]
+    OP --> RY{"ready: target + 500 us reached<br/>and every buffer fence signalled<br/>(0009 waits via ppoll on fds + wake eventfd)"}
+    RY -- "not ready" --> RT["retry: ppoll wakeup (0009) or +50 us VRR/tearing,<br/>+1 vblank VSync"]
     RY -- "ready" --> SB["DRM_IOCTL_MODE_ATOMIC<br/>NONBLOCK, PAGE_FLIP_EVENT,<br/>ASYNC for tearing"]
     SB --> PF["page flip event on main thread<br/>drm_gpu.cpp:587-632"]
     PF --> PFD["presentation feedback,<br/>notifyFrameCompleted,<br/>queued commits re-targeted to next vblank,<br/>commit thread may go again<br/>drm_commit_thread.cpp:415-437"]
 ```
 
 `IN_FENCE_FD` is now set for every driver (`drm_commit.cpp:129-130`, U), but
-the buffer is already signalled because readiness is polled first. A busy main
-thread delays every output's next commit, because each commit thread waits for
-the main thread to handle the previous page flip.
+the buffer is already signalled before `DRM_IOCTL_MODE_ATOMIC` is issued. In
+revision 35, patch `0009` replaces the 50 us readiness-poll loop on VRR/tearing
+commits with `ppoll()` over the buffer readiness fds plus an `eventfd` signalled
+by `addCommit()` (guarding against null `bufferRef`, empty fd sets, and
+`POLLERR`/`POLLHUP`/`POLLNVAL` spins). A busy main thread still delays every
+output's next commit, because each commit thread waits for the main thread to
+handle the previous page flip.
 
 ### 2.8 Waits and bounds in KWin
 
@@ -449,7 +479,7 @@ the main thread to handle the previous page flip.
 | --- | --- | --- |
 | libinput mutex, reader vs drain | `connection.cpp:265`, `386` | none |
 | Wayland flush | `display.cpp:128` | end of the current loop pass |
-| Transaction fence notifier | `transaction.cpp:22-31` | none |
+| Transaction fence notifier | `transaction.cpp:22-31` | none (bypassed by `0009` for lone direct-scanout VRR/tearing surfaces) |
 | Commit timing and FIFO fallback timer | `surface.cpp:1263-1279`, `surface_p.h:220` | ceil ms of max(target minus now when commit timing waits, FIFO interval when the FIFO barrier waits); FIFO interval 50 ms until the first frame, then max(1.25 x refresh, 33.3 ms) |
 | VRR deferral | `renderloop.cpp:236`, `244` | stock 33.3 ms; coalescer max(cadence, refresh) |
 | Compositor wake | `renderloop.cpp:497` | expected time, at most 2 vblanks |
@@ -457,7 +487,7 @@ the main thread to handle the previous page flip.
 | Commit thread, flip in flight | `drm_commit_thread.cpp:50` | 1 s |
 | Commit thread, idle | `drm_commit_thread.cpp:52` | none |
 | Commit thread sleep | `drm_commit_thread.cpp:89` | target minus safety margin |
-| Fence not ready | `drm_commit_thread.cpp:103`, `105` | 50 us (VRR, tearing) or 1 vblank (VSync) |
+| Fence not ready | `drm_commit_thread.cpp:103`, `105` | `ppoll()` on buffer fds + wake `eventfd` (`0009`) or 50 us fallback (VRR, tearing); 1 vblank (VSync) |
 | VRR cursor delay | `drm_commit_thread.cpp:123`, `130` | lastFlip + at most 33.3 ms, 50 us polling |
 | `glFinish` fallback | `drm_egl_layer_surface.cpp:278` | only without a native fence |
 
@@ -584,8 +614,9 @@ length before the first active line. If so:
   assumes stamps at the first active line. On `vblank=N` stock KWin then
   commits one blank length earlier than it needs to: 461.4 us on DP-2,
   653.7 us on DP-3.
-- P26 starts at that allowance and lowers it while no commit misses
-  (`drm_safety_margin.cpp:27-62`), so it can learn the extra blank away.
+- `0005` (`DrmSafetyMargin`) starts at that allowance and lowers it while no
+  commit misses (`drm_safety_margin.cpp:27-62`), so it can learn the extra
+  blank away.
 - Clients get a presentation time one blank length before the first pixel.
 
 The `vblank=Y` capture settles it: its stamps would be one blank length
@@ -619,7 +650,7 @@ later than these if the reading is right.
   core method, all latched with the same update
   (`nvkms/evo3.c:4347-4492`, `5080-5170`).
 - 610.43.03 waited on a LUT notifier for colour changes
-  (`reference/upstream/nvidia-open-610.43.03/kernel-open/nvidia-drm/nvidia-drm-modeset.c:759`, `908`);
+  (NVIDIA 610.43.03 `kernel-open/nvidia-drm/nvidia-drm-modeset.c:759`, `908`);
   620.73.04 has no `checkLutNotifier`.
 
 ### 2.13 Waits and bounds in the driver
@@ -648,9 +679,9 @@ frame without a flip moves KWin's guess 29.8 us early:
 - The first frame after an idle gap is planned that much early, and waits
   that much longer for the latch: 1.78 ms after 1 s idle on DP-3, 6.9 us on
   DP-2.
-- P26 scores a flip against its target with a tolerance of 1/8 of the
-  interval (`drm_commit_thread.cpp:460-477`). The drift can land in the
-  "one frame late" band without any commit being late:
+- `0005` (`DrmSafetyMargin`) scores a flip against its target with a tolerance
+  of 1/8 of the interval (`drm_commit_thread.cpp:460-477`). The drift can land
+  in the "one frame late" band without any commit being late:
 
 ```mermaid
 flowchart TD
@@ -671,7 +702,8 @@ programs a rounder pixel clock than the mode; not confirmed.
 
 ## Part 3: Open items
 
-Found while mapping; none is changed by revision 30. Colour items are in 1.6.
+Found while mapping; unless noted below, these remain open in revision 35.
+Colour items are in 1.6.
 
 1. Flip timestamps with `nvidia_drm vblank=N` come 5 to 22 us after an
    NVIDIA interrupt at idle (2.10), likely at the blank start rather than
@@ -681,7 +713,8 @@ Found while mapping; none is changed by revision 30. Colour items are in 1.6.
    the last presentation and the commit thread's last page flip
    (`drm_pipeline.cpp:547-552`, `renderloop.cpp:588-591`,
    `drm_commit_thread.cpp:427`), which moves the VSync grid off the real
-   vblank. P26 also trains on these commits and scores them as hits.
+   vblank. `0005` also trains on these commits and scores them as hits
+   (cursor-demoted frames following async flips are excluded by `0008`).
 3. A cursor move wakes a full composite as well as the cursor commit under
    VSync; with nothing else to update the frame re-adds the primary plane
    (`drm_pipeline.cpp:83-90`). Cost not measured.
@@ -689,15 +722,16 @@ Found while mapping; none is changed by revision 30. Colour items are in 1.6.
    driver for a frame to carry it.
 5. Every NVKMS ioctl and both completion hops share `nvkms_lock`, so two
    outputs delay each other's flips.
-6. The KWin commit thread's sleep is not woken by a new commit, and every
-   output's next commit waits for the main thread to handle the previous flip
-   (2.7).
+6. The KWin commit thread's timed sleep before `target - safety` is not woken
+   by a new commit (patch `0009` adds an `eventfd` wakeup when waiting on
+   buffer fences in `ppoll()`), and every output's next commit still waits for
+   the main thread to handle the previous flip (2.7).
 7. LUT surface reuse may hand a surface back while the old flip still scans it
    out (`nvidia-drm/crtc.c:2403-2409`, `2636-2640`). Not verified; depends on
    whether the hardware reads LUTs every frame.
-8. KWin and P26 use the mode's refresh rate, but DP-3 runs 1786 ppm slower
+8. KWin and `0005` use the mode's refresh rate, but DP-3 runs 1786 ppm slower
    (2.14). The first frame after idle waits longer than planned, and an idle
-   gap of about 8.2 to 9.4 s on DP-3 makes P26 score an on-time commit as a
+   gap of about 8.2 to 9.4 s on DP-3 makes `0005` score an on-time commit as a
    miss, which pins its floor.
 9. Not traced: RM interrupt paths and VRR trap methods (closed or firmware
    side), Qt's order between timerfd, DRM fd and Wayland fd in one loop pass,

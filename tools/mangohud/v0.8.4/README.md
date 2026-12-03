@@ -12,18 +12,23 @@ overlay (toggle it, start and stop logging and so on).
 
 ## Before you start
 
-- Base: upstream tag `v0.8.4` (`992103e4fb744897826de04ea00a2f71e7018214`). Exported with `git format-patch` from the
-  author's `control-socket-fixes` branch; each patch's commit message has the
-  full detail.
+- Base: upstream tag `v0.8.4` (`992103e4fb744897826de04ea00a2f71e7018214`).
+  Patches 1–2 were exported with `git format-patch` from the author's
+  `control-socket-fixes` branch (each commit message has the full detail);
+  patch 3 is this collection's experimental identity patch.
 - Apply: `scripts/apply.sh tools/mangohud/v0.8.4 /path/to/MangoHud`
 - Only matters if you use the control socket (`control=` in your MangoHud
   config).
 - License: MIT; [upstream license](LICENSE) and [Intel notices](NOTICE).
 
 Use the [upstream v0.8.4 build instructions](https://github.com/flightlessmango/MangoHud/tree/v0.8.4#installation---build-from-source)
-after applying the series. Enable the `mangohudctl` Meson build option to install
-the `mangohud-control` client. Restart the test game after installing the layer so it loads
-the new build; record the layer version and which control client you used.
+after applying the series. Note that `-Dmangohudctl=true` builds `mangohudctl`
+(a SysV IPC client for `mangoapp`, not the Vulkan layer's abstract Unix control
+socket). To talk to the Vulkan layer's `control=` socket, use the Python
+`mangohud-control` package under `control/` in the MangoHud source tree (e.g.,
+`pip install ./control` or `python3 control/src/control/__init__.py`). Restart
+the test game after installing the layer so it loads the new build; record the
+layer version and which control client you used.
 
 ## Tested on
 
@@ -50,16 +55,18 @@ one file descriptor for the life of the game.
 Expected result: Child processes no longer hold MangoHud's socket, and no
 descriptors leak. Nothing visible changes in the overlay.
 
-How to test: With the game running, `ls -l /proc/<child pid>/fd` for a
-child process (such as `WowVoiceProxy.exe`) no longer shows the
-`@mangohud-<pid>` socket.
+How to test: With the game running, check abstract Unix socket owners with
+`ss -xap | grep mangohud` (or `lsof -U -p <child pid>`) and confirm a child
+process (such as `WowVoiceProxy.exe`) no longer holds `@mangohud-<pid>`.
 
 ## 2. Share one control socket across Vulkan instances
 
-What it changes: The control socket is opened once per process, and every
-Vulkan instance uses that same socket. Closing an instance no longer closes
-it; it is released when the game exits. Each accepted client connection is
-still per instance, and is now closed with it.
+What it changes: The control socket is opened once per process (stored in a
+process-lifetime `static const int fd`), and every Vulkan instance uses that
+same socket. Closing an instance no longer closes it; it is released when the
+game exits. Each accepted client connection is still per instance, and is now
+closed with it. Because the listening descriptor is initialized once, the first
+`control=` socket path configured in the process wins for the process lifetime.
 
 Why: Some games create a short-lived Vulkan instance first, only to list
 GPUs (vkd3d-proton does this; seen with World of Warcraft). That first instance

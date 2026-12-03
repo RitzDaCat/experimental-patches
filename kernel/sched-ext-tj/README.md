@@ -2,14 +2,15 @@
 
 Requested source: [TJ sched_ext](https://git.kernel.org/pub/scm/linux/kernel/git/tj/sched_ext.git/).
 All four kernel experiments are ported to two independently pinned development
-bases. KWin, audio and MangoHud are userspace patches and do not apply here.
+bases. KWin, Wine/Proton, audio and MangoHud are userspace patches and do not
+apply here.
 The patches are exported from branches exp/tj-for-7.4 and exp/tj-for-next of
 [RitzDaCat/linux-exp](https://github.com/RitzDaCat/linux-exp).
 
 | Track | Commit | Result |
 | --- | --- | --- |
-| [for-7.4](for-7.4/) | `1f5dde349ac2fca1f119ae8de3f0d2f1c2a8d338` | Complete series applies; affected objects compile with proxy execution off/on; scalar-bitops BPF object/skeleton builds |
-| [for-next](for-next/) | `f7008fb94ee033c8de9f42ae2bf2911db73c17f9` | Complete series applies; affected objects compile with proxy execution enabled |
+| [for-7.4](for-7.4/) | `1f5dde349ac2fca1f119ae8de3f0d2f1c2a8d338` | Complete series applies; 12 linked `.o` units (13 touched `.c` files) compile with proxy execution off/on; scalar-bitops BPF object/skeleton builds |
+| [for-next](for-next/) | `05fb9c3599fafa37ff5d02519afec32d45c4a295` | Complete series applies; all 13 touched `.c` files compile (12 linked `.o` units, Clang 23.1.5, 0 warnings; proxy execution last explicitly confirmed on `f7008fb94ee0`) |
 
 The `for-7.4` Makefile reports `7.3.0-rc1` and `for-next` reports `7.3.0`.
 `for-7.4` names the development branch, not a final release. No CachyOS 7.4 tag is published in this pass. Default `master`
@@ -61,8 +62,11 @@ wake tokens clear after actual proxy-donor running callbacks.
    attach/detach, idle claims, DSQ create/destroy and input/fence wake tests.
    Check warnings and verify native scheduling restoration.
 3. Boot hardware with a stock recovery kernel retained. Verify kernel/BTF and
-   active features. Use the [experimental nightly](../../scheduler/scx-cake/nightly/);
-   the distro-release identity series lacks the consumers.
+   active features. Both [scx_cake release (`1.4.3`)](../../scheduler/scx-cake/v1.4.3/)
+   and [scx_cake nightly (`1.4.5`)](../../scheduler/scx-cake/nightly/) include
+   the Patch 1 (native bitops) and Patch 4 (wake signals) consumers; neither
+   consumes Patch 2 (`scx_cake >= 1.4.1` uses a private BPF idle word instead
+   of `SCX_OPS_LEAN_IDLE`).
 4. Compare stock and patched builds of the same exact TJ commit, with identical
    config, compiler, scheduler binary and workloads; then isolate features.
    Follow [TESTING.md](../../TESTING.md), retaining null results, regressions,

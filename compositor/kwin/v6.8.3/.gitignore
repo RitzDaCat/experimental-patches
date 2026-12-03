@@ -51,7 +51,7 @@ kwin perf statistics *.csv
 # patch series against a tree extracted from the archive whose SHA-256 already
 # matched PKGBUILD, so a committed copy would only re-prove that the copy equals
 # that archive. Re-vendor locally with:
-#   bsdtar -xf artifacts/sources/kwin-$pkgver.tar.xz -C reference/upstream/
+#   mkdir -p reference/upstream && bsdtar -xf artifacts/sources/kwin-$pkgver.tar.xz -C reference/upstream/
 # The patched overlay in reference/patched-overlay/ is the reviewed artifact and
 # stays tracked.
 /reference/upstream/

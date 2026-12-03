@@ -1,7 +1,12 @@
 # KWin HDR, SDR, WCG, and direct-scanout audit
 
-> This audit describes KWin 6.7.3 and NVIDIA 610.43.03. For the current versions, see
-> [KWIN_NVIDIA_REFERENCE_MAP](KWIN_NVIDIA_REFERENCE_MAP.md).
+> This audit describes KWin 6.7.3 and NVIDIA 610.43.03. For current revision 35
+> behaviour, see [KWIN_NVIDIA_REFERENCE_MAP](KWIN_NVIDIA_REFERENCE_MAP.md).
+> Note on historical sections below: the inverse-sRGB CPU fix landed upstream
+> in KWin 6.8.3 (patch `0006` retains the unit test); the automatic NVIDIA
+> plane color-pipeline enabler and mandatory-curve compensation were removed in
+> revision 30 (plane pipelines stay off unless `KWIN_DRM_USE_COLOR_PIPELINE=1`);
+> and the revision 13 OpenGL shader/cache changes are not part of revision 35.
 
 Date: 2026-07-21
 

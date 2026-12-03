@@ -27,20 +27,22 @@ For each update:
 - Check the whole series against fresh matching source and verify its resulting
   files. A compile, boot, daily-use claim and measured gain are distinct gates.
 
-Kernel sets are kept in the kernel fork
+`sched_ext` kernel sets are kept in the kernel fork
 [RitzDaCat/linux-exp](https://github.com/RitzDaCat/linux-exp) as one branch
 per CachyOS minor release, `exp/<minor>`, on top of a CachyOS tag, and exported into one
-directory per minor, `kernel/sched-ext/cachyos-<minor>/`. Do not edit the
-exported patches by hand. For a new point release:
+directory per minor, `kernel/sched-ext/cachyos-<minor>/`. (Standalone USB HID
+polling patches live under `kernel/usb-hid-poll/cachyos-<minor>/` with target
+`usb-hid-poll`.) Do not edit exported patches by hand. For a new `sched_ext`
+point release:
 
 ```bash
-git fetch --depth 1 cachyos tag cachyos-7.3.2-1
-git rebase --onto cachyos-7.3.2-1 cachyos-7.3.1-1 exp/7.3
-git range-diff cachyos-7.3.1-1..exp-7.3.1-1 cachyos-7.3.2-1..exp/7.3
+git fetch --depth 1 cachyos tag cachyos-7.3.8-1
+git rebase --onto cachyos-7.3.8-1 cachyos-7.3.7-2 exp/7.3
+git range-diff cachyos-7.3.7-2..exp-7.3.7-2 cachyos-7.3.8-1..exp/7.3
 # build the touched objects (kernel/README.md), then:
-git tag -a exp-7.3.2-1 -m "experimental-patches series on cachyos-7.3.2-1"
-scripts/export_series.py --repo /path/to/fork --base cachyos-7.3.2-1 \
-    --head exp-7.3.2-1 --target cachyos --version 7.3.2-1 kernel/sched-ext/cachyos-7.3
+git tag -a exp-7.3.8-1 -m "experimental-patches series on cachyos-7.3.8-1"
+scripts/export_series.py --repo /path/to/fork --base cachyos-7.3.8-1 \
+    --head exp-7.3.8-1 --target cachyos --version 7.3.8-1 kernel/sched-ext/cachyos-7.3
 ```
 
 Then add a row to the set's test history. For a new minor, branch
@@ -74,13 +76,15 @@ PYTHONDONTWRITEBYTECODE=1 python3 scripts/generate_readme_graphs.py --check
 
 Metadata and fixture tests do not build, boot, install or measure the patches.
 `python3 scripts/check_compatibility.py --updates` performs the separate live
-check that every tracked source is still current; it exits 1 while the
-KWin port is open.
+check that every tracked source is still current (exiting 0 when all tracked
+targets match and apply, and 1 if a pin moved, a check failed, or a target
+needs porting).
 Source application checks and per-target commands are in [compatibility/](compatibility/).
-KWin's `bin/kwin-latencyctl test --source-only` additionally verifies the source
-series and 35-file overlay using the hash-pinned public release archive. It may
-download that archive temporarily if it is not already available locally.
-`bin/kwin-latencyctl test` also requires a locally built candidate package.
+Inside `compositor/kwin/v6.8.3/`, `bash scripts/verify_reference_sources.sh`
+verifies the 9-patch series and 53-file overlay against the hash-pinned public
+release archive (downloading it to `artifacts/sources/` if not already cached
+locally); `bin/kwin-latencyctl test` runs the full package-backed verification
+against a locally built candidate package.
 
 ## Upstream evidence
 

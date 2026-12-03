@@ -75,25 +75,35 @@ Standalone adaptations:
   patches. The package recipe and the source-reference verification forbid
   fuzzy matching. `patches/base.sha256` records the touched files after the
   distribution patches, which `patches/base.json` lists.
-- Package version `6.8.3-3.1` matches CachyOS's `cachyos-extra-znver4`
-  repository on 2026-11-27, its rebuild of Arch's 6.8.3-3.
-  The installer still requires that equality at install time; future
-  repository version changes need a recipe update before testing.
-- `kwin-latencyctl test --source-only` verifies the source/model/graph gates
-  without requiring an already-built package. The tests need `python-pytest`
-  and `python-pytest-xdist` and run without a pytest cache.
+- `PKGBUILD` supports both CachyOS (`6.8.3-3.1` in `cachyos-extra-znver4`) and
+  vanilla Arch (`6.8.3-3` in `extra`) via `KWIN_LATENCY_PKGREL` (which
+  `install.sh` derives automatically from the installed `kwin` package).
+  `install.sh` still enforces exact version equality with the repository
+  package at install time; future upstream or distribution updates need a
+  recipe update before testing.
+- Source-only verification without a built package runs
+  `bash scripts/verify_reference_sources.sh` (9-patch series and 53-file
+  overlay against the hash-pinned public archive), `./scripts/test-full -q`
+  (Python tests, requiring `python-pytest` and `python-pytest-xdist`, cache
+  disabled), and `python3 scripts/generate_readme_graphs.py --check`.
+  `bin/kwin-latencyctl test` additionally requires a locally built candidate
+  package.
 - Local package hashes start empty and are recorded by `install.sh` after a
   build. No author's binary packages, source archives or machine captures are
   included.
 - The observer microbenchmark's source is included; its helper writes only
   to the ignored `artifacts/build/` folder.
-- `docs/KWIN_NVIDIA_REFERENCE_MAP.md` names the author's development tree
-  instead of its local path. The hardware dumps it cites under
-  `docs/data/nvidia-620.73.04/` are machine captures and are not included,
-  nor is the maintainer's `docs/REVISION_PROCEDURE.md`.
+- `docs/KWIN_NVIDIA_REFERENCE_MAP.md` omits local filesystem paths. The
+  hardware dumps it cites under `docs/data/nvidia-620.73.04/` are machine
+  captures and are not included, nor is the maintainer's
+  `docs/REVISION_PROCEDURE.md`.
 
 The copied dated research documents describe their original observations and
 may cover older bases. The current build base and experiment revision are
-specified by `PKGBUILD` and `artifacts/RELEASE`. The revision 31 series was
-compiled in full against KWin 6.8.3 and its patched-path tests pass; no
-package has been built, installed or visually tested. Synced to revision 35 (`81fcbbadd373dd0006041778800dda4d810344de`) on 2026-12-03 via `sync_mirror.py`: consolidated the 27-patch stack into 9 orthogonal subsystem patches (0001-0009), replaced the compiled-in kernel gate with root-owned `/etc/kwin-latency/allowed-kernel` and `kwin-latencyctl regate`, gated `NvidiaOutputLut` and `LinearCursorOffload` behind `LatencyExperiment`, added dynamic Arch/CachyOS `KWIN_LATENCY_PKGREL` support and `artifacts/LOCAL_RELEASE`, synced `artifacts/RELEASE` to rev 35, and fixed DRM/RenderLoop edge cases.
+specified by `PKGBUILD` and `artifacts/RELEASE`. Revision 35 was compiled in
+full against KWin 6.8.3 and its patched C++ Qt and Python tests pass; no
+revision 35 package has been installed or visually tested on a live desktop yet.
+
+Synced to revision 35 (`81fcbbadd373dd0006041778800dda4d810344de`) on 2026-12-03 via `sync_mirror.py`: consolidated the 27-patch stack into 9 orthogonal subsystem patches (0001-0009), replaced the compiled-in kernel gate with root-owned `/etc/kwin-latency/allowed-kernel` and `kwin-latencyctl regate`, gated `NvidiaOutputLut` and `LinearCursorOffload` behind `LatencyExperiment`, added dynamic Arch/CachyOS `KWIN_LATENCY_PKGREL` support and `artifacts/LOCAL_RELEASE`, synced `artifacts/RELEASE` to rev 35, and fixed DRM/RenderLoop edge cases.
+
+Synced to revision 35 (`62aad9f118158803f35d5fff773e19e1fc3685a0`) on 2026-12-03: 2nd-pass documentation audit refresh across README, TESTING, reference map, and living docs for revision 35.

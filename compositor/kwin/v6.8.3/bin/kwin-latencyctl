@@ -486,7 +486,7 @@ write_policy() {
 }
 
 # Remove every project override, so the compiled defaults apply: the policy on,
-# behind the baked kernel gate.
+# behind /etc/kwin-latency/allowed-kernel.
 clear_policy() {
     backup_profile
     if [[ -e $PROFILE ]]; then

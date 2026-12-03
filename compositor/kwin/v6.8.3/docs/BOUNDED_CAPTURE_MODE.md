@@ -1,10 +1,13 @@
 # Bounded capture mode
 
-Revision 15 extends the temporary measurement mode with exact completed-frame
-IDs, per-phase compositor clocks, every DRM commit, exact pageflip correlation,
-and cold HDR/color construction and hardware-matching wall-clock time.
-Capture remains off in the reviewed gaming policy and exact-kernel gated. It
-does not expose the individual telemetry internals as a public tuning matrix.
+Patch `0004` (revision 35; originally introduced in revision 15) provides a
+temporary, default-off measurement mode with exact completed-frame IDs,
+per-phase compositor clocks, every DRM commit, exact pageflip correlation, and
+cold DRM hardware color-matching wall-clock time. Capture remains off in the
+reviewed gaming policy and gated behind the exact-kernel check
+(`/etc/kwin-latency/allowed-kernel`, overridable by
+`KWIN_COMPOSITOR_EXPERIMENT_KERNEL_RELEASE`). It does not expose the individual
+telemetry internals as a public tuning matrix.
 
 ## Lifecycle
 
@@ -18,10 +21,12 @@ does not expose the individual telemetry internals as a public tuning matrix.
 ```
 
 `capture-on` preserves the reviewed adaptive wake and VRR policy, adds
-`KWIN_LATENCY_CAPTURE=1`, and runs the adaptive render-budget controller in
-shadow mode. Shadow mode learns and reports a candidate budget but cannot use
-that value to schedule a frame. `capture-off` removes both flags while keeping
-the reviewed performance policy enabled.
+`KWIN_LATENCY_CAPTURE=1`, and sets `KWIN_ADAPTIVE_RENDER_BUDGET=1` (shadow
+mode) in `environment.d`. Shadow mode learns and reports a candidate budget
+without using it to schedule frames (if `RenderBudgetMode` was previously
+pinned in `kwinrc` via `esports`, run `disable` then `capture-on` or clear that
+key so shadow mode takes effect). `capture-off` removes `KWIN_LATENCY_CAPTURE`
+and the shadow override while keeping the reviewed performance policy enabled.
 
 ## Captured boundaries
 
@@ -31,10 +36,10 @@ the reviewed performance policy enabled.
 | VRR repaint choice | immediate foreground, cadence-deferred, or stock-deferred reason and absolute fallback deadline |
 | Direct scanout | accepted or a reason-coded rejection at the compositor probe |
 | Presentation | atomic presentation-test duration, fallback count, and queue-call duration |
-| DRM commit thread | IOCTL duration, commit queue age/depth, readiness retries, safety margins, result, and callback arrival |
-| HDR/color cold path | exact source/destination/pipeline descriptions, construction and hardware-matching duration, assignment result, and residual scaling |
+| DRM commit thread | IOCTL duration, commit queue age/depth, readiness retries, safety margins (`proven_unsafe_lead_ns`), buffer readiness (`buffer_ready_ns`), result, and callback arrival |
+| HDR/color cold path | exact source/destination/pipeline descriptions, hardware-matching duration (`kwin drm color match.log`), assignment result, and residual scaling |
 | Input queue | sampled mutex wait/hold, queue depth, coalescing, and event age by class |
-| GPU and audio | NVIDIA utilization/clocks/power and a concurrent PipeWire graph window |
+| GPU and audio | separate 10-second post-window sampling of GPU utilization/clocks/power (`amdgpu`, `i915`, `xe`, `nouveau` sysfs and `nvidia-smi`) and PipeWire graph state (`pw-top`), isolated after the timing window |
 | Scheduling and interrupts | ten-second thread runtime/runqueue deltas and interrupt snapshots |
 
 Direct-scanout reason codes are: `0` not attempted, `1` accepted, `2` view
@@ -42,14 +47,15 @@ hidden, `3` no candidate, `4` no buffer, `5` no DMA-BUF attributes, `6` early
 checks failed, `7` format unsupported, `8` buffer import failed, `9` scanout
 disabled, `10` non-primary plane disabled, `11` modeset pending, `12` shadow
 buffer required, `13` color pipeline unsupported, `14` fractional source
-rectangle, and `15` transform unsupported.
+rectangle, `15` transform unsupported, `16` no scanout device, and `17`
+cross-device buffer.
 
 Repaint decision codes are: `0` immediate, `1` foreground immediate, `2`
 cadence deferred, and `3` stock deferred.
 
 ## Cost boundary
 
-When capture is off, revision 15 performs only predictable static-boolean
+When capture is off, patch `0004` performs only predictable static-boolean
 checks. It does not read a clock, allocate, lock, format a row, or write a file.
 The fixed per-frame fields occupy a small amount of `OutputFrame` storage.
 Existing adaptive timing work remains bounded integer arithmetic.
@@ -73,7 +79,7 @@ Each `trace` creates `artifacts/results/<timestamp>-<label>-trace/` with raw
 files plus `summary.md` and `summary.json`. Compare repeatable scenes, identical
 display modes, frame caps, game settings, and kernel/scheduler state. Treat
 p50 as the usual path and p95/p99/max as jitter and stall evidence.
-The analyzer uses the revision 15 completion-callback timestamp to select
+The analyzer uses the completion-callback timestamp to select
 completed compositor frames in the ten-second trace, and submit-start time for
 DRM commits, while retaining the full session CSVs for auditability.
 Because monotonic time resets at boot, the trace records the boot identity and

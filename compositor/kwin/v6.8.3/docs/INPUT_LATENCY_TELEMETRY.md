@@ -1,22 +1,27 @@
 # Input queue telemetry and redesign gate
 
-Revision 3.7 adds sampled measurement only. It does not replace KWin's queue mutex,
-change event ordering, change pointer-motion coalescing, or alter device
-dispatch.
+Patch `0004` (revision 35; originally revision 3.7) adds sampled measurement
+only. It does not replace KWin's queue mutex, change event ordering, change
+pointer-motion coalescing, or alter device dispatch.
 
 ## Activation and safety
 
-Telemetry starts only when both conditions are true when KWin starts:
+Telemetry starts only when the exact-kernel gate matches at KWin startup
+(root-owned `/etc/kwin-latency/allowed-kernel` matches `uname -r`, overridable
+by `KWIN_COMPOSITOR_EXPERIMENT_KERNEL_RELEASE`) AND either bounded capture or
+standalone input telemetry is enabled in the environment:
 
 ```text
-KWIN_COMPOSITOR_EXPERIMENT_KERNEL_RELEASE=<exact uname -r>
+KWIN_LATENCY_CAPTURE=1
+# or standalone:
 KWIN_INPUT_LATENCY_TELEMETRY=1
 ```
 
 A missing or mismatched kernel release disables it. This preserves the same
 fail-closed recovery/LTS behavior as the compositor experiment. The optional
 `KWIN_INPUT_LATENCY_TELEMETRY_SAMPLE_DIVISOR` is clamped to 1-4096 and defaults
-to 64. The flush interval is clamped to 1000-60000 ms and defaults to 5000 ms.
+to 64. The flush interval (`KWIN_INPUT_LATENCY_TELEMETRY_INTERVAL_MS`) is
+clamped to 1000-60000 ms and defaults to 5000 ms.
 
 KWin writes `~/kwin input latency.csv`. Move or rename an old capture before
 restarting because a new KWin session truncates the file.
@@ -58,7 +63,8 @@ and ultimately with an external input-to-photon method.
 
 ## Capture sequence
 
-After installing revision 3.7 and restarting:
+After installing the patched package, approving the kernel gate, and restarting
+with capture or `KWIN_INPUT_LATENCY_TELEMETRY=1`:
 
 ```bash
 pacman -Q kwin

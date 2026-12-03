@@ -34,8 +34,9 @@ The experiment revision is separate:
 _kwin_latency_revision=N
 ```
 
-It is recorded in `pkgdesc`, package extended metadata, the artifact checksum
-manifest, and the repository documentation. It must not be encoded as a larger
+It is recorded in `pkgdesc`, package extended metadata (`xdata`), the release
+metadata (`artifacts/RELEASE` and `artifacts/LOCAL_RELEASE`), and the
+repository documentation. It must not be encoded as a larger
 `pkgrel`, an epoch, or a suffix on `pkgver`; each of those can hide legitimate
 distribution updates from pacman.
 

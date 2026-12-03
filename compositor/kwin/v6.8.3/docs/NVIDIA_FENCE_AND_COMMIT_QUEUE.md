@@ -1,6 +1,9 @@
 # NVIDIA explicit-fence and atomic-commit queue audit
 
-> This audit describes KWin 6.7.3 and NVIDIA 610.43.03. For the current versions, see
+> This historical audit describes KWin 6.7.3 and NVIDIA 610.43.03. KWin 6.8
+> removed the `!isNvidia()` exclusion on `IN_FENCE_FD` upstream, and revision
+> 35 patch `0009` replaces 50 us polling with `ppoll()` for early-applied
+> tearing/VRR commits. For current revision 35 behaviour, see
 > [KWIN_NVIDIA_REFERENCE_MAP](KWIN_NVIDIA_REFERENCE_MAP.md).
 
 Status: source audit, not a measured latency claim.

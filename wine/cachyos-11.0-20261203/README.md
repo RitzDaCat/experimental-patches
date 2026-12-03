@@ -10,7 +10,7 @@ filesystems.
 | 1 | [server-Regenerate-protocol-files](0001-server-Regenerate-protocol-files.patch) | Bring the generated protocol files in line with the base's `protocol.def` | Needed by 3 |
 | 2 | [winewayland-Send-raw-mouse-motion-before-the-legacy-](0002-winewayland-Send-raw-mouse-motion-before-the-legacy-.patch) | Raw motion is queued before the cursor move | Part of the measured ring |
 | 3 | [server-Publish-the-number-of-background-raw-mouse-re](0003-server-Publish-the-number-of-background-raw-mouse-re.patch) | wineserver shares how many processes take background raw mouse input | Part of the measured ring |
-| 4 | [win32u-Deliver-raw-mouse-input-in-process-when-the-f](0004-win32u-Deliver-raw-mouse-input-in-process-when-the-f.patch) | Raw mouse input goes through an in-process ring | Measured: p50 14.0-17.4 to 7.3-7.6 us; r4 ordering fix tested |
+| 4 | [win32u-Deliver-raw-mouse-input-in-process-when-the-f](0004-win32u-Deliver-raw-mouse-input-in-process-when-the-f.patch) | Raw mouse input goes through an in-process ring | Measured: p50 14.0-17.4 to 7.3-7.5 us; r4 ordering fix tested |
 | 5 | [winepipewire.drv-Pace-render-streams-by-the-graph](0005-winepipewire.drv-Pace-render-streams-by-the-graph.patch) | Render padding follows the PipeWire graph clock | Measured: 29.9-37.1 ms to 30.0 ms; r4 stall fix tested |
 | 6 | [sfnt2fon-Read-the-font-file-before-passing-it-to-Fre](0006-sfnt2fon-Read-the-font-file-before-passing-it-to-Fre.patch) | The i386 build can read fonts whose inode number needs 64 bits | Run in the SDK container: same output as stock |
 | 7 | [faudio-Use-a-short-device-period-for-shared-streams](0007-faudio-Use-a-short-device-period-for-shared-streams.patch) | With `FAUDIO_SHORT_PERIOD=1`, XAudio2 mixes 256 frames per update and queues 768, not 480 and 1440 | Off by default. Measured on: p50 26.4-28.7 to 18.5-19.2 ms |
@@ -51,11 +51,14 @@ Newest first. Tester results get a row here too.
 
 What it changes: When a process has registered raw mouse input, owns the
 foreground window, and no other process takes background (`RIDEV_INPUTSINK`)
-raw mouse input, the Wayland driver writes `WM_INPUT` data into a
-process-local ring and wakes the owning thread. `GetRawInputData`,
-`GetRawInputBuffer`, `PeekMessage`, `GetQueueStatus` and the message waits
-read the ring. Otherwise the stock wineserver path runs. The Wayland driver
-also queues raw motion before the cursor move.
+raw mouse input, `win32u` (`send_hardware_message`) writes `WM_INPUT` data into
+a process-local ring and wakes the owning thread whenever the input originates
+in that process (which holds for hardware pointer events under
+`winewayland.drv`, whereas `winex11.drv` dispatches hardware input via
+`explorer.exe`). `GetRawInputData`, `GetRawInputBuffer`, `PeekMessage`,
+`GetQueueStatus` and the message waits read the ring. Otherwise the stock
+wineserver path runs. Patch 2 in `winewayland.drv` also queues raw motion
+before the legacy cursor move.
 
 Order and loss: a key or button event sent through wineserver is counted.
 Raw motion uses the ring only after the thread has seen every counted event,
@@ -73,17 +76,20 @@ three interleaved rounds, report to `WM_INPUT` in the game thread:
 
 | Mode | Stock p50 / p99 | Patched p50 / p99 | Requests per report |
 | --- | --- | --- | --- |
-| `RIDEV_NOLEGACY` | 14.0-17.4 / 21.8-27.5 us | 7.3-7.6 / 12.4-13.3 us | 3.57 to 1.05 |
-| legacy messages on | 25.0 / 35.7-36.9 us | 7.5-7.8 / 11.2-12.2 us | 9.04 to 6.99 |
+| `RIDEV_NOLEGACY` | 14.0-17.4 / 21.8-27.5 us | 7.3-7.5 / 12.4-13.3 us | 3.57 to 1.05 |
+| legacy messages on | 24.9-25.0 / 35.7-36.9 us | 7.4-7.8 / 11.2-12.2 us | 9.04 to 6.99 |
 
 After the r4 order fix, `SendInput` of one raw mouse move and reading its
 `WM_INPUT` took about 460 ns less per event with the ring than without it.
-The order check itself cost -102 ns median against the version without it,
-with a spread of about 180 ns over 10 runs each, so its cost is not resolved.
+The order check itself measured 5446 vs 5549 ns median (-103 ns) against the
+version without it, with a standard deviation of 180 ns over 10 alternating
+runs each, so its cost is below the run-to-run spread.
 
-Limits: mouse only. Entries still queued for a previous owner thread are
-dropped when the owner changes. The order of input injected by another
-process is not tested. Not measured in a game or end to end.
+Limits: mouse only; 64-bit `win32u` and 32-bit applications running through
+WoW64 only (a pure 32-bit `win32u` build without WoW64 keeps the server path).
+Entries still queued for a previous owner thread are dropped when the owner
+changes. The order of input injected by another process is not tested. Not
+measured in a game or end to end.
 
 How to test: play a game that uses raw mouse input, then a game or tool that
 reads raw input in the background (some overlays do), and check that both
@@ -98,9 +104,9 @@ stream event. The period timer still drives capture. When the graph wakes
 a period that has only render streams, the timer's next deadline moves out,
 so the client is woken once per period, not twice.
 
-If the graph runs no cycle for two periods (a paused or removed sink), the
-timer moves the padding and position on by the elapsed time, as stock does.
-A game that paces itself by the audio clock keeps running.
+If the graph runs no cycle for `2 × max(period, quantum)` (a paused or removed
+sink), the timer advances padding and position by one period per tick, as stock
+does. A game that paces itself by the audio clock keeps running.
 
 Why: Stock lowers the padding by one period on each timer tick, while the
 graph drains the ring on its own clock. The phase between the two is random
@@ -124,8 +130,8 @@ Graph stall, r4: the sink node paused with `pw-cli` for 1011 ms while a
 client kept its buffer full. Before the fix the stream position moved 5 ms;
 after it, 1045 ms.
 
-Base note: `a872ee855b` already defines `monotonic_ns()` in `pipewire.c`, so
-this copy of the patch no longer adds its own.
+Base note: `5495ac8321` (since `a872ee855b`) already defines `monotonic_ns()`
+in `pipewire.c`, so this copy of the patch does not add its own.
 
 Limits: the 1440 frame buffer comes from mmdevapi's rule that a shared-mode
 buffer holds at least three periods; this patch does not change that.
@@ -190,16 +196,21 @@ A 20 s 440 Hz tone reached the monitor with no break, twice for each
 setting. The device adds its own delay after the monitor; that part is the
 same for both.
 
-Why off by default: the shorter queue has less spare audio, and it has not
-been measured on an idle machine, under CPU stress or in a game.
+Why off by default: the three-period buffer underruns whenever the PipeWire
+graph runs a longer cycle than 256 frames (for example, a Bluetooth sink or a
+`clock.min-quantum` setting, which `GetSharedModeEnginePeriod` does not
+report), the shorter queue has less spare audio, and it has not been measured
+on an idle machine, under CPU stress, or in a game.
 
 Limits: only games that use XAudio2 through Wine's builtin DLLs, with the
-PipeWire driver. The game sees a 5.33 ms XAudio2 update instead of 10 ms:
-`IXAudio2::GetPerformanceData` reports 512 frames of latency instead of 960,
-and voice callbacks run about twice as often. The queue holds two cycles of
-spare audio where stock holds about four, so a stall of the engine thread
-longer than about 10 ms can be heard. Not measured on an idle machine, under
-CPU stress, at other sample rates, or in a game.
+PipeWire driver and a graph cycle at or below 256 frames. The game sees a
+5.33 ms XAudio2 update instead of 10 ms: `IXAudio2::GetPerformanceData` reports
+512 frames of latency instead of 960, and voice callbacks run about twice as
+often. The queue holds two cycles of spare audio where stock holds about four,
+so a stall of the engine thread longer than about 10 ms (or a graph quantum
+forced above 256 frames by Bluetooth / `clock.min-quantum`) can underrun. Not
+measured on an idle machine, under CPU stress, at other sample rates, or in a
+game.
 
 How to test: play a game that uses XAudio2 and listen for crackle, mostly
 during loading and heavy scenes, with and without `FAUDIO_SHORT_PERIOD=1`.

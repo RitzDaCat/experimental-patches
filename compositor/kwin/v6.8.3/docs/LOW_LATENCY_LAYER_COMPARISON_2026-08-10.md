@@ -3,7 +3,9 @@
 > **Status 2026-08-11:** mechanism 5a shipped in revision 22. The live-reload
 > path uses `KConfigWatcher` on the `[LatencyExperiment]` group in `kwinrc`
 > rather than the `reconfigure()` D-Bus round trip, and the wrapper is
-> `kwin-latency-game -- %command%` (installed to `/usr/bin` by the package).
+> `kwin-latency-game` (installed to `/usr/bin` by the package; since revision
+> 32 defaults ON, pass `kwin-latency-game --off -- %command%` to disable for
+> one title, or `kwin-latency-game -- %command%` to enable after `disable`).
 
 Read on 2026-08-10 from a shallow clone of
 `https://github.com/Korthos-Software/low_latency_layer` at its default branch.

@@ -14,7 +14,7 @@ scripts/export_series.py, so do not edit them here by hand.
 
 | CachyOS tag | Base commit | Result |
 | --- | --- | --- |
-| cachyos-7.3.7-2 | d2e2a8345394 | rebased and re-exported; all 13 touched objects compile (clang 23.1.5, LLVM=1, ThinLTO, 0 warnings) |
+| cachyos-7.3.7-2 | d2e2a8345394 | rebased and re-exported; all 13 touched `.c` files compile (12 linked `.o` units in `kernel/sched/Makefile`; clang 23.1.5, LLVM=1, ThinLTO, 0 warnings) |
 | cachyos-7.3.1-1 | 36ae4c219cfb | touched files unchanged from 7.3.0-3; rebased with no changes |
 | cachyos-7.3.0-3 | eb735bde0575 | full port from 7.2.10 |
 
@@ -39,10 +39,12 @@ The patches stack in order: each assumes the ones before it.
 | series.proven | 1, 2, 5 | the two measured wins |
 | series.all | 1-5 | every feature; what the maintainer runs |
 
-scx_cake uses patches 1, 2 and 4 from the public
-[nightly with the identity patch](../../../scheduler/scx-cake/nightly/). It
-detects each one at start and falls back to stock behaviour when one is
-missing. Patch 3 needs no scheduler support.
+Both [scx_cake release (`1.4.3`, `scx v1.1.5`)](../../../scheduler/scx-cake/v1.4.3/)
+and [scx_cake nightly (`1.4.5`)](../../../scheduler/scx-cake/nightly/) consume
+patches 1 and 4: each detects them from the running kernel/BTF at startup and
+falls back to stock behaviour when missing. Neither consumes patch 2
+(`scx_cake >= 1.4.1` replaced `SCX_OPS_LEAN_IDLE` with a private BPF idle word
+on <=64-CPU hosts). Patch 3 needs no scheduler support.
 
 ## Apply
 
@@ -71,10 +73,11 @@ see [TESTING.md](../../../TESTING.md).
 
 ## Requirements
 
-Any x86-64 CPU. Patch 1 emits TZCNT, POPCNT and LZCNT inline when the CPU has
-them (Haswell, Piledriver and later) and makes ordinary calls otherwise.
-Patch 2 needs the global idle mask and at most 64 CPUs; otherwise its flags
-are ignored.
+Any x86-64 CPU. Patch 1 emits `TZCNT` (`BMI1`), `POPCNT` (`POPCNT`), and
+`LZCNT` (`ABM`) inline when the CPU advertises those features (Haswell,
+Piledriver and later) and falls back to ordinary calls otherwise; `bpf_mulhi64`
+unconditionally emits `MUL` on x86-64. Patch 2 needs the global idle mask and
+at most 64 CPUs; otherwise its flags are ignored.
 
 The config needs BPF, BPF_SYSCALL, BPF_JIT, DEBUG_INFO_BTF and
 SCHED_CLASS_EXT. Patch 4's IRQ time also needs IRQ_TIME_ACCOUNTING. The
@@ -104,18 +107,22 @@ but has not been booted yet, so do not use panic_on_warn=1 with patch 4.
 
 ## 1. Native scalar bitops
 
-Adds the kfuncs bpf_ctz64, bpf_popcnt64, bpf_clz64 and bpf_mulhi64. The
-x86-64 JIT emits the counts as one TZCNT, POPCNT or LZCNT when the CPU has
-them, and mulhi as MUL plus two moves. The verifier learns the results are
-0 to 64, and the one-argument calls are marked fastcall. A BPF selftest is
-included.
+Adds the kfuncs `bpf_ctz64`, `bpf_popcnt64`, `bpf_clz64` and `bpf_mulhi64`.
+The x86-64 JIT emits `TZCNT` (gated on `BMI1`), `POPCNT` (gated on `POPCNT`),
+or `LZCNT` (gated on `ABM`) inline when supported, and emits `bpf_mulhi64`
+unconditionally as `MUL` plus two moves. The verifier bounds return values to
+`0..64` for the three unary bitops (tightened to `0..63` for `bpf_ctz64` and
+`bpf_clz64` when the input is known non-zero; `bpf_mulhi64` returns an
+unbounded `u64`), and the one-argument calls are marked `bpf_fastcall`. A BPF
+selftest is included.
 
 Schedulers scan bitmasks of idle CPUs and queues. BPF has no bit-count
 instruction, so the compiler emits a dozen or more instructions instead, and
 scx_cake does this on every wakeup and every task start.
 
-scx_cake uses the native path automatically. --portable-bitops forces the
-old path on the same boot for a comparison.
+Both `scx_cake` `1.4.3` and nightly (`1.4.5`) use the native path
+automatically (`--portable-bitops` forces the old path on the same boot for a
+comparison; pass `-v` / `--verbose` to log startup feature detection).
 
 ## 2. Lean idle claim
 
@@ -136,8 +143,12 @@ On 7.3 the claim sits inside scx_idle_test_and_clear_cpu(), after the
 kfunc's caller lookup and CPU-membership checks. The 7.2 early bypass was not
 carried over, because 7.3 changed the sub-scheduler contract.
 
-Compare with the scx_cake nightly: --lean-idle off, on or lazy on one boot.
-lazy is its default.
+Historical measurements used `scx_cake <= 1.4.0` (`--lean-idle off`, `on`, or
+`lazy`). Starting in `scx_cake 1.4.1` (including both `v1.4.3` and nightly
+`1.4.5`), Cake replaced `SCX_OPS_LEAN_IDLE` with a private BPF idle word
+(clearing `SCX_OPS_KEEP_BUILTIN_IDLE` on <=64-CPU hosts) and removed
+`--lean-idle`; this patch remains available for `sched_ext` schedulers that opt
+into `SCX_OPS_LEAN_IDLE` / `SCX_OPS_LEAN_IDLE_LAZY_SMT`.
 
 ## 3. Direct DSQ index
 
@@ -161,9 +172,11 @@ and 0 when it is off.
 
 Records whether a wake came from evdev input or a GPU fence (dma-fence,
 sync_file, syncobj), and carries the cause through epoll, eventfd and wait
-queues. Two kfuncs read the cause and each CPU's recent IRQ time. Causes are
-recorded only for a scheduler that opts in with SCX_OPS_WAKE_SIGNAL, but the
-bits travel the wake paths on every boot.
+queues. Two kfuncs expose this state: `scx_bpf_task_wake_signal_v1()` reads the
+blocked-task wake token, and `scx_bpf_cpu_irq_ns_v1()` reads each CPU's
+cumulative completed IRQ time in nanoseconds without rq locking (returning
+`U64_MAX` when unavailable). Causes are recorded only for a scheduler that opts
+in with `SCX_OPS_WAKE_SIGNAL`, but the bits travel the wake paths on every boot.
 
 A wake from a mouse move or a finished frame is urgent, and a timer wake
 usually is not. The idea is to send urgent wakes straight to a free CPU and
@@ -173,17 +186,21 @@ On KWin with NVIDIA, 0 of 8.4M wakes were tagged in 90 s: input arrives over
 KWin's Wayland socket, and NVIDIA uses its own waits. So there is no benefit
 there. AMD and Intel on Mesa are still an open question.
 
-Run scx_cake --kernel-signals observe --signal-report report.csv to count
-tagged wakes without changing placement. A report with tagged wakes above 0
-from an AMD or Intel machine is the most useful result right now.
+In both `scx_cake` `1.4.3` and nightly (`1.4.5`), `--kernel-signals` defaults
+to `off`. Run `scx_cake --kernel-signals observe --signal-report <new-csv>` to
+count tagged wakes without changing placement. A report with tagged wakes above
+0 from an AMD or Intel machine is the most useful result right now.
 
 ## 5. Experimental build identity
 
-Adds localversion.30-exp. The PKGBUILD writes localversion.10-pkgrel and
-localversion.20-pkgname, so -exp comes last, as in 7.3.1-1-cachyos-exp. The
-release string and the /usr/lib/modules directory both end in -exp. There is
-no code change. A KWin build from this collection gates on it with
-./install.sh --kernel <release>.
+Adds `localversion.30-exp`. The PKGBUILD writes `localversion.10-pkgrel` and
+`localversion.20-pkgname`, so `-exp` comes last, as in `7.3.7-2-cachyos-exp`.
+The release string and the `/usr/lib/modules` directory both end in `-exp`.
+There is no code change. On an existing KWin bundle install from this
+collection, approve the new kernel release with
+`./bin/kwin-latencyctl regate --kernel <release>` (updating
+`/etc/kwin-latency/allowed-kernel` without rebuilding KWin; initial install
+also accepts `./install.sh --kernel <release>`).
 
 ## Test history
 
@@ -192,7 +209,7 @@ set of that time; the code of each feature is the same unless noted.
 
 | Date | Kernel | Patches | How far | Machine | Result |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-03 | CachyOS 7.3.7-2 source | 1-5 | compiles | - | rebased from 7.3.6-3 onto cachyos-7.3.7-2 (`d2e2a8345394`); series, series.proven and series.all apply with zero fuzz; all 13 touched objects compile with the 7.3.7-2 CachyOS config (clang 23.1.5, LLVM=1, ThinLTO), 0 warnings; not linked or booted |
+| 2026-12-03 | CachyOS 7.3.7-2 source | 1-5 | compiles | - | rebased (via unexported intermediate 7.3.6-3) onto `cachyos-7.3.7-2` (`d2e2a8345394`); `series`, `series.proven` and `series.all` apply with zero fuzz; all 13 touched `.c` files compile individually (12 linked `.o` units in `kernel/sched/Makefile`) with the 7.3.7-2 CachyOS config (clang 23.1.5, LLVM=1, ThinLTO), 0 warnings; not linked or booted |
 | 2026-11-02 | CachyOS 7.3.1-1 source | 1-5 | compiles | - | touched files identical to 7.3.0-3; series, series.proven and series.all apply; the 12 touched objects compile with the 7.3.0-5 CachyOS config (clang 23.1.4, LLVM=1, ThinLTO), 0 warnings; not linked or booted |
 | 2026-10-22 | CachyOS 7.3.0-3 source | 1-5 | compiles | - | port from 7.2.10; applies with no fuzz; the 12 touched objects compile (clang 23.1.3); scalar_bitops BPF object and skeleton build; not loaded, linked or booted |
 | 2026-10-13 | CachyOS 7.2.10-1 source | 1-5 | compiles | - | reordered proven first; same code, only the SCX_OPS bits move (lean idle 9, 10; wake signals 11); touched objects compile, 0 warnings; not booted |

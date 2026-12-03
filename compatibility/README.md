@@ -9,9 +9,9 @@ is tracked here.
 
 | Target ID | Source | Selected series | Result |
 | --- | --- | --- | --- |
-| `cachyos` | CachyOS `7.3.7-2`, `d2e2a8345394` | [7.3 `series.all`](../kernel/sched-ext/cachyos-7.3/) | Strict apply; all 13 touched objects compile (Clang 23.1.5, 0 warnings) |
+| `cachyos` | CachyOS `7.3.7-2`, `d2e2a8345394` | [7.3 `series.all`](../kernel/sched-ext/cachyos-7.3/) | Strict apply; all 13 touched `.c` files compile (12 linked `.o` units in `kernel/sched/Makefile`; Clang 23.1.5, 0 warnings) |
 | `tj-7-4` | TJ `for-7.4`, `1f5dde349ac2` | [for-7.4 `series.all`](../kernel/sched-ext-tj/for-7.4/) | Strict apply; affected objects compile with proxy execution off/on |
-| `tj-sched-ext` | TJ `for-next`, `05fb9c3599fa` | [for-next `series.all`](../kernel/sched-ext-tj/for-next/) | Strict apply; all 13 touched objects compile (Clang 23.1.5, 0 warnings) |
+| `tj-sched-ext` | TJ `for-next`, `05fb9c3599fa` | [for-next `series.all`](../kernel/sched-ext-tj/for-next/) | Strict apply; all 13 touched `.c` files compile (12 linked `.o` units in `kernel/sched/Makefile`; Clang 23.1.5, 0 warnings) |
 | `usb-hid-poll` | CachyOS `7.3.7-2`, `d2e2a8345394` | [7.3 `series`](../kernel/usb-hid-poll/cachyos-7.3/) | Strict apply; all 3 touched objects compile (Clang 23.1.5, 0 warnings) |
 | `scx-cake` | Cake `1.4.3` in scx-scheds `1.1.5-1` | [Release identity](../scheduler/scx-cake/v1.4.3/) | Strict apply; Cargo manifest/lockfile identity matches `1.4.3-exp` |
 | `scx-cake-nightly` | Public nightly `173f6b3d22fc`, Cake `1.4.5` | [Nightly identity](../scheduler/scx-cake/nightly/) | Public pin refreshed; strict apply (`1.4.5-exp`) |
@@ -26,8 +26,12 @@ development target whose Makefile still reports `7.3.0-rc1`. See the
 No refreshed kernel was fully linked, installed, booted, activated or benchmarked.
 Earlier measurements apply to their recorded versions only.
 
-Only the experimental nightly contains the kernel feature consumers. New kernel
-defaults are identity only; target audits explicitly select `series.all`.
+Both `scx_cake` release (`1.4.3`, `scx v1.1.5`) and nightly (`1.4.5`) include
+the kernel Patch 1 (native bitops) and Patch 4 (wake signals) consumers;
+neither consumes Patch 2 (Cake >= 1.4.1 uses a private BPF idle word instead of
+`SCX_OPS_LEAN_IDLE`). New `sched_ext` kernel ports default to identity only;
+target audits explicitly select `series.all` (while `usb-hid-poll` defaults to
+all 3 patches in `series`).
 
 ## Repeat the pass
 
@@ -49,7 +53,7 @@ python3 scripts/check_compatibility.py tj-sched-ext /path/to/tj-for-next \
 ```
 
 `--updates` exits 1 when a tracking pin moved, a source could not be checked,
-or a target requires a port. It remains nonzero for KWin. Exit 0 means tracking
+or a target requires a port. Exit 0 means tracking
 pins match and every target records application support; it is not a build or
 runtime certificate. Multiple package versions on a mirror require review.
 
@@ -96,8 +100,10 @@ KWin compiles and all patched C++ Qt and Python tests pass.
 ## Organization
 
 Runnable sets have their own base/version directories, source metadata, hashes
-and series. Research stays under `research/`, standalone proposals under
-`kernel/sched-ext/upstream/`, and TJ development under its [test section](../kernel/sched-ext-tj/).
+and series. Research stays under `kernel/sched-ext/research/`, standalone
+proposals under `kernel/sched-ext/upstream/`, TJ development under its
+[test section](../kernel/sched-ext-tj/), and build/test helpers under
+`proton/proton-cachyos/` and `kernel/usb-hid-poll/vm/`.
 For each port, export from matching pristine source, refresh target source/patch
 hashes, run the complete selected series, then record `applies`. Build, full
 link, boot, stability and performance remain separate gates. Regenerate

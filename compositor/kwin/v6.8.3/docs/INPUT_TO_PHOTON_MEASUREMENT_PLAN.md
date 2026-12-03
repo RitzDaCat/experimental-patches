@@ -10,10 +10,10 @@ both systems.
 
 The repository measures KWin-internal stages well and says so plainly:
 
-- `docs/INPUT_LATENCY_TELEMETRY.md`, lines 111-115: the capture identifies KWin
-  queue contention and queue residence time. It cannot measure USB interrupt
-  latency, evdev-to-libinput translation, application input sampling, game
-  simulation, render queues, scanout, or display response.
+- `docs/INPUT_LATENCY_TELEMETRY.md` ("What this can and cannot prove"): the
+  capture identifies KWin queue contention and queue residence time. It cannot
+  measure USB interrupt latency, evdev-to-libinput translation, application
+  input sampling, game simulation, render queues, scanout, or display response.
 - `docs/EVDEV_INPUT_LATENCY_PROBE.md`, lines 26-27: the evdev probe measures
   kernel event timestamp to diagnostic reader only.
 
@@ -33,7 +33,7 @@ Break it into four segments:
 | Segment | Owner | Measurable today |
 | --- | --- | --- |
 | Sensor and USB transport | mouse, USB host | no (needs hardware rig) |
-| evdev to KWin to client | kernel, KWin | yes (patches 0007, 0008) |
+| evdev to KWin to client | kernel, KWin | yes (patch `0004`) |
 | Game simulation and render | Proton, game, GPU | partly (frame telemetry) |
 | Scanout and panel response | DRM, monitor | no (needs hardware rig) |
 
@@ -150,8 +150,8 @@ before the baseline is guesswork.
 
 ## 7. Order of work
 
-1. Build the Tier 1 client. It is cheap and immediately A/B-tests the existing
-   18 patches against each other.
+1. Build the Tier 1 client. It is cheap and immediately A/B-tests the 9
+   consolidated patches (rev 35) against each other.
 2. Use Tier 1 to rank the patches by measured input-to-presented effect.
 3. Build the Tier 2 rig only when a patch set is worth defending publicly.
 4. Take the Windows baseline last, once the Linux side is stable.
