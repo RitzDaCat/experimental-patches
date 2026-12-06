@@ -1,0 +1,6 @@
+{
+  "archive": "https://download.kde.org/stable/plasma/6.8.4/kwin-6.8.4.tar.xz",
+  "archive_sha256": "f5aab060c861f0961b747585da631d7bd781052d5096335af2afbec535daad2b",
+  "distribution_patches": [],
+  "scope": "SHA-256 of the files touched by the included patches after the distribution patches, not the entire source tree"
+}

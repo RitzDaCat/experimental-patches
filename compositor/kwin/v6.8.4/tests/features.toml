@@ -1,0 +1,126 @@
+# The revision in which each feature last changed, and the files it covers.
+#
+# Every test carries pytest.mark.feature(NAME, REVISION). A test whose
+# REVISION is older than its feature's entry here is stale: the default run
+# leaves it out and lists it. When a change alters a feature, raise its entry
+# to the current _kwin_latency_revision in PKGBUILD and, in the same change,
+# re-verify its tests and raise their tags.
+#
+# scripts/test-changed runs the features whose paths match a changed file.
+# A path may belong to several features: shared code selects every feature
+# that uses it. A change to a file under "shared" selects every feature.
+
+shared = [
+    "tests/conftest.py",
+    "tests/features.toml",
+    "tests/suite.py",
+    "tests/support.py",
+    "scripts/test-changed",
+    "scripts/test-full",
+]
+
+[feature.stats]
+revision = 35
+paths = ["tools/stats.py", "tests/test_stats.py"]
+
+[feature.adaptive-margin]
+revision = 35
+paths = [
+    "models/__init__.py",
+    "models/adaptive_margin.py",
+    "reference/patched-overlay/src/core/renderloop.cpp",
+    "tests/test_adaptive_margin.py",
+]
+
+[feature.adaptive-render-budget]
+revision = 35
+paths = [
+    "models/__init__.py",
+    "models/adaptive_render_budget.py",
+    "reference/patched-overlay/src/core/renderloop.cpp",
+    "tests/test_adaptive_render_budget.py",
+]
+
+[feature.vrr-repaint-coalescing]
+revision = 35
+paths = ["models/vrr_repaint_coalescing.py", "tests/test_vrr_repaint_coalescing.py"]
+
+[feature.flip-timing]
+revision = 35
+paths = ["tools/analyze_flip_timing.py", "tools/stats.py", "tests/test_flip_timing.py"]
+
+[feature.input-telemetry]
+revision = 35
+paths = [
+    "tools/analyze_input_telemetry.py",
+    "tools/stats.py",
+    "reference/patched-overlay/src/backends/libinput/connection.cpp",
+    "tests/test_input_telemetry.py",
+]
+
+[feature.capture-analyzer]
+revision = 35
+paths = [
+    "tools/analyze_capture.py",
+    "tools/analyze_input_telemetry.py",
+    "tools/stats.py",
+    "reference/patched-overlay/src/core/**",
+    "reference/patched-overlay/src/backends/drm/**",
+    "tests/test_capture_analyzer.py",
+]
+
+[feature.gpu-sampler]
+revision = 35
+paths = ["scripts/sample_gpus.sh", "tests/test_gpu_sampler.py"]
+
+[feature.latencyctl]
+revision = 36
+paths = [
+    "bin/kwin-latencyctl",
+    "install.sh",
+    "scripts/lib/capture-common.sh",
+    "scripts/lib/package-info.sh",
+    "packaging/kwin-latency-check-gate.sh",
+    "patches/*.patch",
+    "reference/patched-overlay/src/core/latencyexperiment.cpp",
+    "tools/analyze_capture.py",
+    "scripts/process_start_epoch",
+    "scripts/capture_pipeline_window.sh",
+    "scripts/run_color_validation.sh",
+    "scripts/sample_gpus.sh",
+    "tools/capture_clock_sync.py",
+    "tools/color-validation-pattern.ppm",
+    "tests/test_latencyctl.py",
+]
+
+[feature.latency-game]
+revision = 35
+# The passthrough tests run kwin-latencyctl game.
+paths = ["bin/kwin-latency-game", "bin/kwin-latencyctl", "tests/test_latency_game.py"]
+
+[feature.evdev-probe]
+revision = 35
+paths = ["tools/evdev_latency_probe.py", "tools/stats.py", "tests/test_evdev_probe.py"]
+
+[feature.package-versioning]
+revision = 36
+# Every file:// source in PKGBUILD is hashed against its pinned sum.
+paths = [
+    "PKGBUILD",
+    "packaging/*",
+    "patches/*.patch",
+    "bin/kwin-latency-game",
+    "artifacts/RELEASE",
+    "tests/test_package_versioning.py",
+]
+
+[feature.trace-safety]
+revision = 35
+paths = [
+    # Every scripts/*.sh is scanned for kernel collector commands.
+    "scripts/*.sh",
+    "scripts/process_start_epoch",
+    "bin/kwin-latencyctl",
+    "tools/drm_color_pipeline_probe.cpp",
+    "tests/test_trace_safety.py",
+]

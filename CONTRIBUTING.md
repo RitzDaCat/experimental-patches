@@ -69,7 +69,7 @@ bash -n scripts/apply.sh
 PYTHONDONTWRITEBYTECODE=1 python3 scripts/index.py --check
 PYTHONDONTWRITEBYTECODE=1 python3 scripts/validate.py
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
-cd compositor/kwin/v6.8.3
+cd compositor/kwin/v6.8.4
 ./scripts/test-full -q
 PYTHONDONTWRITEBYTECODE=1 python3 scripts/generate_readme_graphs.py --check
 ```
@@ -80,8 +80,8 @@ check that every tracked source is still current (exiting 0 when all tracked
 targets match and apply, and 1 if a pin moved, a check failed, or a target
 needs porting).
 Source application checks and per-target commands are in [compatibility/](compatibility/).
-Inside `compositor/kwin/v6.8.3/`, `bash scripts/verify_reference_sources.sh`
-verifies the 9-patch series and 53-file overlay against the hash-pinned public
+Inside `compositor/kwin/v6.8.4/`, `bash scripts/verify_reference_sources.sh`
+verifies the 9-patch series and 50-file overlay against the hash-pinned public
 release archive (downloading it to `artifacts/sources/` if not already cached
 locally); `bin/kwin-latencyctl test` runs the full package-backed verification
 against a locally built candidate package.

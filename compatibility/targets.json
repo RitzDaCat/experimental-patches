@@ -1,53 +1,53 @@
 {
   "schema": 1,
-  "checked_on": "2026-12-03",
+  "checked_on": "2026-12-06",
   "scope": "Exact touched-file source preimages and upstream/package tracking; application is separate from build, boot and measurement.",
   "targets": [
     {
       "id": "cachyos",
       "component": "kernel/sched-ext",
-      "version": "7.3.7-2",
+      "version": "7.3.8-1",
       "patch_set": "kernel/sched-ext/cachyos-7.3",
       "status": "applies",
       "base": {
         "repository": "https://github.com/CachyOS/linux",
-        "commit": "d2e2a834539494377adfb9a0233624d9b6843946",
-        "tag": "cachyos-7.3.7-2"
+        "commit": "6cbeb8c5e34e49a3b4c59e9c9e80cc45d7e0d5a7",
+        "tag": "cachyos-7.3.8-1"
       },
       "tracking": [
         {
           "kind": "package",
           "url": "https://mirror.cachyos.org/repo/x86_64_v4/cachyos-znver4/",
           "name": "linux-cachyos",
-          "version": "7.3.7-2"
+          "version": "7.3.8-1"
         },
         {
           "kind": "git",
           "repository": "https://github.com/CachyOS/linux",
-          "ref": "refs/tags/cachyos-7.3.7-2",
-          "commit": "d2e2a834539494377adfb9a0233624d9b6843946"
+          "ref": "refs/tags/cachyos-7.3.8-1",
+          "commit": "6cbeb8c5e34e49a3b4c59e9c9e80cc45d7e0d5a7"
         }
       ],
       "files": {
-        "Makefile": "25088702c674926c4299cc8499830eba143e028452e3b81c34f2effe7224c63a",
-        "arch/x86/net/bpf_jit_comp.c": "89df8dc3a99a3c90ae98655086f7e639170a3b55fe4a5c9d770325cc0db857bb",
+        "Makefile": "ca577f8df29dda670aed43415773872eb20b6639484d8d6f59604889b5914c2c",
+        "arch/x86/net/bpf_jit_comp.c": "613aeaca34561a3cca803deeb1dcac8f3f4f7c213f435c925b4fb1c5d1f0edde",
         "drivers/dma-buf/dma-fence.c": "74cd1f45daba9dd0829f6c48ae4075c632baf2f61e41192959de12bf0ed26ae8",
         "drivers/dma-buf/sync_file.c": "105f0913633a872f85c47120266beedd308bc5192a4d36950240bac2ca87c2fe",
-        "drivers/gpu/drm/drm_syncobj.c": "086c8721d704bb2a00425f930730c07b011d515aed82ffec58198e450b0ccd0b",
+        "drivers/gpu/drm/drm_syncobj.c": "93aa226b33f4d0f0e99181c2d39ca6b9ac8ccb7616f608766201a6747afa5f28",
         "drivers/input/evdev.c": "8405e9aa72effd33bb69213d0bca8335a9586746c88a3c58ac4b57247f497d5f",
         "fs/eventfd.c": "ceea005bec9ca9eeabced64eeb4d8d3377be31382b9ff8824a1aa6989ea9b546",
         "fs/eventpoll.c": "5d1b34e5045097821f5e90317b79dff09f91752d1dad603f415f92e54b9a4f3e",
         "include/linux/eventfd.h": "3e4be8a75902ad79fb7f777a4e7e653850aa9cd592aceaf41f1ed5c905fda293",
-        "include/linux/filter.h": "2df20a081fb73f236814725ed700491f64be65a1061bef7eecef4220e513d6ec",
+        "include/linux/filter.h": "c093ef9b5a65532d005204c4f1ab4a2b6dbd13158fb21827d655e3f8bcc1994a",
         "include/linux/sched/ext.h": "fbb74d77675c7173ac49206c3478fec68361dc14f7ada08744c18b978847fb55",
-        "kernel/bpf/helpers.c": "4a1f29fce6affbb4f610cbd7c6e297037baca643cd3b83ca8815e13c3e06adab",
-        "kernel/bpf/verifier.c": "b67490e7a489aecb816056c5731f40f501cca391daf7861d4a92aa18c9567a4c",
-        "kernel/sched/core.c": "56cfd6356c04a21a979a5a7d9324b002c6dbcef6a730907167544fa83116c424",
-        "kernel/sched/ext/ext.c": "09888d0eb1ff25cb33d9ad398f8d1fd6e3ae38df7ba5e6377f6bb6cbc3879719",
+        "kernel/bpf/helpers.c": "217c7926167eb5d4607214238297617bcc94f0602e61f100082380c4ad9be1f7",
+        "kernel/bpf/verifier.c": "3db254a101be4c2f10aead8b5dccf5f8cf125f911d824452c5c541f2875c7192",
+        "kernel/sched/core.c": "4326977cd16e9e13e096ba4928708fadd28e36c7b18e32892829115cca8e6596",
+        "kernel/sched/ext/ext.c": "c34e0d31f990d169cbc796c5d19d4a4caf8695c580b998de25fd0ecb525c1e93",
         "kernel/sched/ext/ext.h": "6620107b674438f995d1cf858b6a0df6edf68a81ab29afc9368bf00a14083329",
         "kernel/sched/ext/idle.c": "1ced37dcdf28096dbb1205c0fbfe2868d079af514404c08ed8d001bed9c673bc",
-        "kernel/sched/ext/internal.h": "2654a984207e2845e278351cff513dee63ff2f038e7a95e39402ae02d1ae06f1",
-        "kernel/sched/sched.h": "c8877522292c4e32ac7b479ba2b0788ab7657a0c5b8ddeef9bd333ab01b4fc93",
+        "kernel/sched/ext/internal.h": "531c458d9187c28ecad873c380eefaaee88e4b9305eb4a60348b245861385386",
+        "kernel/sched/sched.h": "9900c743b5ae7b6619160df7d5e946d66c5ad094d73d4308caceda4fc7a6f461",
         "kernel/sched/wait.c": "05a9c8d9b1b4cb3a63e1dd59744adf24c8912d108307f46d7e3a6b1f26013e5f"
       },
       "absent_files": [
@@ -57,10 +57,10 @@
         "tools/testing/selftests/bpf/progs/scalar_bitops.c"
       ],
       "patches": {
-        "0001-bpf-add-native-scalar-bitops.patch": "7e4a566c91dbf0807f528e1b7081e311a9b3e577e52913970f0442c50635a035",
-        "0002-sched_ext-add-lean-idle-claim.patch": "5e67f556800f814ad4e985da930a843720b3c90c754a0a9721b4c525f7d70223",
-        "0003-sched_ext-add-direct-DSQ-index.patch": "f7a5483a122c3fec9edfd324434e7e78ffa4ffe0a719033b9e037c490145af7e",
-        "0004-sched-add-wake-signals.patch": "bec1c691f0e14294488bc5f2a9fe5c2bab6e26f93f4be5c86a9ea54cb1e3ff3d",
+        "0001-bpf-add-native-scalar-bitops.patch": "0b1562f2f03eb42aed6dc1820fdd4f72048bf20ecc81a8e8e5670283a08072a4",
+        "0002-sched_ext-add-lean-idle-claim.patch": "224f3708e01b594b949e13cadbfbb75c48940b2376089c12be791fe4083ac403",
+        "0003-sched_ext-add-direct-DSQ-index.patch": "4d23eff38f4f0a7f20a0cc48898c41322083f594c078c52b9348d98abd1f8150",
+        "0004-sched-add-wake-signals.patch": "74892eab563980d34e1bdf014aba20620f31a6e0ea8fad1cd4a52eaac50183f8",
         "0005-localversion-identify-experimental-build.patch": "a5a895315766bee85c1906e153466a6efd7d36bf890e1f28a652e78b81387097"
       },
       "series": "series.all"
@@ -180,26 +180,26 @@
     {
       "id": "usb-hid-poll",
       "component": "kernel/usb-hid-poll",
-      "version": "7.3.7-2",
+      "version": "7.3.8-1",
       "patch_set": "kernel/usb-hid-poll/cachyos-7.3",
       "status": "applies",
       "base": {
         "repository": "https://github.com/CachyOS/linux",
-        "commit": "d2e2a834539494377adfb9a0233624d9b6843946",
-        "tag": "cachyos-7.3.7-2"
+        "commit": "6cbeb8c5e34e49a3b4c59e9c9e80cc45d7e0d5a7",
+        "tag": "cachyos-7.3.8-1"
       },
       "tracking": [
         {
           "kind": "package",
           "url": "https://mirror.cachyos.org/repo/x86_64_v4/cachyos-znver4/",
           "name": "linux-cachyos",
-          "version": "7.3.7-2"
+          "version": "7.3.8-1"
         },
         {
           "kind": "git",
           "repository": "https://github.com/CachyOS/linux",
-          "ref": "refs/tags/cachyos-7.3.7-2",
-          "commit": "d2e2a834539494377adfb9a0233624d9b6843946"
+          "ref": "refs/tags/cachyos-7.3.8-1",
+          "commit": "6cbeb8c5e34e49a3b4c59e9c9e80cc45d7e0d5a7"
         }
       ],
       "files": {
@@ -285,23 +285,20 @@
     {
       "id": "kwin",
       "component": "compositor/kwin",
-      "version": "6.8.3-3.1",
-      "patch_set": "compositor/kwin/v6.8.3/patches",
+      "version": "6.8.4-1.1",
+      "patch_set": "compositor/kwin/v6.8.4/patches",
       "status": "applies",
       "base": {
-        "archive": "https://download.kde.org/stable/plasma/6.8.3/kwin-6.8.3.tar.xz",
-        "archive_sha256": "fd5cb783f220ea4526a9afee2f72b582c3e87ef7f91b19bc5c7a6662ffe7fbdc",
-        "distribution_patches": [
-          "https://invent.kde.org/plasma/kwin/-/commit/19404161bc367b87b794361915b85a14c034ec63.patch",
-          "https://invent.kde.org/plasma/kwin/-/commit/47f038220448a57e3b071b9d1d70c835e7387128.patch"
-        ]
+        "archive": "https://download.kde.org/stable/plasma/6.8.4/kwin-6.8.4.tar.xz",
+        "archive_sha256": "f5aab060c861f0961b747585da631d7bd781052d5096335af2afbec535daad2b",
+        "distribution_patches": []
       },
       "tracking": [
         {
           "kind": "package",
           "url": "https://mirror.cachyos.org/repo/x86_64_v4/cachyos-extra-znver4/",
           "name": "kwin",
-          "version": "6.8.3-3.1"
+          "version": "6.8.4-1.1"
         }
       ],
       "files": {
@@ -314,40 +311,38 @@
         "src/backends/drm/drm_buffer.h": "70deb873cbdf8d37f244d019df613b541b75aab105d78b638cd0690968f5c7bb",
         "src/backends/drm/drm_colorop.cpp": "cca26b96793ccee757f2d76fbaa8da71008e5334e31a350db970aafb4c2f0658",
         "src/backends/drm/drm_colorop.h": "4a4f1cc371c275068b3bc36cf0f3d4da2c720440f2dbddb96213f8b8c609a044",
-        "src/backends/drm/drm_commit.cpp": "5a628db2fa91abfdcb92878ea13ba6a9f3cd7944cf058665ac2bfc1cf9394869",
+        "src/backends/drm/drm_commit.cpp": "592ea1f19d37df7165f027add3bef58f8d368764492fe5ca3f09a9225b11015b",
         "src/backends/drm/drm_commit.h": "2e916ec011c9f4e53e79c9fca87bfb5e5f9d3e9518087cfde523e35d641e18e5",
-        "src/backends/drm/drm_commit_thread.cpp": "b1dbb14c135287475a9732d5696fc1b7351a2bfb10b82c649391fd3f8a40e725",
+        "src/backends/drm/drm_commit_thread.cpp": "48e09f37896842963c06e9a4aed9833f0b9bd73a49f86aec74673786ccc62d3e",
         "src/backends/drm/drm_commit_thread.h": "3b11fc51d145155533125fd0a58f9a78cf183de4b07ef80560793120bec1077b",
         "src/backends/drm/drm_crtc.cpp": "88abc0f7bf139ed5e6f125278b7dbd5a976b24a54ca6c812621b5832813a33de",
         "src/backends/drm/drm_crtc.h": "4e4e60aa76c987252ae35e12c8874ce502c5967191dbbed08cd56e677a98296a",
-        "src/backends/drm/drm_egl_layer.cpp": "9b105d4b1ce2d8515f1d0809c9e919f792f9794f2d2f70e9d03e6a14506dc4c6",
-        "src/backends/drm/drm_egl_layer.h": "aa26a30dfbaafb3e0a16848d46dee6927ba3717d49c03bb1b6f2fde1c3256bc0",
+        "src/backends/drm/drm_egl_layer.cpp": "d5ea062b00fa7ec1219caa036f0122648be2c4185feab8ed9d4ef2ef0e624586",
+        "src/backends/drm/drm_egl_layer.h": "98452d14767085ac583bb71dae54e6acfcda11a6aac0782be7c70630e7d1c767",
         "src/backends/drm/drm_egl_layer_surface.cpp": "82b8c87c9425e9b70afeacd5e6a8a71cc09bf217c5b3540dc88e6580864be737",
         "src/backends/drm/drm_egl_layer_surface.h": "44c0c5ca0b4d106516a9d4166d9e69332c3b42610e1eb6403058eefa7f0a33e3",
-        "src/backends/drm/drm_output.cpp": "77cb7d33844c6a44b9c52876212770a17d24dabbd92ca856d33c96da9d1a509c",
+        "src/backends/drm/drm_output.cpp": "99b54008ba5320d34dbc2f82682ee097023ef831baf4523e857ce85cbeec9eec",
         "src/backends/drm/drm_pipeline.cpp": "58849f005db67360a94215ac3a78435f4f6e359373d3c31c2ae5afa975729b40",
         "src/backends/drm/drm_pipeline.h": "dec216be683bd9b4a5c1d67b52ca477bdfaf73556537603822a725e8be5de560",
         "src/backends/drm/drm_plane.cpp": "54604ed30d79365d3c34ea26509dfab299c40278364dbd679a45e2bb08449f0b",
         "src/backends/drm/drm_plane.h": "a1cca9f1ebb23459efcc4de1c5f56c9710608876d3cc64fe37abfe7ed189bd4e",
-        "src/backends/drm/drm_virtual_egl_layer.cpp": "35798ee5c7c9483f543c3fd9657d4673e226fa9beae173beca6193413e60da18",
-        "src/backends/drm/drm_virtual_egl_layer.h": "138ea1f835a6ef4203a2629eb40362432829136e3ab4d027a9ef7f8df7b819d7",
+        "src/backends/drm/drm_virtual_egl_layer.cpp": "82ce662d0251ae12d50545c23ef81a43d0a6066ff5c8de02833057c3b19519f3",
         "src/backends/libinput/connection.cpp": "cba19cec18e6572368bbf27c56e8a2b52d5ed622fbba9cb46ffd07454e85a8be",
         "src/backends/libinput/connection.h": "13ba1f73eec1c43d53fbcea09e375733de1bfb78e42ce526108cdf3a4d7cedfe",
         "src/backends/libinput/events.h": "ea264682c44cb82bba301804062aa4117cbfda0603120b814be0b29d961d04e1",
-        "src/backends/wayland/wayland_egl_backend.cpp": "f8bc67e2927cdfc11a56753f7e35a8bdbef3886ffe049cd1a8ab2b72ec2a0b91",
-        "src/backends/wayland/wayland_egl_backend.h": "53b25a059a58c8cd4a71328138468288dc1c8dc600bc59eceaf328342e5dce2a",
-        "src/compositor.cpp": "21d69e6e4f8fdce3aa70ae29a445df1cc00ad8fc876376159a8708f833fa16cf",
-        "src/core/outputlayer.cpp": "8cc82963ccfff31b5d2dcab36147ba5894e1bafccefd1f1f14153376ac6251eb",
-        "src/core/outputlayer.h": "fd9827134ff4ed2c10776167afc2c08848c172a4f0e7f849c96f9d5906d56cd5",
-        "src/core/renderbackend.cpp": "86eb79c7369d9a4d38167230ea2757234fc1162fe89dfc2952c1c96a44504cdd",
-        "src/core/renderbackend.h": "75ac9497337e10db0a0547ef357005bf820e48cc27e7b053c09fdbc58fef8097",
+        "src/backends/wayland/wayland_egl_backend.cpp": "105df2d540bff9c2a89e1ec3b1959f918002df176ab31501b1da2bc74fb6ae17",
+        "src/compositor.cpp": "198b9bb089410eb6381c22dd76c161faa375937ebde1656c3b2285199f326ce3",
+        "src/core/outputlayer.cpp": "9347736f39aec57b75422fa0fac6f047626deca1abda434b52a0569488e035f8",
+        "src/core/outputlayer.h": "ed2a01e8c5d220c80d5fc008825bb5b5e989eca67f54b279b8a221b2deb20c89",
+        "src/core/renderbackend.cpp": "843216050c92845891f16539fb84d45517525a835d25641a55f709bbb7971081",
+        "src/core/renderbackend.h": "2594290dfae53a5d65d5f5966aceef0bf5eb6daf625074e76c473284e7a24744",
         "src/core/renderloop.cpp": "8ae68a9176c3782b6722bfa392c7983f89e5644e02136b74ccb790eb6c135c8b",
         "src/core/renderloop.h": "5395d1b4f11fff598cb8d3feb481b0c11c2dccb883a9864b4e7bd5a2338c44c6",
         "src/core/renderloop_p.h": "ee2c8bef2446c95239da276aa8b30cfcd15e9eef57a5c02227e06854532cef0e",
-        "src/scene/surfaceitem_wayland.cpp": "01a818f45412118c63bb6acab2c1e4dd07bc436d0fa8d2dba181f93383e5f9c4",
+        "src/scene/surfaceitem_wayland.cpp": "42dfef103522cd5cd860ac925c29ffc14a48c52277d4880f4575ca820bebe249",
         "src/scene/surfaceitem_wayland.h": "d7ade6e998028d7e6fa9adb7c7cc33e075bc4847ca1c7ded876a633920d934ea",
         "src/utils/precisetimer.cpp": "5f4cf7d32904b9c947951912f943da3cdde3815e48663ee51d02a0f8f1da0f1f",
-        "src/wayland/surface.cpp": "f36018b2c6fe92a1e098bb782c04d31535fe1eee133b237ea0fc9869f1c0ece4",
+        "src/wayland/surface.cpp": "b5f80e991ae6d6369b296bf8a9b98fc7a4b1cad63273db900394cd451e9838df",
         "src/wayland/surface.h": "77909f0b72ea7ca33f3f10848630a4ef76603f8721bf2d492b3c2604de8f2dd6",
         "src/wayland/surface_p.h": "4a2da6624a5a8aab69926ed3a7e08328fdcd0678e917508aad22816cf11fcde3",
         "src/wayland/transaction.cpp": "668b77d67ede1eb92078d851ed22dc78139f7faab1944c6d38310781ea539e99",
@@ -363,13 +358,13 @@
       "patches": {
         "0001-core-latency-experiment-gate-and-policy.patch": "a72b45c6f4f78859a55fde4ca7b46422c5dd2a2933cbc4aab9e1f7a80ec41e81",
         "0002-utils-precisetimer-clamping-and-idle-syscalls.patch": "e3d68624699f14feadc66abb02ef3b979e2e830c00703090cdeea3cbf7305b47",
-        "0003-core-renderloop-adaptive-timing-and-vrr-coalescing.patch": "16b5543992d845a213295eff960794fa8a73cefd330e7faa8bf8ad23d94b878c",
-        "0004-telemetry-bounded-capture-and-input-probes.patch": "6b33d0cd70ae81dd064cbd976380685c1004df77c83f3ac9b7c04ca278720f73",
-        "0005-drm-learned-commit-allowance.patch": "83dc50b8a342c84fb310a1a88c4b6b9523f6194aebe53f398363383ade597363",
+        "0003-core-renderloop-adaptive-timing-and-vrr-coalescing.patch": "df5a0055a52ec4e6ecd8a6e2c9f964e02c15a83e554ac8e858ea0492c54e5126",
+        "0004-telemetry-bounded-capture-and-input-probes.patch": "99a57436457c62fc32ba6931ffd56059c7679622bb2bcc1f2461172a1f750888",
+        "0005-drm-learned-commit-allowance.patch": "4bd2c5e3fdcd0262e66d902855563536f226dbc6c5ba79d844864dc77dd0d81f",
         "0006-drm-nvidia-output-lut.patch": "65a79d8d07e7d8dc5a5e99e1c469329bef3bb800ae789020462d5d6e09eed1e6",
-        "0007-compositor-linear-offload-with-cursor.patch": "6964465c1b4ee38f68496a48be23727e168280bade2513308787e338c1d86189",
-        "0008-drm-tearing-with-other-planes.patch": "90d8b068bbb1937676a9d32c7b95a4b2c99ce7768f9cdb91dcb5c2f367f5e375",
-        "0009-wayland-early-buffer-apply.patch": "f5c84436f3711227ad0e9464d76053e83b77ef246a1a7b636e307cc8a3eb83ff"
+        "0007-compositor-linear-offload-with-cursor.patch": "c5258f418ff144e562d44b84508d519aa91c4f08c24630bd19508c111ce74b68",
+        "0008-drm-tearing-with-other-planes.patch": "dab59359c12d4ea56cde0090fed1f47d74d8f394839bf4c6f124e3e30a102637",
+        "0009-wayland-early-buffer-apply.patch": "3574dd89ca031de71cc6ba70aed99fab7d148a17455d4a6f463939f4a0a08e97"
       }
     },
     {

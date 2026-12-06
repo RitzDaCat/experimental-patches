@@ -2,8 +2,8 @@
 
 | Track | Exact base | Series | Last validation |
 | --- | --- | --- | --- |
-| [CachyOS 7.3 (`sched_ext`)](sched-ext/cachyos-7.3/) | `cachyos-7.3.7-2`, `d2e2a8345394` | `series.all` | 2026-12-03: strict apply; all 13 touched `.c` files compile (12 linked `.o` units in `kernel/sched/Makefile`, Clang 23.1.5, 0 warnings). 2026-10-22 on 7.3.0-3: also the scalar-bitops BPF object and skeleton |
-| [CachyOS 7.3 (`usb-hid-poll`)](usb-hid-poll/cachyos-7.3/) | `cachyos-7.3.7-2`, `d2e2a8345394` | `series` | 2026-12-03: strict apply (all 3 patches); all 3 touched objects compile (Clang 23.1.5, 0 warnings); standalone QEMU VM harness included |
+| [CachyOS 7.3 (`sched_ext`)](sched-ext/cachyos-7.3/) | `cachyos-7.3.8-1`, `6cbeb8c5e34e` | `series.all` | 2026-12-06: strict apply; all 12 linked `.o` units (13 touched `.c` files) compile (Clang 23.1.5, LLVM=1, ThinLTO, 0 warnings). 2026-10-22 on 7.3.0-3: also the scalar-bitops BPF object and skeleton |
+| [CachyOS 7.3 (`usb-hid-poll`)](usb-hid-poll/cachyos-7.3/) | `cachyos-7.3.8-1`, `6cbeb8c5e34e` | `series` | 2026-12-06: strict apply (all 3 patches); all 3 touched objects compile (Clang 23.1.5, LLVM=1, ThinLTO, 0 warnings); standalone QEMU VM harness included |
 | [TJ for 7.4](sched-ext-tj/for-7.4/) | `for-7.4`, `1f5dde349ac2` | `series.all` | 2026-10-22: same checks as CachyOS 7.3.0-3; 12 linked `.o` units checked with proxy execution off and on |
 | [TJ integration](sched-ext-tj/for-next/) | `for-next`, `05fb9c3599fa` | `series.all` | 2026-12-03: strict apply; all 13 touched `.c` files compile (12 linked `.o` units, Clang 23.1.5, 0 warnings; proxy execution last explicitly checked on `f7008fb94ee0`) |
 
@@ -16,7 +16,7 @@ onto their exact source. The CachyOS 7.2 sets are in git history; their
 evidence is in the 7.3 set's test history. The standalone
 [upstream proposals](sched-ext/upstream/) remain separate (archival 7.2.9-1
 snapshot), and [USB HID minimum-interval polling](usb-hid-poll/cachyos-7.3/)
-is a disjoint driver track on CachyOS 7.3.7-2.
+is a disjoint driver track on CachyOS 7.3.8-1.
 
 ## Features and series (`sched_ext`)
 
@@ -44,8 +44,8 @@ targets. It does not mistake an identity-only application for a complete-stack p
 From the collection's root, with matching pristine source:
 
 ```bash
-scripts/apply.sh kernel/sched-ext/cachyos-7.3 /path/to/cachyos-7.3.7-2 --series series.all --check
-scripts/apply.sh kernel/sched-ext/cachyos-7.3 /path/to/cachyos-7.3.7-2 --series series.all
+scripts/apply.sh kernel/sched-ext/cachyos-7.3 /path/to/cachyos-7.3.8-1 --series series.all --check
+scripts/apply.sh kernel/sched-ext/cachyos-7.3 /path/to/cachyos-7.3.8-1 --series series.all
 
 scripts/apply.sh kernel/sched-ext-tj/for-7.4 /path/to/tj-for-7.4 --series series.all --check
 scripts/apply.sh kernel/sched-ext-tj/for-7.4 /path/to/tj-for-7.4 --series series.all
@@ -97,8 +97,8 @@ upstream wake flags.
 
 ## Build and remaining gates
 
-The 2026-12-03 object checks on `cachyos-7.3.7-2` and TJ `for-next` used Clang
-23.1.5 (`LLVM=1`, ThinLTO) with the CachyOS `7.3.7-2` config (`SCHED_CLASS_EXT`,
+The 2026-12-06 object checks on `cachyos-7.3.8-1` (and 2026-12-03 on TJ `for-next`) used Clang
+23.1.5 (`LLVM=1`, ThinLTO) with the CachyOS `7.3.8-1` config (`SCHED_CLASS_EXT`,
 `EXT_GROUP_SCHED`, BPF/JIT, `IRQ_TIME_ACCOUNTING`); earlier 2026-10-22 /
 2026-11-02 checks on `for-7.4` and prior tags used Clang 23.1.3–23.1.4 with
 sub-schedulers, off-stack cpumasks, and `NR_CPUS=8192`. The BPF selftest

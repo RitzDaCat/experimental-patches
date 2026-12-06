@@ -1,0 +1,192 @@
+pkgname=kwin
+pkgver=6.8.4
+pkgrel=${KWIN_LATENCY_PKGREL:-1.1}
+_kwin_latency_revision=36
+pkgdesc="KWin $pkgver latency experiment revision $_kwin_latency_revision"
+xdata=("kwin-latency-revision=$_kwin_latency_revision"
+       "kwin-latency-base=$pkgver-$pkgrel")
+arch=(x86_64 x86_64_v3 x86_64_v4)
+url='https://kde.org/plasma-desktop/'
+license=(LGPL-2.0-or-later)
+depends=(aurorae
+         breeze
+         glibc
+         iio-sensor-proxy
+         plasma-activities
+         kauth
+         kcmutils
+         kcolorscheme
+         kconfig
+         kcoreaddons
+         kcrash
+         kdbusaddons
+         kdeclarative
+         kdecoration
+         kglobalaccel
+         kglobalacceld
+         kguiaddons
+         ki18n
+         kidletime
+         kirigami
+         kitemmodels
+         knewstuff
+         knighttime
+         knotifications
+         kpackage
+         kquickcharts
+         krunner
+         kscreenlocker
+         kservice
+         ksvg
+         kwayland
+         kwidgetsaddons
+         kwindowsystem
+         kxmlgui
+         lcms2
+         libcanberra
+         libdisplay-info
+         libdrm
+         libei
+         libepoxy
+         libevdev
+         libgcc
+         libinput
+         libpipewire
+         libqaccessibilityclient-qt6
+         libstdc++
+         libxcb
+         libxcvt
+         libxkbcommon
+         mesa
+         milou
+         pipewire-session-manager
+         libplasma
+         qt6-5compat
+         qt6-base
+         qt6-declarative
+         qt6-svg
+         qt6-tools
+         systemd-libs
+         vulkan-icd-loader
+         wayland
+         xcb-util-keysyms
+         xcb-util-wm)
+makedepends=(extra-cmake-modules
+             kdoctools
+             krunner
+             plasma-wayland-protocols
+             python
+             vulkan-headers
+             wayland-protocols
+             xorg-xwayland)
+optdepends=('plasma-keyboard: virtual keyboard')
+groups=(plasma)
+source=(https://download.kde.org/stable/plasma/$pkgver/$pkgname-$pkgver.tar.xz
+        file://$startdir/patches/0001-core-latency-experiment-gate-and-policy.patch
+        file://$startdir/patches/0002-utils-precisetimer-clamping-and-idle-syscalls.patch
+        file://$startdir/patches/0003-core-renderloop-adaptive-timing-and-vrr-coalescing.patch
+        file://$startdir/patches/0004-telemetry-bounded-capture-and-input-probes.patch
+        file://$startdir/patches/0005-drm-learned-commit-allowance.patch
+        file://$startdir/patches/0006-drm-nvidia-output-lut.patch
+        file://$startdir/patches/0007-compositor-linear-offload-with-cursor.patch
+        file://$startdir/patches/0008-drm-tearing-with-other-planes.patch
+        file://$startdir/patches/0009-wayland-early-buffer-apply.patch
+        file://$startdir/bin/kwin-latency-game
+        file://$startdir/packaging/kwin-latency-check-gate.sh
+        file://$startdir/packaging/kwin-latency-kernel-gate.hook
+        file://$startdir/packaging/kwin-latency-kwin-replaced.hook)
+sha256sums=('f5aab060c861f0961b747585da631d7bd781052d5096335af2afbec535daad2b'
+            'a72b45c6f4f78859a55fde4ca7b46422c5dd2a2933cbc4aab9e1f7a80ec41e81'
+            'e3d68624699f14feadc66abb02ef3b979e2e830c00703090cdeea3cbf7305b47'
+            'df5a0055a52ec4e6ecd8a6e2c9f964e02c15a83e554ac8e858ea0492c54e5126'
+            '99a57436457c62fc32ba6931ffd56059c7679622bb2bcc1f2461172a1f750888'
+            '4bd2c5e3fdcd0262e66d902855563536f226dbc6c5ba79d844864dc77dd0d81f'
+            '65a79d8d07e7d8dc5a5e99e1c469329bef3bb800ae789020462d5d6e09eed1e6'
+            'c5258f418ff144e562d44b84508d519aa91c4f08c24630bd19508c111ce74b68'
+            'dab59359c12d4ea56cde0090fed1f47d74d8f394839bf4c6f124e3e30a102637'
+            '3574dd89ca031de71cc6ba70aed99fab7d148a17455d4a6f463939f4a0a08e97'
+            '69f4bd62c518a9e9a8ec3fe91a09a41110611f5e85c24be730ee96ad183d7fa6'
+            'f4985ea8c057dce5e48ff25f1a3c4df90873804dc7e8d158a3599637e97ff291'
+            'f1d40339eece7fede77b769fb52a0a6e0b05b9d57c2cd8d8e8c46f562c1370ea'
+            '4c87be7ec67b8773123290207d4750c8abf633fe34e4b1bc4f6e121061e3f430')
+
+prepare() {
+  # Every .patch in source, in its order: Arch 6.8.4-1 (which CachyOS 6.8.4-1.1
+  # rebuilds) carries no distribution patches — the two 6.8.3-3 input fixes
+  # (1940416, 47f0382) are part of upstream 6.8.4 — followed by the 9
+  # consolidated subsystem patches. Strict --fuzz=0 refuses silent offset drift.
+  local entry
+  for entry in "${source[@]}"; do
+    [[ $entry == *.patch ]] || continue
+    entry=${entry%%::*}
+    patch -d "$pkgname-$pkgver" -Np1 --batch --forward --fuzz=0 --no-backup-if-mismatch -i "$srcdir/${entry##*/}"
+  done
+}
+
+build() {
+  rm -rf build
+  # The binary is kernel-independent: patch 0001 reads the approved kernel
+  # release from root-owned /etc/kwin-latency/allowed-kernel (managed by
+  # kwin-latencyctl install / regate) and fails closed to stock behaviour on
+  # any mismatch or missing file.
+  cmake -B build -S $pkgname-$pkgver \
+    -DCMAKE_INSTALL_LIBEXECDIR=lib \
+    -DBUILD_TESTING=ON \
+    -DKWIN_BUILD_SCREENLOCKER=ON
+  cmake --build build
+
+  # rev16 shipped with KWIN_BUILD_SCREENLOCKER=OFF, which drops the
+  # KScreenLocker linkage from libkwin. On Wayland ksmserver defers locking to
+  # KWin, so nothing then registers org.freedesktop.ScreenSaver and both Meta+L
+  # and the "Lock" menu item silently do nothing. Fail the build instead.
+  # Read into a variable rather than piping: grep -q exits on first match, which
+  # SIGPIPEs objdump, and under `set -o pipefail` that fails the whole pipeline.
+  local headers
+  headers=$(objdump -p build/bin/libkwin.so.6)
+  if ! grep -q libKScreenLocker <<<"$headers"; then
+    echo "==> ERROR: libkwin.so.6 is missing libKScreenLocker; lock screen would be broken" >&2
+    return 1
+  fi
+}
+
+check() {
+  # Only the test functions that cover the patched colour and DRM paths run
+  # here: 0006 adds testSrgbLinearSegmentRoundtrip to testColorspaces plus
+  # testNvidiaOutputLutReplacesGammaLut and testNvidiaOutputLutEncodesPq to
+  # testMockDrm, 0008 adds testQueuedMergeTearing to it, and 0009 adds
+  # testUnsignaledReadFenceHoldsCommit and testReadFenceWaitNeedsAtomic.
+  # testDrmSafetyMargin is all of 0005's. All are pure computation. The other
+  # functions in these files are stock and depend on the machine: the
+  # testColorspaces OpenGL shader cases compare against the installed GPU
+  # driver, and the upstream testMockDrm cases open the real /dev/dri node
+  # (testModeGeneration(1440p) hung for the full 300 s QtTest limit under a
+  # live compositor on the 6.7.5-3.1 build). The offscreen platform lets the
+  # QGuiApplication tests start without a Wayland or X session. Working
+  # directories match the ctest entries (ecm_add_test sets them).
+  export QT_QPA_PLATFORM=offscreen
+  (cd build/autotests && ../bin/testColorspaces testSrgbLinearSegmentRoundtrip)
+  (cd build/autotests/drm && ../../bin/testMockDrm \
+    testNvidiaOutputLutReplacesGammaLut \
+    testNvidiaOutputLutEncodesPq \
+    testQueuedMergeTearing \
+    testUnsignaledReadFenceHoldsCommit \
+    testReadFenceWaitNeedsAtomic)
+  (cd build/autotests/drm && ../../bin/testDrmSafetyMargin)
+}
+
+package() {
+  DESTDIR="$pkgdir" cmake --install build
+  setcap CAP_SYS_NICE=+ep "$pkgdir"/usr/bin/kwin_wayland
+  # Steam launch options need the per-game wrapper on PATH with no repo
+  # checkout, so the package carries it: kwin-latency-game -- %command%
+  install -Dm755 "$srcdir/kwin-latency-game" "$pkgdir/usr/bin/kwin-latency-game"
+  # alpm hooks that make the two silent-revert paths loud: a kernel upgrade
+  # that removes the gate kernel's modules, and any replacement of the kwin
+  # package. Package-owned so install and removal track the package itself.
+  install -Dm755 "$srcdir/kwin-latency-check-gate.sh" \
+    "$pkgdir/usr/lib/kwin-latency/check-gate.sh"
+  install -Dm644 "$srcdir/kwin-latency-kernel-gate.hook" \
+    "$pkgdir/usr/share/libalpm/hooks/kwin-latency-kernel-gate.hook"
+  install -Dm644 "$srcdir/kwin-latency-kwin-replaced.hook" \
+    "$pkgdir/usr/share/libalpm/hooks/kwin-latency-kwin-replaced.hook"
+}

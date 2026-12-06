@@ -19,16 +19,13 @@
     },
     {
       "component": "compositor/kwin",
-      "version": "v6.8.3",
-      "path": "compositor/kwin/v6.8.3/patches",
+      "version": "v6.8.4",
+      "path": "compositor/kwin/v6.8.4/patches",
       "current": true,
       "base": {
-        "archive": "https://download.kde.org/stable/plasma/6.8.3/kwin-6.8.3.tar.xz",
-        "archive_sha256": "fd5cb783f220ea4526a9afee2f72b582c3e87ef7f91b19bc5c7a6662ffe7fbdc",
-        "distribution_patches": [
-          "https://invent.kde.org/plasma/kwin/-/commit/19404161bc367b87b794361915b85a14c034ec63.patch",
-          "https://invent.kde.org/plasma/kwin/-/commit/47f038220448a57e3b071b9d1d70c835e7387128.patch"
-        ]
+        "archive": "https://download.kde.org/stable/plasma/6.8.4/kwin-6.8.4.tar.xz",
+        "archive_sha256": "f5aab060c861f0961b747585da631d7bd781052d5096335af2afbec535daad2b",
+        "distribution_patches": []
       },
       "series": {
         "default": [
@@ -51,8 +48,8 @@
       "current": true,
       "base": {
         "repository": "https://github.com/CachyOS/linux",
-        "commit": "d2e2a834539494377adfb9a0233624d9b6843946",
-        "tag": "cachyos-7.3.7-2"
+        "commit": "6cbeb8c5e34e49a3b4c59e9c9e80cc45d7e0d5a7",
+        "tag": "cachyos-7.3.8-1"
       },
       "series": {
         "default": [
@@ -135,8 +132,8 @@
       "current": true,
       "base": {
         "repository": "https://github.com/CachyOS/linux",
-        "commit": "d2e2a834539494377adfb9a0233624d9b6843946",
-        "tag": "cachyos-7.3.7-2"
+        "commit": "6cbeb8c5e34e49a3b4c59e9c9e80cc45d7e0d5a7",
+        "tag": "cachyos-7.3.8-1"
       },
       "series": {
         "default": [

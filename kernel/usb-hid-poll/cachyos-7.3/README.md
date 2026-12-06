@@ -6,7 +6,7 @@ host controller programs its endpoint context, drops the ineffective `usbhid`
 `mousepoll`/`kbpoll`/`jspoll` module overrides and `HID_QUIRK_FULLSPEED_INTERVAL`,
 and appends `-exp` via `localversion.30-exp`.
 
-Pinned to exact CachyOS tag `cachyos-7.3.7-2` (`d2e2a8345394`) in
+Pinned to exact CachyOS tag `cachyos-7.3.8-1` (`6cbeb8c5e34e`) in
 [base.json](base.json) and [base.sha256](base.sha256).
 
 ## Patches
@@ -37,12 +37,12 @@ Pinned to exact CachyOS tag `cachyos-7.3.7-2` (`d2e2a8345394`) in
 
 Unlike the `sched_ext` kernel sets (whose default `series` is identity-only),
 this set's default `series` applies all 3 patches. Use a clean checkout of tag
-`cachyos-7.3.7-2` from [CachyOS/linux](https://github.com/CachyOS/linux). From
+`cachyos-7.3.8-1` from [CachyOS/linux](https://github.com/CachyOS/linux). From
 this collection's root:
 
 ```bash
-scripts/apply.sh kernel/usb-hid-poll/cachyos-7.3 /path/to/cachyos-7.3.7-2 --check
-scripts/apply.sh kernel/usb-hid-poll/cachyos-7.3 /path/to/cachyos-7.3.7-2
+scripts/apply.sh kernel/usb-hid-poll/cachyos-7.3 /path/to/cachyos-7.3.8-1 --check
+scripts/apply.sh kernel/usb-hid-poll/cachyos-7.3 /path/to/cachyos-7.3.8-1
 ```
 
 Patches 1–2 touch completely disjoint files from
@@ -53,8 +53,8 @@ will collide on `localversion.30-exp`); instead, apply patches 1–2 directly on
 top of the `sched_ext`-patched tree:
 
 ```bash
-patch -d /path/to/cachyos-7.3.7-2 -Np1 --fuzz=0 < kernel/usb-hid-poll/cachyos-7.3/0001-usb-core-service-HID-interrupt-endpoints-at-the-shor.patch
-patch -d /path/to/cachyos-7.3.7-2 -Np1 --fuzz=0 < kernel/usb-hid-poll/cachyos-7.3/0002-HID-usbhid-drop-the-polling-interval-overrides.patch
+patch -d /path/to/cachyos-7.3.8-1 -Np1 --fuzz=0 < kernel/usb-hid-poll/cachyos-7.3/0001-usb-core-service-HID-interrupt-endpoints-at-the-shor.patch
+patch -d /path/to/cachyos-7.3.8-1 -Np1 --fuzz=0 < kernel/usb-hid-poll/cachyos-7.3/0002-HID-usbhid-drop-the-polling-interval-overrides.patch
 ```
 
 ## VM verification harness
@@ -100,4 +100,5 @@ kernel package.
 
 | Date | Kernel | Patches | How far | Machine | Result |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-06 | CachyOS 7.3.8-1 source | 1-3 | compiles | - | applies with zero fuzz to `cachyos-7.3.8-1` (`6cbeb8c5e34e`); `drivers/usb/core/config.o`, `drivers/hid/hid-quirks.o`, and `drivers/hid/usbhid/hid-core.o` compile with CachyOS 7.3.8-1 config (clang 23.1.5, LLVM=1, ThinLTO), 0 warnings; not booted in VM or on bare metal on 7.3.8-1 |
 | 2026-12-03 | CachyOS 7.3.7-2 source | 1-3 | compiles | - | applies with zero fuzz to `cachyos-7.3.7-2` (`d2e2a8345394`); `drivers/usb/core/config.o`, `drivers/hid/hid-quirks.o`, and `drivers/hid/usbhid/hid-core.o` compile with CachyOS 7.3.7-2 config (clang 23.1.5, LLVM=1, ThinLTO), 0 warnings; not booted in VM or on bare metal on 7.3.7-2 |

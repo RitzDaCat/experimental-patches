@@ -14,6 +14,7 @@ scripts/export_series.py, so do not edit them here by hand.
 
 | CachyOS tag | Base commit | Result |
 | --- | --- | --- |
+| cachyos-7.3.8-1 | 6cbeb8c5e34e | rebased and re-exported; all 12 linked `.o` units (13 touched `.c` files) compile (clang 23.1.5, LLVM=1, ThinLTO, 0 warnings) |
 | cachyos-7.3.7-2 | d2e2a8345394 | rebased and re-exported; all 13 touched `.c` files compile (12 linked `.o` units in `kernel/sched/Makefile`; clang 23.1.5, LLVM=1, ThinLTO, 0 warnings) |
 | cachyos-7.3.1-1 | 36ae4c219cfb | touched files unchanged from 7.3.0-3; rebased with no changes |
 | cachyos-7.3.0-3 | eb735bde0575 | full port from 7.2.10 |
@@ -53,8 +54,8 @@ Use a clean checkout of the matching tag from
 config and packaging. From this collection's root:
 
 ```bash
-scripts/apply.sh kernel/sched-ext/cachyos-7.3 /path/to/cachyos-7.3.7-2 --series series.all --check
-scripts/apply.sh kernel/sched-ext/cachyos-7.3 /path/to/cachyos-7.3.7-2 --series series.all
+scripts/apply.sh kernel/sched-ext/cachyos-7.3 /path/to/cachyos-7.3.8-1 --series series.all --check
+scripts/apply.sh kernel/sched-ext/cachyos-7.3 /path/to/cachyos-7.3.8-1 --series series.all
 ```
 
 Leave out --series for identity only, or pass series.proven for the measured
@@ -194,7 +195,7 @@ count tagged wakes without changing placement. A report with tagged wakes above
 ## 5. Experimental build identity
 
 Adds `localversion.30-exp`. The PKGBUILD writes `localversion.10-pkgrel` and
-`localversion.20-pkgname`, so `-exp` comes last, as in `7.3.7-2-cachyos-exp`.
+`localversion.20-pkgname`, so `-exp` comes last, as in `7.3.8-1-cachyos-exp`.
 The release string and the `/usr/lib/modules` directory both end in `-exp`.
 There is no code change. On an existing KWin bundle install from this
 collection, approve the new kernel release with
@@ -209,6 +210,7 @@ set of that time; the code of each feature is the same unless noted.
 
 | Date | Kernel | Patches | How far | Machine | Result |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-06 | CachyOS 7.3.8-1 source | 1-5 | compiles | - | rebased onto `cachyos-7.3.8-1` (`6cbeb8c5e34e`, one `#include` adjacency resolution in `drm_syncobj.c`); `series`, `series.proven` and `series.all` apply with zero fuzz; all 12 linked `.o` units (13 touched `.c` files) compile with the 7.3.8-1 CachyOS config (clang 23.1.5, LLVM=1, ThinLTO), 0 warnings; not linked or booted |
 | 2026-12-03 | CachyOS 7.3.7-2 source | 1-5 | compiles | - | rebased (via unexported intermediate 7.3.6-3) onto `cachyos-7.3.7-2` (`d2e2a8345394`); `series`, `series.proven` and `series.all` apply with zero fuzz; all 13 touched `.c` files compile individually (12 linked `.o` units in `kernel/sched/Makefile`) with the 7.3.7-2 CachyOS config (clang 23.1.5, LLVM=1, ThinLTO), 0 warnings; not linked or booted |
 | 2026-11-02 | CachyOS 7.3.1-1 source | 1-5 | compiles | - | touched files identical to 7.3.0-3; series, series.proven and series.all apply; the 12 touched objects compile with the 7.3.0-5 CachyOS config (clang 23.1.4, LLVM=1, ThinLTO), 0 warnings; not linked or booted |
 | 2026-10-22 | CachyOS 7.3.0-3 source | 1-5 | compiles | - | port from 7.2.10; applies with no fuzz; the 12 touched objects compile (clang 23.1.3); scalar_bitops BPF object and skeleton build; not loaded, linked or booted |

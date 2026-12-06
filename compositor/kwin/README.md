@@ -1,22 +1,22 @@
 # KWin
 
-Current target: KWin 6.8.3 (`6.8.3-3` on Arch, `6.8.3-3.1` on CachyOS), revision
-35. All 9 consolidated subsystem patches apply with zero fuzz, the patched KWin
+Current target: KWin 6.8.4 (`6.8.4-1` on Arch, `6.8.4-1.1` on CachyOS), revision
+36. All 9 consolidated subsystem patches apply with zero fuzz, the patched KWin
 compiles, and all patched C++ Qt and Python tests pass. See the
 [compatibility matrix](../../compatibility/).
 
-The complete [KWin 6.8.3 bundle](v6.8.3/) is included here: all 9 consolidated
+The complete [KWin 6.8.4 bundle](v6.8.4/) is included here: all 9 consolidated
 patches, the Arch package recipe (`PKGBUILD`), installer (`install.sh`), policy
 switch (`kwin-latencyctl`), per-game Steam wrapper (`kwin-latency-game`),
 pacman hooks, capture tools, tests and source references. No private repository
 is needed.
 
-Use the bundled installer and [tester guide](v6.8.3/TESTING.md). They preserve
+Use the bundled installer and [tester guide](v6.8.4/TESTING.md). They preserve
 the compositor's install checks and offline rollback path.
 
 | Patch set | Base | In short | Status |
 | --- | --- | --- | --- |
-| [Interactive latency](v6.8.3/) | KWin 6.8.3 | Wake the compositor later and more precisely, so each frame carries fresher input | Wake timing measured; input-to-photon gain not shown |
+| [Interactive latency](v6.8.4/) | KWin 6.8.4 | Wake the compositor later and more precisely, so each frame carries fresher input | Wake timing measured; input-to-photon gain not shown |
 
 ## Start here
 
@@ -25,7 +25,7 @@ offline recovery and follow the exact version checks; other KWin versions need
 a port. From this collection's root:
 
 ```bash
-cd compositor/kwin/v6.8.3
+cd compositor/kwin/v6.8.4
 ./bin/kwin-latencyctl status
 bash scripts/verify_reference_sources.sh
 ./install.sh
@@ -43,15 +43,15 @@ session-wide switch. Confirm the active/off state in every comparison arm.
 For a working desktop, `./bin/kwin-latencyctl disable` restores stock policy;
 `rollback` restores a stock package. If the desktop does not start, use a text
 console and reinstall the retained signed stock package as described in the
-[bundled recovery guide](v6.8.3/README.md#if-something-goes-wrong).
+[bundled recovery guide](v6.8.4/README.md#if-something-goes-wrong).
 
-See [IMPORT.md](v6.8.3/IMPORT.md) for the source revision and standalone
+See [IMPORT.md](v6.8.4/IMPORT.md) for the source revision and standalone
 adaptations. Source/model checks do not validate this bundle's live compositor.
 
 ## Interactive latency
 
 What it changes: KWin decides when to start drawing the next frame. Stock
-KWin 6.8.3 waits on a precise absolute `timerfd` deadline but adds a fixed
+KWin 6.8.4 waits on a precise absolute `timerfd` deadline but adds a fixed
 1 ms safety margin. The patched build learns the margin it actually needs for
 each monitor and display path instead.
 
@@ -65,13 +65,13 @@ itself, per monitor. Not shown: an actual input-to-photon improvement. That
 needs a physical measurement (a high-speed camera or a photodiode tester),
 which has not been done yet.
 
-How to test: Follow the included [TESTING.md](v6.8.3/TESTING.md): install,
+How to test: Follow the included [TESTING.md](v6.8.4/TESTING.md): install,
 verify, compare against stock KWin, report, and recover.
 
 ## The patches
 
 All 9 consolidated subsystem patches, in apply order, in
-[`patches/`](v6.8.3/patches/). Patches 3 and 5–9 stay off unless the running
+[`patches/`](v6.8.4/patches/). Patches 3 and 5–9 stay off unless the running
 kernel matches `/etc/kwin-latency/allowed-kernel` (patch 1) and `kwinrc`
 `[LatencyExperiment]` allows them (default on since revision 32; each has its
 own key, with patch 6 binding `NvidiaOutputLutColorOp` vs legacy `GAMMA_LUT` at

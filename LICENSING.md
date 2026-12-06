@@ -16,7 +16,7 @@ license does not replace them.
 | GoXLR Utility patches | MIT; [license](audio/goxlr-utility/v1.2.4/LICENSE) |
 | Wine patches | LGPL-2.1-or-later; [Wine notice](wine/cachyos-11.0-20261203/LICENSE) and [license text](wine/cachyos-11.0-20261203/COPYING.LIB) |
 | Proton build recipe | GPL-2.0-only (build wrapper; applies upstream [proton-cachyos](proton/proton-cachyos/cachyos-11.0-20261203/) and Wine sources under their respective licenses) |
-| KWin patches and reference overlay | Applicable upstream per-file SPDX licenses, including GPL and LGPL variants; [upstream license texts](compositor/kwin/v6.8.3/LICENSES/) |
+| KWin patches and reference overlay | Applicable upstream per-file SPDX licenses, including GPL and LGPL variants; [upstream license texts](compositor/kwin/v6.8.4/LICENSES/) |
 | KWin lifecycle tools, models and testing guides | GPL-2.0-only for this standalone collection; upstream source notices remain in force |
 
 Preserve author, copyright, license and upstream attribution when refreshing a
