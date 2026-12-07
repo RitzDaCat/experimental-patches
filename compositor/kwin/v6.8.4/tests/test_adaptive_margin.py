@@ -5,7 +5,7 @@ import pytest
 
 import support
 
-pytestmark = pytest.mark.feature("adaptive-margin", 37)
+pytestmark = pytest.mark.feature("adaptive-margin", 38)
 
 
 class AdaptiveMarginControllerTest(unittest.TestCase):
@@ -18,14 +18,14 @@ class AdaptiveMarginControllerTest(unittest.TestCase):
             self.assertTrue(self.controller.sample(path, value))
 
     # These assert literal nanosecond values on purpose. Recomputing the
-    # controller's own `margin_ns - max(difference_ns // 4, guard_ns)` here made
-    # the tests tautological: changing `// 4` to `// 2` in the model changed the
+    # controller's own `margin_ns - max(difference_ns // 2, guard_ns)` here made
+    # the tests tautological: changing `// 2` to `// 4` in the model changed the
     # expectation with it and the suite stayed green, so the decay rate -- the
     # exact regression these guard -- was unguarded. At 240 Hz the defaults are
-    # ceiling 1_041_666 ns, floor 16_276 ns, guard 2_034 ns, and the margin
+    # ceiling 1_000_000 ns, floor 16_276 ns, guard 2_034 ns, and the margin
     # starts at the 1_000_000 ns stock allowance, so one clean window decays by
-    # (1_000_000 - 16_276) // 4 = 245_931 ns to 754_069 ns.
-    ONE_CLEAN_WINDOW_MARGIN_NS = 754_069
+    # (1_000_000 - 16_276) // 2 = 491_862 ns to 508_138 ns.
+    ONE_CLEAN_WINDOW_MARGIN_NS = 508_138
 
     def test_constants_match_the_compositor(self):
         # The model restates renderloop.cpp. A constant changed there alone
@@ -99,6 +99,10 @@ class AdaptiveMarginControllerTest(unittest.TestCase):
         # earlier than stock even after external stalls.
         sixty = AdaptiveMarginController(1_000_000_000 // 60)
         self.assertEqual(sixty.ceiling_ns, 1_000_000)
+        self.assertEqual(sixty.floor_ns, 20_000)
+        self.assertEqual(sixty.guard_ns, 4_000)
+        self.assertEqual(sixty.hysteresis_ns, 8_000)
+        self.assertEqual(sixty.effective_window_size, 64)
         self.assertEqual(sixty.states["vsync"].margin_ns, 1_000_000)
         thousand = AdaptiveMarginController(1_000_000)
         self.assertEqual(thousand.ceiling_ns, 250_000)

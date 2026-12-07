@@ -30,15 +30,20 @@ class AdaptiveMarginController:
 
     @property
     def floor_ns(self):
-        return max(self.refresh_ns // 256, 1)
+        return min(max(self.refresh_ns // 256, 1), 20_000)
 
     @property
     def guard_ns(self):
-        return max(self.refresh_ns // 2048, 1)
+        return min(max(self.refresh_ns // 2048, 1), 4_000)
 
     @property
     def hysteresis_ns(self):
-        return max(self.refresh_ns // 1024, 1)
+        return min(max(self.refresh_ns // 1024, 1), 8_000)
+
+    @property
+    def effective_window_size(self):
+        scaled = (self.window_size * 4_166_667) // self.refresh_ns
+        return min(max(scaled, 64), self.window_size)
 
     @property
     def ceiling_ns(self):
@@ -77,7 +82,7 @@ class AdaptiveMarginController:
         if repeated_tail_ns > state.margin_ns:
             state.margin_ns = repeated_tail_ns
 
-        if state.sample_count < self.window_size:
+        if state.sample_count < self.effective_window_size:
             return True
 
         if state.external_stalls >= self.external_stall_fallback_count:
@@ -89,7 +94,7 @@ class AdaptiveMarginController:
             state.margin_ns = target_ns
         elif target_ns + self.hysteresis_ns <= state.margin_ns:
             difference_ns = state.margin_ns - target_ns
-            state.margin_ns = max(target_ns, state.margin_ns - max(difference_ns // 4, self.guard_ns))
+            state.margin_ns = max(target_ns, state.margin_ns - max(difference_ns // 2, self.guard_ns))
 
         state.warmed_up = True
         state.largest_ns = 0

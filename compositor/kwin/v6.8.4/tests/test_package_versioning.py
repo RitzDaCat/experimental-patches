@@ -5,7 +5,7 @@ import pytest
 
 import support
 
-pytestmark = pytest.mark.feature("package-versioning", 37)
+pytestmark = pytest.mark.feature("package-versioning", 38)
 
 
 ROOT = support.ROOT

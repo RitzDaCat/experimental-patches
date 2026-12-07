@@ -73,14 +73,21 @@ private:
         bool tearing = false;
     };
 
+    enum class BufferWaitResult : uint8_t {
+        Ready,
+        NoUnreadableBuffers,
+        Failed,
+    };
+
     void clearDroppedCommits();
     TimePoint estimateNextVblank(TimePoint now) const;
     void optimizeCommits(TimePoint pageflipTarget);
-    bool waitForBuffers(std::unique_lock<std::mutex> &lock);
+    BufferWaitResult waitForBuffers(std::unique_lock<std::mutex> &lock, std::optional<TimePoint> maxDeadline = std::nullopt);
     void wakeBufferWait();
-    void submit();
+    void submit(TimePoint workStart);
     void handlePing();
     std::chrono::nanoseconds currentBaseSafetyMargin() const;
+    std::chrono::nanoseconds currentAdditionalSafetyMargin() const;
     void learnFromPageflip(TimePoint pageflip);
     // the capture row of the commit that submit() has just sent
     PendingCommitTelemetry commitTelemetry(const DrmAtomicCommit &commit, TimePoint submitStart, TimePoint submitEnd, uint64_t queueDepth);
@@ -96,6 +103,7 @@ private:
     // eventfd that ends waitForBuffers() when a commit is added or the thread stops
     FileDescriptor m_bufferWaitWake;
     bool m_waitingForBuffers = false;
+    uint64_t m_commitGeneration = 0;
     // reused by waitForBuffers(), so the wait doesn't allocate every frame
     std::vector<std::shared_ptr<DrmFramebuffer>> m_waitBuffers;
     std::vector<pollfd> m_waitFds;
@@ -109,9 +117,11 @@ private:
     std::chrono::nanoseconds m_safetyMargin{0};
     std::chrono::nanoseconds m_baseSafetyMargin{0};
     std::chrono::nanoseconds m_additionalSafetyMargin = std::chrono::milliseconds(1);
+    std::chrono::nanoseconds m_stockAdditionalSafetyMargin = std::chrono::milliseconds(1);
     // the vblank time plus the fixed allowance, which the learned allowance starts at and never exceeds
     std::chrono::nanoseconds m_stockSafetyMargin{0};
     DrmSafetyMargin m_learnedSafetyMargin;
+    DrmCommitOverhead m_commitOverhead;
     // the in-flight commit's target and how long before it the commit ioctl returned
     TimePoint m_committedTarget;
     std::chrono::nanoseconds m_committedLead{0};

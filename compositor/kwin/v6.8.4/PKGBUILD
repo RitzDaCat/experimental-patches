@@ -1,7 +1,7 @@
 pkgname=kwin
 pkgver=6.8.4
 pkgrel=${KWIN_LATENCY_PKGREL:-1.1}
-_kwin_latency_revision=37
+_kwin_latency_revision=38
 pkgdesc="KWin $pkgver latency experiment revision $_kwin_latency_revision"
 xdata=("kwin-latency-revision=$_kwin_latency_revision"
        "kwin-latency-base=$pkgver-$pkgrel")
@@ -96,15 +96,15 @@ source=(https://download.kde.org/stable/plasma/$pkgver/$pkgname-$pkgver.tar.xz
         file://$startdir/packaging/kwin-latency-kernel-gate.hook
         file://$startdir/packaging/kwin-latency-kwin-replaced.hook)
 sha256sums=('f5aab060c861f0961b747585da631d7bd781052d5096335af2afbec535daad2b'
-            'a72b45c6f4f78859a55fde4ca7b46422c5dd2a2933cbc4aab9e1f7a80ec41e81'
-            'e3d68624699f14feadc66abb02ef3b979e2e830c00703090cdeea3cbf7305b47'
-            '30c5928fe6afaed46bde00b0aaa467d87a79c8f68b9e925b199f53b68e89a73c'
-            '99a57436457c62fc32ba6931ffd56059c7679622bb2bcc1f2461172a1f750888'
-            'fc76ddd5b91a6473f218b9d280301b3a97a827495e881e648beb98ee481ea992'
-            '65a79d8d07e7d8dc5a5e99e1c469329bef3bb800ae789020462d5d6e09eed1e6'
-            'b942572903566a24d08a2faa89675cab30bbe1e9a0308fd739499393b79556d6'
-            '6530a6297f1a31ceb03f6d6177b2de652c2ad28167e108c57ce4c1f4ae53cd14'
-            'e5a66d69a06e2f32553ee61bb2a5666cae48a5678d46071d67fb1a453200e517'
+            'c4b755024993eb5d96602a3bc85afe2651d90ef934568a7aefbb47341bbdf85c'
+            '743a8ac4e9d6b7586f8dcbeff7d8334830218e961743355857d45ac11ac78daa'
+            '3c1a809ccef1786356c2a3b8c4ba59df651813dfa5d29b4a0f5dedc87b6ee894'
+            '49ab89a03b435f98f405bdd0080043a9012b11b85673a3537e6d08b7876cfe58'
+            '6346ad13ca8010a969b5825f5d8f6fad714fef687aa34cefdc7831e7b92f2a5d'
+            '7bf4f1591fafe1efa07509d76544e67c9e94cacb7933f1e22b551f40fe6030e6'
+            'fd89344ea677238ed58ec8ba6666d617fc223927b478b8fe6934f5472c9b37eb'
+            '97b3084e32fe44b1d83d13095f414a496df000598e2d0801bc1ea5fe4f933083'
+            '18c700146b9564a12078465cc1413f37eb87b59ac25eb0fd49683ffd68b1a4e0'
             '69f4bd62c518a9e9a8ec3fe91a09a41110611f5e85c24be730ee96ad183d7fa6'
             'f4985ea8c057dce5e48ff25f1a3c4df90873804dc7e8d158a3599637e97ff291'
             'f1d40339eece7fede77b769fb52a0a6e0b05b9d57c2cd8d8e8c46f562c1370ea'

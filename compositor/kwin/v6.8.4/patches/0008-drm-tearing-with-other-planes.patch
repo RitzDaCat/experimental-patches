@@ -1,4 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 1160d7319ecfe6968674e4f23f6c749752523482 Mon Sep 17 00:00:00 2001
 From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
 Date: Thu, 3 Dec 2026 12:15:00 -0600
 Subject: [PATCH] backends/drm: tear with cursor plane enabled and guard OLUT
@@ -24,7 +24,7 @@ flips from training DrmSafetyMargin.
  9 files changed, 319 insertions(+), 13 deletions(-)
 
 diff --git a/autotests/drm/mockDrmTest.cpp b/autotests/drm/mockDrmTest.cpp
-index 0d0a71ab1c69..535ab1ae1e3e 100644
+index 0d0a71a..535ab1a 100644
 --- a/autotests/drm/mockDrmTest.cpp
 +++ b/autotests/drm/mockDrmTest.cpp
 @@ -19,6 +19,7 @@
@@ -89,7 +89,7 @@ index 0d0a71ab1c69..535ab1ae1e3e 100644
  QTEST_GUILESS_MAIN(DrmTest)
  #include "mockDrmTest.moc"
 diff --git a/src/backends/drm/drm_commit.cpp b/src/backends/drm/drm_commit.cpp
-index 9bae7bb90810..c1a5349d853a 100644
+index 9bae7bb..c1a5349 100644
 --- a/src/backends/drm/drm_commit.cpp
 +++ b/src/backends/drm/drm_commit.cpp
 @@ -151,6 +151,20 @@ void DrmAtomicCommit::setPresentationMode(PresentationMode mode)
@@ -142,7 +142,7 @@ index 9bae7bb90810..c1a5349d853a 100644
  {
      m_allowedVrrDelay = allowedDelay;
 diff --git a/src/backends/drm/drm_commit.h b/src/backends/drm/drm_commit.h
-index 9c5abd8fa4b9..12367e393c57 100644
+index 9c5abd8..12367e3 100644
 --- a/src/backends/drm/drm_commit.h
 +++ b/src/backends/drm/drm_commit.h
 @@ -78,6 +78,16 @@ public:
@@ -185,10 +185,10 @@ index 9c5abd8fa4b9..12367e393c57 100644
  
  class DrmLegacyCommit : public DrmCommit
 diff --git a/src/backends/drm/drm_commit_thread.cpp b/src/backends/drm/drm_commit_thread.cpp
-index 70ed67332d1f..ab8fd8cc2fd4 100644
+index db10b5b..1ea08a7 100644
 --- a/src/backends/drm/drm_commit_thread.cpp
 +++ b/src/backends/drm/drm_commit_thread.cpp
-@@ -151,11 +151,22 @@ DrmCommitThread::DrmCommitThread(DrmGpu *gpu, const QString &name)
+@@ -156,11 +156,22 @@ DrmCommitThread::DrmCommitThread(DrmGpu *gpu, const QString &name)
      m_thread->start();
  }
  
@@ -212,7 +212,7 @@ index 70ed67332d1f..ab8fd8cc2fd4 100644
      }
      return ret;
  }
-@@ -168,8 +179,12 @@ void DrmCommitThread::submit()
+@@ -173,8 +184,12 @@ void DrmCommitThread::submit(TimePoint workStart)
      const uint64_t telemetryQueueDepth = m_commits.size();
      const auto success = commit->commit();
      if (success) {
@@ -226,7 +226,7 @@ index 70ed67332d1f..ab8fd8cc2fd4 100644
          m_committed = std::move(m_commits.front());
          m_commits.erase(m_commits.begin());
  
-@@ -179,7 +194,9 @@ void DrmCommitThread::submit()
+@@ -184,7 +199,9 @@ void DrmCommitThread::submit(TimePoint workStart)
          m_lastCommitTime = std::chrono::steady_clock::now();
          m_committedTarget = m_targetPageflipTime;
          m_committedLead = m_targetPageflipTime - m_lastCommitTime;
@@ -237,7 +237,7 @@ index 70ed67332d1f..ab8fd8cc2fd4 100644
          if (s_latencyCaptureEnabled) {
              m_pendingCommitTelemetry = PendingCommitTelemetry{
                  .sequence = ++m_latencySequence,
-@@ -330,7 +347,7 @@ void DrmCommitThread::optimizeCommits(TimePoint pageflipTarget)
+@@ -341,7 +358,7 @@ void DrmCommitThread::optimizeCommits(TimePoint pageflipTarget)
          std::unique_ptr<DrmAtomicCommit> duplicate;
          if (front) {
              duplicate = std::make_unique<DrmAtomicCommit>(*front);
@@ -246,7 +246,7 @@ index 70ed67332d1f..ab8fd8cc2fd4 100644
              if (!duplicate->test()) {
                  m_commitsToDelete.push_back(std::move(duplicate));
                  it++;
-@@ -346,7 +363,7 @@ void DrmCommitThread::optimizeCommits(TimePoint pageflipTarget)
+@@ -357,7 +374,7 @@ void DrmCommitThread::optimizeCommits(TimePoint pageflipTarget)
          bool success = true;
          for (const auto &otherCommit : m_commits) {
              if (otherCommit != commit) {
@@ -255,7 +255,7 @@ index 70ed67332d1f..ab8fd8cc2fd4 100644
                  if (!duplicate->test()) {
                      success = false;
                      break;
-@@ -356,7 +373,7 @@ void DrmCommitThread::optimizeCommits(TimePoint pageflipTarget)
+@@ -367,7 +384,7 @@ void DrmCommitThread::optimizeCommits(TimePoint pageflipTarget)
          m_commitsToDelete.push_back(std::move(duplicate));
          if (success) {
              if (front) {
@@ -265,7 +265,7 @@ index 70ed67332d1f..ab8fd8cc2fd4 100644
              } else {
                  front = std::make_unique<DrmAtomicCommit>(*commit);
 diff --git a/src/backends/drm/drm_output.cpp b/src/backends/drm/drm_output.cpp
-index 5e8cf9442319..84d5f5923045 100644
+index 5e8cf94..84d5f59 100644
 --- a/src/backends/drm/drm_output.cpp
 +++ b/src/backends/drm/drm_output.cpp
 @@ -112,8 +112,10 @@ DrmLease *DrmOutput::lease() const
@@ -291,7 +291,7 @@ index 5e8cf9442319..84d5f5923045 100644
          if (frame->presentationMode() == PresentationMode::AdaptiveAsync) {
              m_pipeline->setPresentationMode(PresentationMode::AdaptiveSync);
 diff --git a/src/backends/drm/drm_pipeline.cpp b/src/backends/drm/drm_pipeline.cpp
-index 3a69f8d28a08..cbd42a7a9926 100644
+index 3a69f8d..cbd42a7 100644
 --- a/src/backends/drm/drm_pipeline.cpp
 +++ b/src/backends/drm/drm_pipeline.cpp
 @@ -12,7 +12,9 @@
@@ -498,7 +498,7 @@ index 3a69f8d28a08..cbd42a7a9926 100644
          return {};
      } else {
 diff --git a/src/backends/drm/drm_pipeline.h b/src/backends/drm/drm_pipeline.h
-index 0e61ed7e38e2..36ea27a50b06 100644
+index 0e61ed7..36ea27a 100644
 --- a/src/backends/drm/drm_pipeline.h
 +++ b/src/backends/drm/drm_pipeline.h
 @@ -14,11 +14,14 @@
@@ -583,7 +583,7 @@ index 0e61ed7e38e2..36ea27a50b06 100644
      struct State
      {
 diff --git a/src/backends/drm/drm_plane.cpp b/src/backends/drm/drm_plane.cpp
-index ca2104a16083..993ebd0798d6 100644
+index ca2104a..993ebd0 100644
 --- a/src/backends/drm/drm_plane.cpp
 +++ b/src/backends/drm/drm_plane.cpp
 @@ -263,6 +263,18 @@ void DrmPlane::disable(DrmAtomicCommit *commit)
@@ -606,7 +606,7 @@ index ca2104a16083..993ebd0798d6 100644
  {
      if (m_current) {
 diff --git a/src/backends/drm/drm_plane.h b/src/backends/drm/drm_plane.h
-index 80f560227251..041f2051e8cf 100644
+index 80f5602..041f205 100644
 --- a/src/backends/drm/drm_plane.h
 +++ b/src/backends/drm/drm_plane.h
 @@ -50,6 +50,16 @@ public:

@@ -38,19 +38,28 @@ static std::chrono::nanoseconds outputRefreshDuration(int refreshRate)
     return std::chrono::nanoseconds(1'000'000'000'000ull / std::max(refreshRate, 1));
 }
 
+static unsigned int adaptiveWindowSize(unsigned int reference240Hz, unsigned int minWindow, std::chrono::nanoseconds refreshDuration)
+{
+    if (refreshDuration <= 0ns) {
+        return reference240Hz;
+    }
+    const uint64_t scaled = (static_cast<uint64_t>(reference240Hz) * 4'166'667ull) / static_cast<uint64_t>(refreshDuration.count());
+    return static_cast<unsigned int>(std::clamp<uint64_t>(scaled, minWindow, reference240Hz));
+}
+
 static std::chrono::nanoseconds adaptiveMarginFloor(std::chrono::nanoseconds refreshDuration)
 {
-    return std::max(refreshDuration / 256, 1ns);
+    return std::min<std::chrono::nanoseconds>(std::max(refreshDuration / 256, 1ns), 20us);
 }
 
 static std::chrono::nanoseconds adaptiveMarginGuard(std::chrono::nanoseconds refreshDuration)
 {
-    return std::max(refreshDuration / 2048, 1ns);
+    return std::min<std::chrono::nanoseconds>(std::max(refreshDuration / 2048, 1ns), 4us);
 }
 
 static std::chrono::nanoseconds adaptiveMarginHysteresis(std::chrono::nanoseconds refreshDuration)
 {
-    return std::max(refreshDuration / 1024, 1ns);
+    return std::min<std::chrono::nanoseconds>(std::max(refreshDuration / 1024, 1ns), 8us);
 }
 
 static std::chrono::nanoseconds adaptiveMarginCeiling(std::chrono::nanoseconds refreshDuration)
@@ -81,17 +90,17 @@ RenderLoopPrivate::RenderLoopPrivate(RenderLoop *q, BackendOutput *output)
 
 static std::chrono::nanoseconds renderBudgetFloor(std::chrono::nanoseconds refreshDuration)
 {
-    return std::max(refreshDuration / 64, 1ns);
+    return std::min<std::chrono::nanoseconds>(std::max(refreshDuration / 64, 1ns), 65us);
 }
 
 static std::chrono::nanoseconds renderBudgetGuard(std::chrono::nanoseconds refreshDuration)
 {
-    return std::max(refreshDuration / 1024, 1ns);
+    return std::min<std::chrono::nanoseconds>(std::max(refreshDuration / 1024, 1ns), 8us);
 }
 
 static std::chrono::nanoseconds renderBudgetHysteresis(std::chrono::nanoseconds refreshDuration)
 {
-    return std::max(refreshDuration / 256, 1ns);
+    return std::min<std::chrono::nanoseconds>(std::max(refreshDuration / 256, 1ns), 32us);
 }
 
 static std::chrono::nanoseconds renderBudgetCeiling(std::chrono::nanoseconds refreshDuration)
@@ -119,6 +128,8 @@ void RenderLoopPrivate::resetAdaptiveRenderBudgets()
     for (auto &state : adaptiveRenderBudgetStates) {
         state = AdaptiveRenderBudgetState{};
     }
+    coldWakeRenderBudget = 0ns;
+    scheduledIdleWake = false;
 }
 
 std::chrono::nanoseconds RenderLoopPrivate::renderPrediction() const
@@ -176,13 +187,14 @@ void RenderLoopPrivate::updateAdaptiveRenderBudget(AdaptiveMarginPath path, std:
         state.windowSampleCount = 0;
     };
 
+    const auto windowSize = adaptiveWindowSize(s_adaptiveRenderBudgetWindowSize, 32u, refreshDuration);
     if (rawDuration <= 0ns) {
         if (!state.warmedUp) {
             state.budget = floor;
             state.warmedUp = true;
         }
         state.windowSampleCount++;
-        if (state.windowSampleCount >= s_adaptiveRenderBudgetWindowSize) {
+        if (state.windowSampleCount >= windowSize) {
             closeWindow();
         }
         return;
@@ -215,7 +227,7 @@ void RenderLoopPrivate::updateAdaptiveRenderBudget(AdaptiveMarginPath path, std:
         }
     }
 
-    if (state.windowSampleCount < s_adaptiveRenderBudgetWindowSize) {
+    if (state.windowSampleCount < windowSize) {
         return;
     }
 
@@ -241,16 +253,17 @@ void RenderLoopPrivate::startDelayedVrrTimer(std::chrono::nanoseconds foreground
             coalescedVrrTimer->start(foregroundDeadline);
         } else {
             // The foreground frame is already overdue (hitch, loading, or FPS dip):
-            // defer with the stock 30 Hz timer so background damage does not fire
-            // immediately before the late game frame or spam high-rate wakeups.
-            coalescedVrrTimer->stop();
+            // defer by one measured cadence (capped at 30 Hz) so background damage
+            // does not interrupt the late game frame or stall for a full 33 ms.
+            const auto fallbackDelay = std::min<std::chrono::nanoseconds>(foregroundCadence, std::chrono::nanoseconds(1'000'000'000) / 30);
+            const auto fallbackDeadline = currentTime + fallbackDelay;
+            delayedVrrTimer.stop();
             if (s_printDebugInfo) {
-                lastRepaintDecision = RepaintTelemetryDecision::StockDeferred;
+                lastRepaintDecision = RepaintTelemetryDecision::CadenceDeferred;
                 lastVrrForegroundCadence = foregroundCadence;
-                lastVrrFallbackDeadline = 0ns;
+                lastVrrFallbackDeadline = fallbackDeadline;
             }
-            constexpr std::chrono::milliseconds s_delayVrrTimer = 1'000ms / 30;
-            delayedVrrTimer.start(s_delayVrrTimer, Qt::PreciseTimer, q);
+            coalescedVrrTimer->start(fallbackDeadline);
         }
     } else {
         if (coalescedVrrTimer) {
@@ -366,7 +379,7 @@ void RenderLoopPrivate::updateAdaptiveCompositorSchedulingMargin()
         state.margin = repeatedTailTarget;
     }
 
-    if (state.windowSampleCount < s_adaptiveMarginWindowSize) {
+    if (state.windowSampleCount < adaptiveWindowSize(s_adaptiveMarginWindowSize, 64u, refreshDuration)) {
         return;
     }
 
@@ -378,7 +391,7 @@ void RenderLoopPrivate::updateAdaptiveCompositorSchedulingMargin()
         state.margin = target;
     } else if (target + hysteresis <= state.margin) {
         const auto difference = state.margin - target;
-        state.margin = std::max(target, state.margin - std::max(difference / 4, guard));
+        state.margin = std::max(target, state.margin - std::max(difference / 2, guard));
     }
 
     state.warmedUp = true;
@@ -420,6 +433,7 @@ void RenderLoopPrivate::scheduleRepaint(std::chrono::nanoseconds lastTargetTimes
     // Stage sample metadata in locals so an early return below cannot corrupt an active arm.
     const auto targetAdaptiveMarginPath = adaptiveMarginPath(presentationMode);
     bool targetWakeSampleEligible = true;
+    bool targetScheduledIdleWake = false;
     const std::chrono::nanoseconds targetSchedulerMargin = compositorSchedulingMargin();
     std::chrono::nanoseconds expectedCompositingTime = std::min(renderPrediction() + safetyMargin + targetSchedulerMargin, 2 * vblankInterval);
 
@@ -436,11 +450,23 @@ void RenderLoopPrivate::scheduleRepaint(std::chrono::nanoseconds lastTargetTimes
         // the first pageflip after the last target
         const uint64_t pageflipsSinceLastToLastTarget = std::max<int64_t>(std::round((lastTargetTimestamp - lastPresentationTimestamp).count() / double(vblankInterval.count())), 0) + 1;
 
-        if (pageflipsSinceLastToTarget > 100) {
+        const bool adaptiveBudget = LatencyExperiment::renderBudgetMode() == 2;
+        const bool isIdleWake = adaptiveBudget
+            ? (presentNotBefore - lastPresentationTimestamp > 500ms)
+            : (pageflipsSinceLastToTarget > 100);
+        if (isIdleWake) {
             // if it's been a while since the last frame, the GPU is likely in a low power state and render time will be increased
-            // -> take that into account and start compositing very early
-            expectedCompositingTime = std::max(vblankInterval - 1us, expectedCompositingTime);
+            if (adaptiveBudget) {
+                const auto maxColdWake = std::max(vblankInterval - 1us, 1ns);
+                const auto initialColdBudget = std::min<std::chrono::nanoseconds>(maxColdWake, 2ms);
+                const auto coldBudget = coldWakeRenderBudget > 0ns ? coldWakeRenderBudget : initialColdBudget;
+                const auto coldExpected = std::min(coldBudget + safetyMargin + targetSchedulerMargin, std::max(maxColdWake, expectedCompositingTime));
+                expectedCompositingTime = std::max(expectedCompositingTime, coldExpected);
+            } else {
+                expectedCompositingTime = std::max(vblankInterval - 1us, expectedCompositingTime);
+            }
             targetWakeSampleEligible = false;
+            targetScheduledIdleWake = true;
         }
         uint64_t pageflipsInAdvance = std::min<int64_t>(expectedCompositingTime / vblankInterval + 1, maxPendingFrameCount);
 
@@ -451,8 +477,10 @@ void RenderLoopPrivate::scheduleRepaint(std::chrono::nanoseconds lastTargetTimes
             wasTripleBuffering = true;
             doubleBufferingCounter = 0;
         } else if (wasTripleBuffering) {
-            // but wait a bit before switching back to double buffering
-            if (doubleBufferingCounter >= 10) {
+            // exit faster when render times have clear headroom instead of holding
+            // an extra frame of latency for 10 frames after a single transient spike
+            const int exitThreshold = adaptiveBudget && expectedCompositingTime < vblankInterval * 0.85 ? 4 : 10;
+            if (doubleBufferingCounter >= exitThreshold) {
                 wasTripleBuffering = false;
             } else if (expectedCompositingTime >= vblankInterval * 0.95) {
                 // also don't switch back if render times are just barely enough for double buffering
@@ -511,6 +539,7 @@ void RenderLoopPrivate::scheduleRepaint(std::chrono::nanoseconds lastTargetTimes
     lastPresentNotBefore = presentNotBefore;
     scheduledAdaptiveMarginPath = targetAdaptiveMarginPath;
     wakeSampleEligible = targetWakeSampleEligible;
+    scheduledIdleWake = targetScheduledIdleWake;
     appliedSchedulerMargin = targetSchedulerMargin;
 
     const std::chrono::nanoseconds nextRenderTimestamp = nextPresentationTimestamp - expectedCompositingTime;
@@ -537,6 +566,20 @@ void RenderLoopPrivate::notifyFrameCompleted(std::chrono::nanoseconds timestamp,
     const std::chrono::nanoseconds minimumTime = std::chrono::milliseconds(2);
     const auto rawRenderDuration = renderTime ? std::max(renderTime->end - renderTime->start, 0ns) : 0ns;
     const auto stockRenderDuration = renderTime ? std::max(rawRenderDuration, minimumTime) : 0ns;
+    const bool wasIdleWake = scheduledIdleWake;
+    scheduledIdleWake = false;
+    if (wasIdleWake && LatencyExperiment::renderBudgetMode() == 2 && rawRenderDuration > 0ns && frame->refreshDuration() > 0ns) {
+        const auto refreshDuration = frame->refreshDuration();
+        const auto coldFloor = renderBudgetFloor(refreshDuration);
+        const auto coldCeiling = std::max(refreshDuration - 1us, coldFloor);
+        const auto coldTarget = std::clamp(rawRenderDuration + renderBudgetGuard(refreshDuration), coldFloor, coldCeiling);
+        if (coldWakeRenderBudget <= 0ns || coldTarget > coldWakeRenderBudget) {
+            coldWakeRenderBudget = coldTarget;
+        } else {
+            const auto diff = coldWakeRenderBudget - coldTarget;
+            coldWakeRenderBudget = std::max(coldTarget, coldWakeRenderBudget - std::max(diff / 4, renderBudgetGuard(refreshDuration)));
+        }
+    }
     updateAdaptiveRenderBudget(completedPath, rawRenderDuration, frame->refreshDuration());
 
     if (output && s_printDebugInfo && !m_debugOutput) {

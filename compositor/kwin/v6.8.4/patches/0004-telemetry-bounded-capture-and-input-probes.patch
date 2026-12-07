@@ -1,4 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 93ef77c4668ffd2fe8e4b13bfc9b8b1ad3046562 Mon Sep 17 00:00:00 2001
 From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
 Date: Thu, 3 Dec 2026 12:15:00 -0600
 Subject: [PATCH] telemetry: add exact-kernel-gated bounded capture and input
@@ -18,12 +18,12 @@ without perturbing normal frame paths when disabled.
  src/backends/libinput/connection.cpp   | 237 +++++++++++++++++++++++++
  src/backends/libinput/connection.h     |  51 ++++++
  src/backends/libinput/events.h         |  13 ++
- src/compositor.cpp                     | 158 +++++++++++++++--
+ src/compositor.cpp                     | 157 ++++++++++++++--
  src/core/outputlayer.h                 |  24 ++-
- 10 files changed, 653 insertions(+), 24 deletions(-)
+ 10 files changed, 652 insertions(+), 24 deletions(-)
 
 diff --git a/src/backends/drm/drm_colorop.cpp b/src/backends/drm/drm_colorop.cpp
-index a3d493f1e6da..5d450a353876 100644
+index a3d493f..5d450a3 100644
 --- a/src/backends/drm/drm_colorop.cpp
 +++ b/src/backends/drm/drm_colorop.cpp
 @@ -7,12 +7,16 @@
@@ -123,7 +123,7 @@ index a3d493f1e6da..5d450a353876 100644
          m_cachedPipelineFail = pipeline;
          return false;
 diff --git a/src/backends/drm/drm_commit_thread.cpp b/src/backends/drm/drm_commit_thread.cpp
-index 76fcea7d4b11..4b79a305c4bd 100644
+index 76fcea7..4b79a30 100644
 --- a/src/backends/drm/drm_commit_thread.cpp
 +++ b/src/backends/drm/drm_commit_thread.cpp
 @@ -7,6 +7,7 @@
@@ -276,7 +276,7 @@ index 76fcea7d4b11..4b79a305c4bd 100644
  {
      std::unique_lock lock(m_mutex);
 diff --git a/src/backends/drm/drm_commit_thread.h b/src/backends/drm/drm_commit_thread.h
-index 94ecee4126ee..0713c53d34cf 100644
+index 94ecee4..0713c53 100644
 --- a/src/backends/drm/drm_commit_thread.h
 +++ b/src/backends/drm/drm_commit_thread.h
 @@ -11,7 +11,9 @@
@@ -332,7 +332,7 @@ index 94ecee4126ee..0713c53d34cf 100644
  
  }
 diff --git a/src/backends/drm/drm_egl_layer.cpp b/src/backends/drm/drm_egl_layer.cpp
-index f7c02b743847..f254ae866e4a 100644
+index f7c02b7..f254ae8 100644
 --- a/src/backends/drm/drm_egl_layer.cpp
 +++ b/src/backends/drm/drm_egl_layer.cpp
 @@ -87,52 +87,57 @@ static const auto s_allowHardwareRotation = environmentVariableBoolValue("KWIN_E
@@ -404,7 +404,7 @@ index f7c02b743847..f254ae866e4a 100644
  
  bool EglGbmLayer::importScanoutBuffer(GraphicsBuffer *buffer, FileDescriptor &&syncFd, const std::shared_ptr<OutputFrame> &frame)
 diff --git a/src/backends/drm/drm_egl_layer.h b/src/backends/drm/drm_egl_layer.h
-index 74238da73a06..c94c78ccbaee 100644
+index 74238da..c94c78c 100644
 --- a/src/backends/drm/drm_egl_layer.h
 +++ b/src/backends/drm/drm_egl_layer.h
 @@ -36,6 +36,7 @@ public:
@@ -416,7 +416,7 @@ index 74238da73a06..c94c78ccbaee 100644
      SurfaceItem *presentedDirectScanoutItem() const override;
  
 diff --git a/src/backends/libinput/connection.cpp b/src/backends/libinput/connection.cpp
-index ba9dcb51661c..929ad58caa26 100644
+index ba9dcb5..929ad58 100644
 --- a/src/backends/libinput/connection.cpp
 +++ b/src/backends/libinput/connection.cpp
 @@ -9,6 +9,7 @@
@@ -729,7 +729,7 @@ index ba9dcb51661c..929ad58caa26 100644
  
  void Connection::addDevice(libinput_device *nativeDevice)
 diff --git a/src/backends/libinput/connection.h b/src/backends/libinput/connection.h
-index 0dde61f104f6..ef3b1abbeb43 100644
+index 0dde61f..ef3b1ab 100644
 --- a/src/backends/libinput/connection.h
 +++ b/src/backends/libinput/connection.h
 @@ -18,7 +18,12 @@
@@ -808,7 +808,7 @@ index 0dde61f104f6..ef3b1abbeb43 100644
  
  }
 diff --git a/src/backends/libinput/events.h b/src/backends/libinput/events.h
-index e9bc7b220f53..17cdf698a853 100644
+index e9bc7b2..17cdf69 100644
 --- a/src/backends/libinput/events.h
 +++ b/src/backends/libinput/events.h
 @@ -27,6 +27,8 @@ public:
@@ -845,18 +845,10 @@ index e9bc7b220f53..17cdf698a853 100644
  }
  }
 diff --git a/src/compositor.cpp b/src/compositor.cpp
-index 28151db6cbb4..7d2ba05961d8 100644
+index e86fa58..9d5051f 100644
 --- a/src/compositor.cpp
 +++ b/src/compositor.cpp
-@@ -16,6 +16,7 @@
- #include "core/drmdevice.h"
- #include "core/gpumanager.h"
- #include "core/graphicsbufferview.h"
-+#include "core/latencyexperiment.h"
- #include "core/outputbackend.h"
- #include "core/outputlayer.h"
- #include "core/renderbackend.h"
-@@ -43,6 +44,7 @@
+@@ -44,6 +44,7 @@
  
  #include <KCrash>
  #include <QQuickWindow>
@@ -864,7 +856,7 @@ index 28151db6cbb4..7d2ba05961d8 100644
  #include <optional>
  #include <ranges>
  #include <sys/stat.h>
-@@ -50,6 +52,30 @@
+@@ -51,6 +52,30 @@
  namespace KWin
  {
  
@@ -895,7 +887,7 @@ index 28151db6cbb4..7d2ba05961d8 100644
  Compositor *Compositor::create(QObject *parent)
  {
      Q_ASSERT(!s_compositor);
-@@ -484,23 +510,66 @@ static Rect mapItemToOutputDeviceCoordinates(Item *item, RenderView *view, Logic
+@@ -485,23 +510,66 @@ static Rect mapItemToOutputDeviceCoordinates(Item *item, RenderView *view, Logic
      return backendOutput->transform().map(scaledItemRect.translated(backendOutput->deviceOffset() - scaledOutputPos), backendOutput->pixelSize());
  }
  
@@ -963,7 +955,7 @@ index 28151db6cbb4..7d2ba05961d8 100644
          return false;
      }
      const auto compatibleDevice = GpuManager::self()->compatibleRenderDevice(layer->scanoutDevice());
-@@ -513,6 +582,9 @@ static bool prepareDirectScanout(RenderView *view, LogicalOutput *logicalOutput,
+@@ -514,6 +582,9 @@ static bool prepareDirectScanout(RenderView *view, LogicalOutput *logicalOutput,
          // - requesting clients to re-allocate from an incompatible device can trigger
          //   driver bugs as well (like rendering freezing on Nvidia, when asked to
          //   re-allocate for an integrated GPU)
@@ -973,7 +965,7 @@ index 28151db6cbb4..7d2ba05961d8 100644
          return false;
      }
  
-@@ -525,15 +597,32 @@ static bool prepareDirectScanout(RenderView *view, LogicalOutput *logicalOutput,
+@@ -526,15 +597,32 @@ static bool prepareDirectScanout(RenderView *view, LogicalOutput *logicalOutput,
      layer->setBufferTransform(candidate->bufferTransform());
      layer->setOffloadTransform(candidate->bufferTransform().combine(backendOutput->transform().inverted()));
      layer->setColor(candidate->colorDescription(), candidate->renderingIntent(), ColorPipeline::create(candidate->colorDescription(), backendOutput->layerBlendingColor(), candidate->renderingIntent(), bufferType));
@@ -1008,7 +1000,7 @@ index 28151db6cbb4..7d2ba05961d8 100644
      return true;
  }
  
-@@ -825,11 +914,18 @@ std::pair<QList<Compositor::LayerData>, std::expected<void, OutputError>> Compos
+@@ -832,11 +920,18 @@ std::pair<QList<Compositor::LayerData>, std::expected<void, OutputError>> Compos
  
      // import buffers and prepare rendering
      for (auto &layer : layers) {
@@ -1032,7 +1024,7 @@ index 28151db6cbb4..7d2ba05961d8 100644
          }
      }
      for (auto &layer : layers) {
-@@ -840,11 +936,12 @@ std::pair<QList<Compositor::LayerData>, std::expected<void, OutputError>> Compos
+@@ -847,11 +942,12 @@ std::pair<QList<Compositor::LayerData>, std::expected<void, OutputError>> Compos
                                            }));
          }
      }
@@ -1046,7 +1038,7 @@ index 28151db6cbb4..7d2ba05961d8 100644
      WorkspaceScene *scene = kwinApp()->scene();
      BackendOutput *output = findOutput(renderLoop);
      LogicalOutput *logicalOutput = workspace()->findOutput(output);
-@@ -861,6 +958,9 @@ void Compositor::composite(RenderLoop *renderLoop)
+@@ -868,6 +964,9 @@ void Compositor::composite(RenderLoop *renderLoop)
  
      auto totalTimeQuery = std::make_unique<CpuRenderTimeQuery>();
      auto frame = std::make_shared<OutputFrame>(renderLoop, std::chrono::nanoseconds(1'000'000'000'000 / output->refreshRate()));
@@ -1056,7 +1048,7 @@ index 28151db6cbb4..7d2ba05961d8 100644
      std::optional<double> desiredArtificalHdrHeadroom;
  
      // brightness animations should be skipped when
-@@ -907,7 +1007,13 @@ void Compositor::composite(RenderLoop *renderLoop)
+@@ -914,7 +1013,13 @@ void Compositor::composite(RenderLoop *renderLoop)
          frame->setPresentationMode(tearing ? PresentationMode::Async : PresentationMode::VSync);
      }
  
@@ -1071,7 +1063,7 @@ index 28151db6cbb4..7d2ba05961d8 100644
  
      // slowly adjust the artificial HDR headroom for the next frame. Note that
      // - this has to happen (right) after prePaint, so that the scene's stacking order is valid
-@@ -925,6 +1031,7 @@ void Compositor::composite(RenderLoop *renderLoop)
+@@ -932,6 +1037,7 @@ void Compositor::composite(RenderLoop *renderLoop)
          frame->setArtificialHdrHeadroom(1);
      }
  
@@ -1079,7 +1071,7 @@ index 28151db6cbb4..7d2ba05961d8 100644
      QList<OutputLayer *> unusedOutputLayers = m_backend->compatibleOutputLayers(output);
  
      const bool overlaysAllowed = m_allowOverlaysEnv.value_or(output->recommendsOverlayUse());
-@@ -961,6 +1068,9 @@ void Compositor::composite(RenderLoop *renderLoop)
+@@ -968,6 +1074,9 @@ void Compositor::composite(RenderLoop *renderLoop)
  
      // test and downgrade the configuration until the test is successful
      if (!result) {
@@ -1089,7 +1081,7 @@ index 28151db6cbb4..7d2ba05961d8 100644
          // first, fall back to composited primary + hardware cursor, if that's not already done
          const bool fallback1 = layers.size() <= 2 && std::ranges::all_of(layers, [](const LayerData &layer) {
              return layer.highPriority;
-@@ -974,13 +1084,25 @@ void Compositor::composite(RenderLoop *renderLoop)
+@@ -981,13 +1090,25 @@ void Compositor::composite(RenderLoop *renderLoop)
          // if this still doesn't work, fall back to primary only
          const bool fallback2 = layers.size() == 1 && layers.front().view == primaryView;
          if (!result && !fallback2) {
@@ -1115,7 +1107,7 @@ index 28151db6cbb4..7d2ba05961d8 100644
          for (auto &layer : layers) {
              if (!layer.view->layer()->needsRepaint()) {
                  continue;
-@@ -1002,7 +1124,7 @@ void Compositor::composite(RenderLoop *renderLoop)
+@@ -1009,7 +1130,7 @@ void Compositor::composite(RenderLoop *renderLoop)
      };
      const auto present = [&]() {
          // TODO make Output::present take a set instead of a list
@@ -1124,7 +1116,7 @@ index 28151db6cbb4..7d2ba05961d8 100644
      };
  
      // now actually render the layers that need rendering
-@@ -1029,6 +1151,9 @@ void Compositor::composite(RenderLoop *renderLoop)
+@@ -1036,6 +1157,9 @@ void Compositor::composite(RenderLoop *renderLoop)
          // legacy modesetting can't do (useful) presentation tests
          // and even with atomic modesetting, drivers are buggy and atomic tests
          // sometimes have false positives
@@ -1134,7 +1126,7 @@ index 28151db6cbb4..7d2ba05961d8 100644
  
          // same fallbacks as above:
          // first, fall back to composited primary + hardware cursor, if that's not already done
-@@ -1059,8 +1184,15 @@ void Compositor::composite(RenderLoop *renderLoop)
+@@ -1066,8 +1190,15 @@ void Compositor::composite(RenderLoop *renderLoop)
          }
      }
  
@@ -1153,7 +1145,7 @@ index 28151db6cbb4..7d2ba05961d8 100644
      // the layers have to stay valid until after postPaint, so this needs to happen after it
      if (!result) {
 diff --git a/src/core/outputlayer.h b/src/core/outputlayer.h
-index c4ecad87b316..cede42766875 100644
+index c4ecad8..cede427 100644
 --- a/src/core/outputlayer.h
 +++ b/src/core/outputlayer.h
 @@ -17,6 +17,7 @@

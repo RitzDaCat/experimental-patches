@@ -1,4 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 5c8cea4a3c4d706fc83a04cacabdcbcd6080738f Mon Sep 17 00:00:00 2001
 From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
 Date: Thu, 3 Dec 2026 12:15:00 -0600
 Subject: [PATCH] backends/drm: add gated NVIDIA output LUT PQ encoding and
@@ -19,7 +19,7 @@ focused CPU round-trip coverage for the inverse-sRGB linear segment.
  6 files changed, 356 insertions(+), 6 deletions(-)
 
 diff --git a/autotests/drm/mockDrmTest.cpp b/autotests/drm/mockDrmTest.cpp
-index 74dbe8051973..0d0a71ab1c69 100644
+index 74dbe80..0d0a71a 100644
 --- a/autotests/drm/mockDrmTest.cpp
 +++ b/autotests/drm/mockDrmTest.cpp
 @@ -14,9 +14,11 @@
@@ -141,7 +141,7 @@ index 74dbe8051973..0d0a71ab1c69 100644
  QTEST_GUILESS_MAIN(DrmTest)
  #include "mockDrmTest.moc"
 diff --git a/autotests/test_colorspaces.cpp b/autotests/test_colorspaces.cpp
-index fbdab4c4d3d9..caefb78409f6 100644
+index fbdab4c..caefb78 100644
 --- a/autotests/test_colorspaces.cpp
 +++ b/autotests/test_colorspaces.cpp
 @@ -31,6 +31,7 @@ public:
@@ -177,7 +177,7 @@ index fbdab4c4d3d9..caefb78409f6 100644
  {
      // this test ensures that xyY<->XYZ conversions can handle weird inputs
 diff --git a/src/backends/drm/drm_colorop.cpp b/src/backends/drm/drm_colorop.cpp
-index 5d450a353876..f4c7d49553a7 100644
+index 5d450a3..f4c7d49 100644
 --- a/src/backends/drm/drm_colorop.cpp
 +++ b/src/backends/drm/drm_colorop.cpp
 @@ -15,6 +15,7 @@
@@ -356,7 +356,7 @@ index 5d450a353876..f4c7d49553a7 100644
      : DrmAbstractColorOp(next, Features{Feature::MultipleOps} | Feature::Bypass, QStringLiteral("1D LUT"))
      , m_prop(prop)
 diff --git a/src/backends/drm/drm_colorop.h b/src/backends/drm/drm_colorop.h
-index b2df6db15cf7..25be1eacf32f 100644
+index b2df6db..25be1ea 100644
 --- a/src/backends/drm/drm_colorop.h
 +++ b/src/backends/drm/drm_colorop.h
 @@ -117,14 +117,80 @@ public:
@@ -442,7 +442,7 @@ index b2df6db15cf7..25be1eacf32f 100644
  struct LutComponent32
  {
 diff --git a/src/backends/drm/drm_crtc.cpp b/src/backends/drm/drm_crtc.cpp
-index 95ac4fb1cc1e..9998322ed9f1 100644
+index 95ac4fb..9998322 100644
 --- a/src/backends/drm/drm_crtc.cpp
 +++ b/src/backends/drm/drm_crtc.cpp
 @@ -7,6 +7,7 @@
@@ -512,7 +512,7 @@ index 95ac4fb1cc1e..9998322ed9f1 100644
      }
  
 diff --git a/src/backends/drm/drm_crtc.h b/src/backends/drm/drm_crtc.h
-index 45977ce20f58..b5ba0c5b4e9c 100644
+index 45977ce..b5ba0c5 100644
 --- a/src/backends/drm/drm_crtc.h
 +++ b/src/backends/drm/drm_crtc.h
 @@ -51,11 +51,16 @@ public:

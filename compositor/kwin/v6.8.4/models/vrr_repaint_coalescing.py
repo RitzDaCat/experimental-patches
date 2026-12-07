@@ -55,4 +55,4 @@ def decide_repaint(
     remaining_ns = cadence_ns - elapsed_since_presentation_ns
     if remaining_ns > 0:
         return RepaintDecision(RepaintAction.COALESCE, remaining_ns)
-    return RepaintDecision(RepaintAction.STOCK_DELAY, STOCK_DELAY_NS)
+    return RepaintDecision(RepaintAction.COALESCE, min(cadence_ns, ACTIVE_CADENCE_LIMIT_NS))

@@ -116,6 +116,8 @@ public:
     bool wakeSampleEligible = false;
     bool wakeSampleValid = false;
     bool wakeSampleTrained = false;
+    bool scheduledIdleWake = false;
+    std::chrono::nanoseconds coldWakeRenderBudget = std::chrono::nanoseconds::zero();
     bool wasTripleBuffering = false;
     int doubleBufferingCounter = 0;
     PreciseTimer compositeTimer;

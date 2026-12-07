@@ -1,4 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 39a4711e02bc6af03c248c755d443c318eb91155 Mon Sep 17 00:00:00 2001
 From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
 Date: Thu, 3 Dec 2026 12:15:00 -0600
 Subject: [PATCH] backends/drm: learn commit safety allowance from page-flip
@@ -11,20 +11,20 @@ proven-unsafe lead + R/256 headroom, two misses restore stock).
 Controlled by [LatencyExperiment] AdaptiveSafetyMargin /
 KWIN_ADAPTIVE_DRM_SAFETY_MARGIN.
 ---
- autotests/drm/CMakeLists.txt           |   7 ++
- autotests/drm/drmSafetyMarginTest.cpp  | 110 +++++++++++++++++++++++++
+ autotests/drm/CMakeLists.txt           |   7 +
+ autotests/drm/drmSafetyMarginTest.cpp  | 151 ++++++++++++++++++++
  src/backends/drm/CMakeLists.txt        |   1 +
- src/backends/drm/drm_commit_thread.cpp |  49 ++++++++++-
- src/backends/drm/drm_commit_thread.h   |  14 +++-
- src/backends/drm/drm_safety_margin.cpp |  85 +++++++++++++++++++
- src/backends/drm/drm_safety_margin.h   |  78 ++++++++++++++++++
- 7 files changed, 339 insertions(+), 5 deletions(-)
+ src/backends/drm/drm_commit_thread.cpp | 106 ++++++++++----
+ src/backends/drm/drm_commit_thread.h   |  19 ++-
+ src/backends/drm/drm_safety_margin.cpp | 183 +++++++++++++++++++++++++
+ src/backends/drm/drm_safety_margin.h   | 115 ++++++++++++++++
+ 7 files changed, 557 insertions(+), 25 deletions(-)
  create mode 100644 autotests/drm/drmSafetyMarginTest.cpp
  create mode 100644 src/backends/drm/drm_safety_margin.cpp
  create mode 100644 src/backends/drm/drm_safety_margin.h
 
 diff --git a/autotests/drm/CMakeLists.txt b/autotests/drm/CMakeLists.txt
-index 8cacc50e0fb6..fa7a9c73e247 100644
+index 8cacc50..fa7a9c7 100644
 --- a/autotests/drm/CMakeLists.txt
 +++ b/autotests/drm/CMakeLists.txt
 @@ -6,6 +6,7 @@ set(mockDRM_SRCS
@@ -47,10 +47,10 @@ index 8cacc50e0fb6..fa7a9c73e247 100644
 +ecm_mark_as_test(testDrmSafetyMargin)
 diff --git a/autotests/drm/drmSafetyMarginTest.cpp b/autotests/drm/drmSafetyMarginTest.cpp
 new file mode 100644
-index 000000000000..182c5ccce5e3
+index 0000000..68121ae
 --- /dev/null
 +++ b/autotests/drm/drmSafetyMarginTest.cpp
-@@ -0,0 +1,110 @@
+@@ -0,0 +1,151 @@
 +/*
 +    SPDX-FileCopyrightText: 2026 RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
 +
@@ -79,13 +79,15 @@ index 000000000000..182c5ccce5e3
 +    void testTransientMissRelaxesAfterSustainedCleanWindows();
 +    void testTwoMissesRestoreCeiling();
 +    void testMissAtStockLeadIsIgnored();
++    void testLowRefreshScalesWindowAndCapsBounds();
++    void testCommitOverheadLearnsAndRejectsSingleSpike();
 +};
 +
 +// Every commit lands exactly on the allowance and hits.
 +static void runCleanWindows(DrmSafetyMargin &margin, int windows)
 +{
 +    for (int window = 0; window < windows; window++) {
-+        for (unsigned int i = 0; i < DrmSafetyMargin::s_windowSize; i++) {
++        for (unsigned int i = 0; i < margin.windowSize(); i++) {
 +            margin.addOutcome(margin.allowance(), true);
 +        }
 +    }
@@ -159,10 +161,49 @@ index 000000000000..182c5ccce5e3
 +    QCOMPARE(margin.allowance().count(), s_guard.count());
 +}
 +
++void DrmSafetyMarginTest::testLowRefreshScalesWindowAndCapsBounds()
++{
++    constexpr std::chrono::nanoseconds refresh60Hz = 16'666'666ns;
++    constexpr std::chrono::nanoseconds ceiling60Hz = 1'500'000ns;
++    DrmSafetyMargin margin;
++    margin.reset(refresh60Hz, ceiling60Hz);
++    QCOMPARE(margin.windowSize(), 64u);
++
++    runCleanWindows(margin, 64);
++    // Capped at 5 us instead of refresh60Hz / 2048 (8.1 us)
++    QCOMPARE(margin.allowance().count(), 5'000);
++}
++
++void DrmSafetyMarginTest::testCommitOverheadLearnsAndRejectsSingleSpike()
++{
++    DrmCommitOverhead overhead;
++    overhead.reset(s_refresh);
++    QCOMPARE(overhead.windowSize(), 256u);
++    QCOMPARE(overhead.allowance().count(), 250'000);
++
++    // First sample warms immediately instead of sitting at stock 1 ms
++    overhead.addSample(90'000ns);
++    const auto warmed = overhead.allowance();
++    QVERIFY(warmed < 100'000ns);
++
++    // Single transient spike raises temporary emergency allowance then clears
++    overhead.addSample(800'000ns);
++    QVERIFY(overhead.allowance() >= 800'000ns);
++    for (unsigned int i = 0; i < DrmCommitOverhead::s_emergencyCommits; i++) {
++        overhead.addSample(90'000ns);
++    }
++    QCOMPARE(overhead.allowance().count(), warmed.count());
++
++    // Repeated tail promotes persistent allowance immediately
++    overhead.addSample(300'000ns);
++    overhead.addSample(280'000ns);
++    QVERIFY(overhead.allowance() >= 280'000ns);
++}
++
 +QTEST_GUILESS_MAIN(DrmSafetyMarginTest)
 +#include "drmSafetyMarginTest.moc"
 diff --git a/src/backends/drm/CMakeLists.txt b/src/backends/drm/CMakeLists.txt
-index 11a241fb2454..38c4fad12abd 100644
+index 11a241f..38c4fad 100644
 --- a/src/backends/drm/CMakeLists.txt
 +++ b/src/backends/drm/CMakeLists.txt
 @@ -5,6 +5,7 @@ target_sources(kwin PRIVATE
@@ -174,7 +215,7 @@ index 11a241fb2454..38c4fad12abd 100644
      drm_crtc.cpp
      drm_egl_backend.cpp
 diff --git a/src/backends/drm/drm_commit_thread.cpp b/src/backends/drm/drm_commit_thread.cpp
-index 4b79a305c4bd..70ed67332d1f 100644
+index 4b79a30..db10b5b 100644
 --- a/src/backends/drm/drm_commit_thread.cpp
 +++ b/src/backends/drm/drm_commit_thread.cpp
 @@ -31,7 +31,7 @@ DrmCommitThread::DrmCommitThread(DrmGpu *gpu, const QString &name)
@@ -186,7 +227,49 @@ index 4b79a305c4bd..70ed67332d1f 100644
      }
      if (!gpu->atomicModeSetting()) {
          return;
-@@ -177,6 +177,9 @@ void DrmCommitThread::submit()
+@@ -86,14 +86,18 @@ DrmCommitThread::DrmCommitThread(DrmGpu *gpu, const QString &name)
+             }
+             const auto now = std::chrono::steady_clock::now();
+             const auto wakeupTime = m_targetPageflipTime - m_safetyMargin;
++            TimePoint workStart = now;
+             if (wakeupTime > now) {
+-                lock.unlock();
+-                std::this_thread::sleep_until(wakeupTime);
+-                lock.lock();
++                // Absolute CLOCK_MONOTONIC wait_until avoids libstdc++ sleep_until's
++                // relative-duration drift and lets addCommit() / teardown interrupt immediately.
++                if (m_commitPending.wait_until(lock, wakeupTime) == std::cv_status::no_timeout) {
++                    continue;
++                }
+                 // the main thread might've modified the list
+                 if (m_commits.empty()) {
+                     continue;
+                 }
++                workStart = wakeupTime;
+             }
+             optimizeCommits(m_targetPageflipTime);
+             if (!m_commits.front()->isReadyFor(m_targetPageflipTime)) {
+@@ -143,8 +147,9 @@ DrmCommitThread::DrmCommitThread(DrmGpu *gpu, const QString &name)
+                 if (m_commits.empty()) {
+                     continue;
+                 }
++                workStart = std::chrono::steady_clock::now();
+             }
+-            submit();
++            submit(workStart);
+         }
+     }));
+     m_thread->setObjectName(name);
+@@ -160,7 +165,7 @@ static std::unique_ptr<DrmAtomicCommit> mergeCommits(std::span<const std::unique
+     return ret;
+ }
+ 
+-void DrmCommitThread::submit()
++void DrmCommitThread::submit(TimePoint workStart)
+ {
+     DrmAtomicCommit *commit = m_commits.front().get();
+     const auto vrr = commit->isVrr();
+@@ -177,6 +182,9 @@ void DrmCommitThread::submit()
          // after we return from the commit ioctl, but we don't have any better
          // way to know when it's done
          m_lastCommitTime = std::chrono::steady_clock::now();
@@ -196,7 +279,7 @@ index 4b79a305c4bd..70ed67332d1f 100644
          if (s_latencyCaptureEnabled) {
              m_pendingCommitTelemetry = PendingCommitTelemetry{
                  .sequence = ++m_latencySequence,
-@@ -187,6 +190,7 @@ void DrmCommitThread::submit()
+@@ -187,6 +195,7 @@ void DrmCommitThread::submit()
                  .queueAge = m_oldestQueuedAt == TimePoint{} ? 0ns : std::max(telemetryStart - m_oldestQueuedAt, 0ns),
                  .safetyMargin = m_safetyMargin,
                  .baseSafetyMargin = m_baseSafetyMargin,
@@ -204,7 +287,48 @@ index 4b79a305c4bd..70ed67332d1f 100644
                  .readinessRetries = m_readinessRetries,
                  .queueDepth = telemetryQueueDepth,
                  .vrr = vrr.value_or(m_vrr),
-@@ -223,6 +227,7 @@ void DrmCommitThread::submit()
+@@ -195,21 +204,27 @@ void DrmCommitThread::submit()
+             m_readinessRetries = 0;
+             m_oldestQueuedAt = m_commits.empty() ? TimePoint{} : m_lastCommitTime;
+         }
+-        // this is when we wanted to have completed the commit
+-        const auto targetTimestamp = m_targetPageflipTime - m_baseSafetyMargin;
+-        // this is how much safety we need to add or remove to achieve that next time
+-        const auto safetyDifference = targetTimestamp - m_lastCommitTime;
+-        if (safetyDifference < std::chrono::nanoseconds::zero()) {
+-            // the commit was done later than desired, immediately add the
+-            // required difference to make sure that it doesn't happen again
+-            m_additionalSafetyMargin -= safetyDifference;
++        if (LatencyExperiment::adaptiveSafetyMargin()) {
++            m_commitOverhead.addSample(std::max(m_lastCommitTime - workStart, 0ns));
++            m_additionalSafetyMargin = m_commitOverhead.allowance();
+         } else {
+-            // we were done earlier than desired. This isn't problematic, but
+-            // we want to keep latency at a minimum, so slowly reduce the safety margin
+-            m_additionalSafetyMargin -= safetyDifference / 10;
++            // this is when we wanted to have completed the commit
++            const auto targetTimestamp = m_targetPageflipTime - m_baseSafetyMargin;
++            // this is how much safety we need to add or remove to achieve that next time
++            const auto safetyDifference = targetTimestamp - m_lastCommitTime;
++            if (safetyDifference < std::chrono::nanoseconds::zero()) {
++                // the commit was done later than desired, immediately add the
++                // required difference to make sure that it doesn't happen again
++                m_stockAdditionalSafetyMargin -= safetyDifference;
++            } else {
++                // we were done earlier than desired. This isn't problematic, but
++                // we want to keep latency at a minimum, so slowly reduce the safety margin
++                m_stockAdditionalSafetyMargin -= safetyDifference / 10;
++            }
++            const auto maximumReasonableMargin = std::min<std::chrono::nanoseconds>(3ms, m_minVblankInterval / 2);
++            m_stockAdditionalSafetyMargin = std::clamp(m_stockAdditionalSafetyMargin, 0ns, maximumReasonableMargin);
++            m_additionalSafetyMargin = m_stockAdditionalSafetyMargin;
+         }
+-        const auto maximumReasonableMargin = std::min<std::chrono::nanoseconds>(3ms, m_minVblankInterval / 2);
+-        m_additionalSafetyMargin = std::clamp(m_additionalSafetyMargin, 0ns, maximumReasonableMargin);
+         m_safetyMargin = m_baseSafetyMargin + m_additionalSafetyMargin;
+     } else {
+         if (s_latencyCaptureEnabled) {
+@@ -223,6 +238,7 @@ void DrmCommitThread::submit()
                                       .queueAge = m_oldestQueuedAt == TimePoint{} ? 0ns : std::max(telemetryStart - m_oldestQueuedAt, 0ns),
                                       .safetyMargin = m_safetyMargin,
                                       .baseSafetyMargin = m_baseSafetyMargin,
@@ -212,7 +336,16 @@ index 4b79a305c4bd..70ed67332d1f 100644
                                       .readinessRetries = m_readinessRetries,
                                       .queueDepth = telemetryQueueDepth,
                                       .vrr = vrr.value_or(m_vrr),
-@@ -409,6 +414,7 @@ void DrmCommitThread::addCommit(std::unique_ptr<DrmAtomicCommit> &&commit)
+@@ -239,7 +255,7 @@ void DrmCommitThread::submit()
+             m_commits.push_back(std::move(newCommit));
+             if (m_commits.front()->test()) {
+                 // presentation didn't fail after all, try again
+-                submit();
++                submit(std::chrono::steady_clock::now());
+                 return;
+             }
+         }
+@@ -409,6 +425,7 @@ void DrmCommitThread::addCommit(std::unique_ptr<DrmAtomicCommit> &&commit)
  void DrmCommitThread::setPendingCommit(std::unique_ptr<DrmLegacyCommit> &&commit)
  {
      m_committed = std::move(commit);
@@ -220,7 +353,7 @@ index 4b79a305c4bd..70ed67332d1f 100644
  }
  
  void DrmCommitThread::clearDroppedCommits()
-@@ -424,10 +430,17 @@ static const std::chrono::microseconds s_safetyMarginMinimum{environmentVariable
+@@ -424,10 +441,19 @@ static const std::chrono::microseconds s_safetyMarginMinimum{environmentVariable
  std::chrono::nanoseconds DrmCommitThread::setModeInfo(uint32_t maximum, std::chrono::nanoseconds vblankTime)
  {
      std::unique_lock lock(m_mutex);
@@ -232,25 +365,28 @@ index 4b79a305c4bd..70ed67332d1f 100644
 +    const auto stockSafetyMargin = vblankTime + s_safetyMarginMinimum;
 +    if (minVblankInterval != m_minVblankInterval || stockSafetyMargin != m_stockSafetyMargin) {
 +        m_learnedSafetyMargin.reset(minVblankInterval, stockSafetyMargin);
++        m_commitOverhead.reset(minVblankInterval);
 +        m_committedTrains = false;
 +    }
 +    m_minVblankInterval = minVblankInterval;
 +    m_stockSafetyMargin = stockSafetyMargin;
 +    m_baseSafetyMargin = currentBaseSafetyMargin();
++    m_additionalSafetyMargin = currentAdditionalSafetyMargin();
      m_safetyMargin = m_baseSafetyMargin + m_additionalSafetyMargin;
      return m_safetyMargin;
  }
-@@ -445,6 +458,9 @@ std::chrono::nanoseconds DrmCommitThread::pageFlipped(std::chrono::nanoseconds t
+@@ -445,6 +471,10 @@ std::chrono::nanoseconds DrmCommitThread::pageFlipped(std::chrono::nanoseconds t
          m_pageflipTimeoutDetected = false;
      }
      m_lastPageflip = TimePoint(timestamp);
 +    learnFromPageflip(m_lastPageflip);
 +    m_baseSafetyMargin = currentBaseSafetyMargin();
++    m_additionalSafetyMargin = currentAdditionalSafetyMargin();
 +    m_safetyMargin = m_baseSafetyMargin + m_additionalSafetyMargin;
      m_committed.reset();
      if (!m_commits.empty()) {
          m_targetPageflipTime = estimateNextVblank(std::chrono::steady_clock::now());
-@@ -461,13 +477,38 @@ void DrmCommitThread::writeCommitTelemetry(const PendingCommitTelemetry &sample,
+@@ -461,13 +491,43 @@ void DrmCommitThread::writeCommitTelemetry(const PendingCommitTelemetry &sample,
      *m_latencyOutput << sample.sequence << "," << sample.target.time_since_epoch().count() << "," << sample.queuedAt.time_since_epoch().count() << "," << sample.submitStart.time_since_epoch().count() << "," << sample.submitEnd.time_since_epoch().count()
                       << "," << (sample.submitEnd - sample.submitStart).count() << "," << sample.queueAge.count() << "," << sample.queueDepth << "," << sample.readinessRetries
                       << "," << sample.safetyMargin.count() << "," << sample.baseSafetyMargin.count() << "," << (sample.vrr ? 1 : 0) << "," << (sample.tearing ? 1 : 0) << "," << (success ? 1 : 0)
@@ -266,6 +402,11 @@ index 4b79a305c4bd..70ed67332d1f 100644
 +std::chrono::nanoseconds DrmCommitThread::currentBaseSafetyMargin() const
 +{
 +    return LatencyExperiment::adaptiveSafetyMargin() ? m_learnedSafetyMargin.allowance() : m_stockSafetyMargin;
++}
++
++std::chrono::nanoseconds DrmCommitThread::currentAdditionalSafetyMargin() const
++{
++    return LatencyExperiment::adaptiveSafetyMargin() ? m_commitOverhead.allowance() : m_stockAdditionalSafetyMargin;
 +}
 +
 +void DrmCommitThread::learnFromPageflip(TimePoint pageflip)
@@ -291,7 +432,7 @@ index 4b79a305c4bd..70ed67332d1f 100644
  {
      std::unique_lock lock(m_mutex);
 diff --git a/src/backends/drm/drm_commit_thread.h b/src/backends/drm/drm_commit_thread.h
-index 0713c53d34cf..5b19cbe4731a 100644
+index 0713c53..96ffc14 100644
 --- a/src/backends/drm/drm_commit_thread.h
 +++ b/src/backends/drm/drm_commit_thread.h
 @@ -8,6 +8,8 @@
@@ -311,16 +452,20 @@ index 0713c53d34cf..5b19cbe4731a 100644
          uint64_t readinessRetries = 0;
          uint64_t queueDepth = 0;
          bool vrr = false;
-@@ -69,6 +72,8 @@ private:
+@@ -67,8 +70,11 @@ private:
+     void clearDroppedCommits();
+     TimePoint estimateNextVblank(TimePoint now) const;
      void optimizeCommits(TimePoint pageflipTarget);
-     void submit();
+-    void submit();
++    void submit(TimePoint workStart);
      void handlePing();
 +    std::chrono::nanoseconds currentBaseSafetyMargin() const;
++    std::chrono::nanoseconds currentAdditionalSafetyMargin() const;
 +    void learnFromPageflip(TimePoint pageflip);
      void writeCommitTelemetry(const PendingCommitTelemetry &sample, bool success, std::chrono::nanoseconds pageflipTimestamp, TimePoint callbackTime);
  
      DrmGpu *const m_gpu;
-@@ -81,13 +86,20 @@ private:
+@@ -81,13 +87,22 @@ private:
      TimePoint m_lastPageflip;
      TimePoint m_targetPageflipTime;
      TimePoint m_lastCommitTime;
@@ -332,9 +477,11 @@ index 0713c53d34cf..5b19cbe4731a 100644
      std::chrono::nanoseconds m_safetyMargin{0};
      std::chrono::nanoseconds m_baseSafetyMargin{0};
      std::chrono::nanoseconds m_additionalSafetyMargin = std::chrono::milliseconds(1);
++    std::chrono::nanoseconds m_stockAdditionalSafetyMargin = std::chrono::milliseconds(1);
 +    // the vblank time plus the fixed allowance, which the learned allowance starts at and never exceeds
 +    std::chrono::nanoseconds m_stockSafetyMargin{0};
 +    DrmSafetyMargin m_learnedSafetyMargin;
++    DrmCommitOverhead m_commitOverhead;
 +    // the in-flight commit's target and how long before it the commit ioctl returned
 +    TimePoint m_committedTarget;
 +    std::chrono::nanoseconds m_committedLead{0};
@@ -344,10 +491,10 @@ index 0713c53d34cf..5b19cbe4731a 100644
      std::optional<std::fstream> m_latencyOutput;
 diff --git a/src/backends/drm/drm_safety_margin.cpp b/src/backends/drm/drm_safety_margin.cpp
 new file mode 100644
-index 000000000000..89e058780be2
+index 0000000..bde3073
 --- /dev/null
 +++ b/src/backends/drm/drm_safety_margin.cpp
-@@ -0,0 +1,85 @@
+@@ -0,0 +1,183 @@
 +/*
 +    SPDX-FileCopyrightText: 2026 RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
 +
@@ -363,13 +510,23 @@ index 000000000000..89e058780be2
 +namespace KWin
 +{
 +
++static unsigned int scaledWindowSize(unsigned int reference240Hz, unsigned int minWindow, std::chrono::nanoseconds refreshDuration)
++{
++    if (refreshDuration <= 0ns) {
++        return reference240Hz;
++    }
++    const uint64_t scaled = (static_cast<uint64_t>(reference240Hz) * 4'166'667ull) / static_cast<uint64_t>(refreshDuration.count());
++    return static_cast<unsigned int>(std::clamp<uint64_t>(scaled, minWindow, reference240Hz));
++}
++
 +void DrmSafetyMargin::reset(std::chrono::nanoseconds refreshDuration, std::chrono::nanoseconds ceiling)
 +{
 +    m_ceiling = std::max(ceiling, 0ns);
-+    m_guard = std::max(refreshDuration / s_guardDivisor, 1ns);
-+    m_headroom = std::max(refreshDuration / s_headroomDivisor, 1ns);
++    m_guard = std::min<std::chrono::nanoseconds>(std::max(refreshDuration / s_guardDivisor, 1ns), 5us);
++    m_headroom = std::min<std::chrono::nanoseconds>(std::max(refreshDuration / s_headroomDivisor, 1ns), 25us);
 +    m_allowance = m_ceiling;
 +    m_provenUnsafeLead = -1ns;
++    m_windowSize = scaledWindowSize(s_windowSize, s_minWindowSize, refreshDuration);
 +    m_windowOutcomes = 0;
 +    m_windowMisses = 0;
 +    m_cleanWindows = 0;
@@ -395,7 +552,7 @@ index 000000000000..89e058780be2
 +            }
 +        }
 +    }
-+    if (++m_windowOutcomes >= s_windowSize) {
++    if (++m_windowOutcomes >= m_windowSize) {
 +        closeWindow();
 +    }
 +}
@@ -432,13 +589,101 @@ index 000000000000..89e058780be2
 +    return m_provenUnsafeLead;
 +}
 +
++unsigned int DrmSafetyMargin::windowSize() const
++{
++    return m_windowSize;
++}
++
++void DrmCommitOverhead::reset(std::chrono::nanoseconds refreshDuration)
++{
++    m_ceiling = std::min<std::chrono::nanoseconds>(3ms, std::max(refreshDuration / 2, 1ns));
++    m_guard = std::min<std::chrono::nanoseconds>(std::max(refreshDuration / 1024, 1ns), 10us);
++    m_hysteresis = std::min<std::chrono::nanoseconds>(std::max(refreshDuration / 512, 1ns), 20us);
++    m_allowance = std::min<std::chrono::nanoseconds>(250us, m_ceiling);
++    m_emergency = 0ns;
++    m_largest = 0ns;
++    m_secondLargest = 0ns;
++    m_windowSize = scaledWindowSize(s_windowSize, s_minWindowSize, refreshDuration);
++    m_windowSamples = 0;
++    m_emergencyCommitsLeft = 0;
++    m_warmedUp = false;
++}
++
++void DrmCommitOverhead::addSample(std::chrono::nanoseconds workDuration)
++{
++    if (m_ceiling <= 0ns) {
++        return;
++    }
++    if (m_emergencyCommitsLeft != 0) {
++        if (--m_emergencyCommitsLeft == 0) {
++            m_emergency = 0ns;
++        }
++    }
++
++    const auto bounded = std::clamp(workDuration, 0ns, m_ceiling);
++    const auto targetFor = [this](std::chrono::nanoseconds duration) {
++        return std::clamp(duration + m_guard, m_guard, m_ceiling);
++    };
++
++    m_windowSamples++;
++    if (bounded >= m_largest) {
++        m_secondLargest = m_largest;
++        m_largest = bounded;
++    } else if (bounded > m_secondLargest) {
++        m_secondLargest = bounded;
++    }
++
++    if (!m_warmedUp) {
++        m_allowance = targetFor(bounded);
++        m_warmedUp = true;
++    } else {
++        const auto sampleTarget = targetFor(bounded);
++        if (sampleTarget > m_allowance) {
++            m_emergency = std::max(m_emergency, sampleTarget);
++            m_emergencyCommitsLeft = s_emergencyCommits;
++        }
++        const auto repeatedTarget = targetFor(m_secondLargest);
++        if (repeatedTarget > m_allowance) {
++            m_allowance = repeatedTarget;
++        }
++    }
++
++    if (m_windowSamples >= m_windowSize) {
++        closeWindow();
++    }
++}
++
++void DrmCommitOverhead::closeWindow()
++{
++    const auto target = std::clamp(m_secondLargest + m_guard, m_guard, m_ceiling);
++    if (target > m_allowance) {
++        m_allowance = target;
++    } else if (target + m_hysteresis <= m_allowance) {
++        const auto diff = m_allowance - target;
++        m_allowance = std::max(target, m_allowance - std::max(diff / 2, m_guard));
++    }
++    m_largest = 0ns;
++    m_secondLargest = 0ns;
++    m_windowSamples = 0;
++}
++
++std::chrono::nanoseconds DrmCommitOverhead::allowance() const
++{
++    return std::max(m_allowance, m_emergency);
++}
++
++unsigned int DrmCommitOverhead::windowSize() const
++{
++    return m_windowSize;
++}
++
 +} // namespace KWin
 diff --git a/src/backends/drm/drm_safety_margin.h b/src/backends/drm/drm_safety_margin.h
 new file mode 100644
-index 000000000000..125f20ac21f8
+index 0000000..edb0a1e
 --- /dev/null
 +++ b/src/backends/drm/drm_safety_margin.h
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,115 @@
 +/*
 +    SPDX-FileCopyrightText: 2026 RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
 +
@@ -472,6 +717,7 @@ index 000000000000..125f20ac21f8
 +{
 +public:
 +    static constexpr unsigned int s_windowSize = 256;
++    static constexpr unsigned int s_minWindowSize = 64;
 +    // the refresh duration is divided by these for the guard and the headroom
 +    static constexpr int s_guardDivisor = 2048;
 +    static constexpr int s_headroomDivisor = 256;
@@ -500,6 +746,7 @@ index 000000000000..125f20ac21f8
 +     * negative value when none has.
 +     */
 +    std::chrono::nanoseconds provenUnsafeLead() const;
++    unsigned int windowSize() const;
 +
 +private:
 +    void closeWindow();
@@ -511,9 +758,44 @@ index 000000000000..125f20ac21f8
 +    std::chrono::nanoseconds m_headroom{1};
 +    std::chrono::nanoseconds m_allowance{0};
 +    std::chrono::nanoseconds m_provenUnsafeLead{-1};
++    unsigned int m_windowSize = s_windowSize;
 +    unsigned int m_windowOutcomes = 0;
 +    unsigned int m_windowMisses = 0;
 +    unsigned int m_cleanWindows = 0;
++};
++
++/**
++ * Tracks actual DRM commit-thread wake + ioctl work duration using a
++ * 2nd-largest sliding-window controller, replacing the stock 1 ms cold start
++ * and single-spike /10 ratchet (which also pins to the ceiling during VRR and
++ * tearing because targetPageflipTime == now).
++ */
++class DrmCommitOverhead
++{
++public:
++    static constexpr unsigned int s_windowSize = 256;
++    static constexpr unsigned int s_minWindowSize = 64;
++    static constexpr unsigned int s_emergencyCommits = 8;
++
++    void reset(std::chrono::nanoseconds refreshDuration);
++    void addSample(std::chrono::nanoseconds workDuration);
++    std::chrono::nanoseconds allowance() const;
++    unsigned int windowSize() const;
++
++private:
++    void closeWindow();
++
++    std::chrono::nanoseconds m_ceiling{0};
++    std::chrono::nanoseconds m_guard{1};
++    std::chrono::nanoseconds m_hysteresis{1};
++    std::chrono::nanoseconds m_allowance{0};
++    std::chrono::nanoseconds m_emergency{0};
++    std::chrono::nanoseconds m_largest{0};
++    std::chrono::nanoseconds m_secondLargest{0};
++    unsigned int m_windowSize = s_windowSize;
++    unsigned int m_windowSamples = 0;
++    unsigned int m_emergencyCommitsLeft = 0;
++    bool m_warmedUp = false;
 +};
 +
 +} // namespace KWin

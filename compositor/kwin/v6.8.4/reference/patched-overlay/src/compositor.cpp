@@ -833,13 +833,19 @@ std::pair<QList<Compositor::LayerData>, std::expected<void, OutputError>> Compos
                         return;
                     }
                     std::optional<std::chrono::nanoseconds> maxVrrCursorDelay;
-                    if (backendOutput->renderLoop()->repaintDriver()) {
+                    if (const auto foregroundCadence = backendOutput->renderLoop()->activeWindowFrameTimeEstimation()) {
                         const auto effectiveMinRate = backendOutput->minVrrRefreshRateHz().transform([](uint32_t value) {
                             // this is intentionally using a tiny bit higher refresh rate than the minimum
                             // so that slight differences in timing don't drop us below the minimum
                             return value + 2;
                         }).value_or(30);
-                        maxVrrCursorDelay = std::chrono::nanoseconds(1'000'000'000) / std::max(effectiveMinRate, 30u);
+                        const auto panelMaxDelay = std::chrono::nanoseconds(1'000'000'000) / std::max(effectiveMinRate, 30u);
+                        if (LatencyExperiment::vrrRepaintCoalescing()) {
+                            const auto refreshDuration = std::chrono::nanoseconds(1'000'000'000'000ull / std::max(backendOutput->refreshRate(), 1u));
+                            maxVrrCursorDelay = std::min(panelMaxDelay, std::max(*foregroundCadence, refreshDuration));
+                        } else {
+                            maxVrrCursorDelay = panelMaxDelay;
+                        }
                     }
                     outputLayer->setTargetRect(mapGlobalLogicalToOutputDeviceCoordinates(cursorView->viewport(), logicalOutput, backendOutput));
                     outputLayer->setEnabled(true);

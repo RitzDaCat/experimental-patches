@@ -29,15 +29,20 @@ class AdaptiveRenderBudgetController:
 
     @property
     def floor_ns(self):
-        return max(self.refresh_ns // 64, 1)
+        return min(max(self.refresh_ns // 64, 1), 65_000)
 
     @property
     def guard_ns(self):
-        return max(self.refresh_ns // 1024, 1)
+        return min(max(self.refresh_ns // 1024, 1), 8_000)
 
     @property
     def hysteresis_ns(self):
-        return max(self.refresh_ns // 256, 1)
+        return min(max(self.refresh_ns // 256, 1), 32_000)
+
+    @property
+    def effective_window_size(self):
+        scaled = (self.window_size * 4_166_667) // self.refresh_ns
+        return min(max(scaled, 32), self.window_size)
 
     @property
     def ceiling_ns(self):
@@ -90,7 +95,7 @@ class AdaptiveRenderBudgetController:
                 state.budget_ns = self.floor_ns
                 state.warmed_up = True
             state.sample_count += 1
-            if state.sample_count >= self.window_size:
+            if state.sample_count >= self.effective_window_size:
                 self._close_window(state)
             return False
 
@@ -116,7 +121,7 @@ class AdaptiveRenderBudgetController:
             if repeated_target > state.budget_ns:
                 state.budget_ns = repeated_target
 
-        if state.sample_count < self.window_size:
+        if state.sample_count < self.effective_window_size:
             return True
 
         self._close_window(state)

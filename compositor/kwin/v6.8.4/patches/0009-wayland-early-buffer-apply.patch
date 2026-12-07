@@ -1,4 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From d16d1b779919bb574aad2c8177227293b46a6b20 Mon Sep 17 00:00:00 2001
 From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
 Date: Thu, 3 Dec 2026 12:15:00 -0600
 Subject: [PATCH] wayland: apply direct-scanout buffers before acquire fence
@@ -14,27 +14,27 @@ eventfd instead of polling every 50 us, guarding against null bufferRef
 on released framebuffers, empty readiness fd sets, POLLERR/POLLHUP/POLLNVAL
 spins, and cursor-demoted tearing transitions.
 ---
- autotests/drm/mockDrmTest.cpp                |  90 +++++++++++
- src/backends/drm/drm_buffer.cpp              |  71 ++++++++-
- src/backends/drm/drm_buffer.h                |  19 +++
+ autotests/drm/mockDrmTest.cpp                |  90 +++++++++
+ src/backends/drm/drm_buffer.cpp              |  71 ++++++-
+ src/backends/drm/drm_buffer.h                |  19 ++
  src/backends/drm/drm_commit.cpp              |  32 +++-
  src/backends/drm/drm_commit.h                |  14 ++
- src/backends/drm/drm_commit_thread.cpp       | 158 ++++++++++++++-----
- src/backends/drm/drm_commit_thread.h         |  16 ++
+ src/backends/drm/drm_commit_thread.cpp       | 191 +++++++++++++++----
+ src/backends/drm/drm_commit_thread.h         |  23 +++
  src/backends/drm/drm_egl_layer.cpp           |   3 +
  src/backends/drm/drm_virtual_egl_layer.cpp   |   3 +
  src/backends/wayland/wayland_egl_backend.cpp |   3 +
- src/scene/surfaceitem_wayland.cpp            |  45 +++++-
+ src/scene/surfaceitem_wayland.cpp            |  45 ++++-
  src/scene/surfaceitem_wayland.h              |   1 +
  src/wayland/surface.cpp                      |  22 ++-
- src/wayland/surface.h                        |  18 +++
+ src/wayland/surface.h                        |  18 ++
  src/wayland/surface_p.h                      |   4 +
  src/wayland/transaction.cpp                  |  34 +++-
  src/wayland/transaction.h                    |   1 +
- 17 files changed, 486 insertions(+), 48 deletions(-)
+ 17 files changed, 526 insertions(+), 48 deletions(-)
 
 diff --git a/autotests/drm/mockDrmTest.cpp b/autotests/drm/mockDrmTest.cpp
-index 535ab1ae1e3e..5c867c728b03 100644
+index 535ab1a..5c867c7 100644
 --- a/autotests/drm/mockDrmTest.cpp
 +++ b/autotests/drm/mockDrmTest.cpp
 @@ -18,6 +18,7 @@
@@ -155,7 +155,7 @@ index 535ab1ae1e3e..5c867c728b03 100644
  QTEST_GUILESS_MAIN(DrmTest)
  #include "mockDrmTest.moc"
 diff --git a/src/backends/drm/drm_buffer.cpp b/src/backends/drm/drm_buffer.cpp
-index 0465da23a473..7788b4eb7301 100644
+index 0465da2..7788b4e 100644
 --- a/src/backends/drm/drm_buffer.cpp
 +++ b/src/backends/drm/drm_buffer.cpp
 @@ -14,6 +14,8 @@
@@ -269,7 +269,7 @@ index 0465da23a473..7788b4eb7301 100644
  {
  #ifdef SYNC_IOC_SET_DEADLINE
 diff --git a/src/backends/drm/drm_buffer.h b/src/backends/drm/drm_buffer.h
-index daea8bae2643..622ba3a357e4 100644
+index daea8ba..622ba3a 100644
 --- a/src/backends/drm/drm_buffer.h
 +++ b/src/backends/drm/drm_buffer.h
 @@ -14,6 +14,9 @@
@@ -308,7 +308,7 @@ index daea8bae2643..622ba3a357e4 100644
  
      std::shared_ptr<DrmFramebufferData> data() const;
 diff --git a/src/backends/drm/drm_commit.cpp b/src/backends/drm/drm_commit.cpp
-index c1a5349d853a..313fab83659a 100644
+index c1a5349..313fab8 100644
 --- a/src/backends/drm/drm_commit.cpp
 +++ b/src/backends/drm/drm_commit.cpp
 @@ -18,6 +18,7 @@
@@ -367,7 +367,7 @@ index c1a5349d853a..313fab83659a 100644
  }
  
 diff --git a/src/backends/drm/drm_commit.h b/src/backends/drm/drm_commit.h
-index 12367e393c57..e0344f043b3f 100644
+index 12367e3..e0344f0 100644
 --- a/src/backends/drm/drm_commit.h
 +++ b/src/backends/drm/drm_commit.h
 @@ -97,7 +97,16 @@ public:
@@ -400,7 +400,7 @@ index 12367e393c57..e0344f043b3f 100644
      bool isTearing() const;
  
 diff --git a/src/backends/drm/drm_commit_thread.cpp b/src/backends/drm/drm_commit_thread.cpp
-index ab8fd8cc2fd4..6e9cad5e83b9 100644
+index 1ea08a7..2753a28 100644
 --- a/src/backends/drm/drm_commit_thread.cpp
 +++ b/src/backends/drm/drm_commit_thread.cpp
 @@ -8,15 +8,21 @@
@@ -442,14 +442,14 @@ index ab8fd8cc2fd4..6e9cad5e83b9 100644
  
      m_thread.reset(QThread::create([this]() {
          const auto thread = QThread::currentThread();
-@@ -101,8 +111,12 @@ DrmCommitThread::DrmCommitThread(DrmGpu *gpu, const QString &name)
+@@ -105,8 +115,12 @@ DrmCommitThread::DrmCommitThread(DrmGpu *gpu, const QString &name)
                  if (s_latencyCaptureEnabled) {
                      m_readinessRetries++;
                  }
 -                if (m_vrr || m_tearing) {
 -                    m_targetPageflipTime += 50us;
 +                if (m_vrr || m_tearing || m_commits.front()->isTearing()) {
-+                    if (LatencyExperiment::earlyBufferApply() && waitForBuffers(lock)) {
++                    if (LatencyExperiment::earlyBufferApply() && waitForBuffers(lock) == BufferWaitResult::Ready) {
 +                        m_targetPageflipTime = std::max(m_targetPageflipTime, std::chrono::steady_clock::now());
 +                    } else {
 +                        m_targetPageflipTime += 50us;
@@ -457,7 +457,46 @@ index ab8fd8cc2fd4..6e9cad5e83b9 100644
                  } else {
                      m_targetPageflipTime += m_minVblankInterval;
                  }
-@@ -198,21 +212,7 @@ void DrmCommitThread::submit()
+@@ -129,6 +143,38 @@ DrmCommitThread::DrmCommitThread(DrmGpu *gpu, const QString &name)
+                     if (m_commitPending.wait_until(lock, delayedTarget) == std::cv_status::no_timeout) {
+                         continue;
+                     }
++                } else if (LatencyExperiment::earlyBufferApply()) {
++                    optimizeCommits(delayedTarget);
++                    bool newCommit = false;
++                    while (std::chrono::steady_clock::now() < delayedTarget && !m_commits.empty() && m_commits.front()->allowedVrrDelay().has_value()) {
++                        const uint64_t generation = m_commitGeneration;
++                        const auto waitResult = waitForBuffers(lock, delayedTarget);
++                        if (m_commits.empty() || m_commitGeneration != generation) {
++                            newCommit = true;
++                            break;
++                        }
++                        if (waitResult == BufferWaitResult::Ready) {
++                            optimizeCommits(delayedTarget);
++                            continue;
++                        }
++                        if (waitResult == BufferWaitResult::NoUnreadableBuffers) {
++                            if (m_commitPending.wait_until(lock, delayedTarget) == std::cv_status::no_timeout) {
++                                newCommit = true;
++                            }
++                            break;
++                        }
++                        if (m_commitPending.wait_for(lock, 50us) == std::cv_status::no_timeout) {
++                            newCommit = true;
++                            break;
++                        }
++                        if (m_commits.empty()) {
++                            break;
++                        }
++                        optimizeCommits(delayedTarget);
++                    }
++                    if (newCommit) {
++                        continue;
++                    }
+                 } else {
+                     // TODO replace this with polling for the buffers to be ready instead
+                     bool timeout = true;
+@@ -203,21 +249,7 @@ void DrmCommitThread::submit(TimePoint workStart)
          // a cursor-demoted frame after an async flip is off the vblank grid.
          m_committedTrains = LatencyExperiment::adaptiveSafetyMargin() && !m_vrr && !m_tearing && !wasTearing;
          if (s_latencyCaptureEnabled) {
@@ -480,7 +519,7 @@ index ab8fd8cc2fd4..6e9cad5e83b9 100644
              m_readinessRetries = 0;
              m_oldestQueuedAt = m_commits.empty() ? TimePoint{} : m_lastCommitTime;
          }
-@@ -235,22 +235,7 @@ void DrmCommitThread::submit()
+@@ -246,22 +278,7 @@ void DrmCommitThread::submit(TimePoint workStart)
      } else {
          if (s_latencyCaptureEnabled) {
              const auto telemetryEnd = std::chrono::steady_clock::now();
@@ -504,7 +543,7 @@ index ab8fd8cc2fd4..6e9cad5e83b9 100644
          }
          if (m_commits.size() > 1) {
              // the failure may have been because of the reordering of commits
-@@ -396,6 +381,7 @@ DrmCommitThread::~DrmCommitThread()
+@@ -407,6 +424,7 @@ DrmCommitThread::~DrmCommitThread()
              std::unique_lock lock(m_mutex);
              m_thread->requestInterruption();
              m_commitPending.notify_all();
@@ -512,8 +551,11 @@ index ab8fd8cc2fd4..6e9cad5e83b9 100644
              m_ping = true;
              m_pong.notify_all();
          }
-@@ -416,7 +402,7 @@ void DrmCommitThread::addCommit(std::unique_ptr<DrmAtomicCommit> &&commit)
+@@ -425,9 +443,10 @@ void DrmCommitThread::addCommit(std::unique_ptr<DrmAtomicCommit> &&commit)
+         m_oldestQueuedAt = std::chrono::steady_clock::now();
+     }
      m_commits.push_back(std::move(commit));
++    m_commitGeneration++;
      const auto now = std::chrono::steady_clock::now();
      TimePoint newTarget;
 -    if (m_tearing) {
@@ -521,7 +563,7 @@ index ab8fd8cc2fd4..6e9cad5e83b9 100644
          newTarget = now;
      } else if (m_vrr && now >= m_lastPageflip + m_minVblankInterval) {
          newTarget = now;
-@@ -426,6 +412,80 @@ void DrmCommitThread::addCommit(std::unique_ptr<DrmAtomicCommit> &&commit)
+@@ -437,6 +456,80 @@ void DrmCommitThread::addCommit(std::unique_ptr<DrmAtomicCommit> &&commit)
      m_targetPageflipTime = std::max(m_targetPageflipTime, newTarget);
      m_commits.back()->setDeadline(m_targetPageflipTime - m_safetyMargin);
      m_commitPending.notify_all();
@@ -536,13 +578,13 @@ index ab8fd8cc2fd4..6e9cad5e83b9 100644
 + * polled file descriptors open while the lock is dropped. Returns false when
 + * no queued buffer is unreadable, so only time is left to wait for.
 + */
-+bool DrmCommitThread::waitForBuffers(std::unique_lock<std::mutex> &lock)
++DrmCommitThread::BufferWaitResult DrmCommitThread::waitForBuffers(std::unique_lock<std::mutex> &lock, std::optional<TimePoint> maxDeadline)
 +{
 +    if (!m_bufferWaitWake.isValid() || m_thread->isInterruptionRequested()) {
-+        return false;
++        return BufferWaitResult::Failed;
 +    }
 +    m_waitBuffers.clear();
-+    std::optional<TimePoint> deadline;
++    std::optional<TimePoint> deadline = maxDeadline;
 +    for (const auto &commit : m_commits) {
 +        commit->addUnreadableBuffers(m_waitBuffers);
 +        const auto readyTarget = commit->earliestReadyTarget();
@@ -551,7 +593,7 @@ index ab8fd8cc2fd4..6e9cad5e83b9 100644
 +        }
 +    }
 +    if (m_waitBuffers.empty()) {
-+        return false;
++        return BufferWaitResult::NoUnreadableBuffers;
 +    }
 +    m_waitFds.clear();
 +    m_waitFds.push_back(pollfd{.fd = m_bufferWaitWake.get(), .events = POLLIN, .revents = 0});
@@ -560,7 +602,7 @@ index ab8fd8cc2fd4..6e9cad5e83b9 100644
 +    }
 +    if (m_waitFds.size() == 1) {
 +        m_waitBuffers.clear();
-+        return true;
++        return BufferWaitResult::Ready;
 +    }
 +    timespec timeout{};
 +    if (deadline) {
@@ -577,7 +619,7 @@ index ab8fd8cc2fd4..6e9cad5e83b9 100644
 +    m_waitBuffers.clear();
 +    if (ready < 0 && pollError != EINTR) {
 +        qCWarning(KWIN_DRM, "Waiting for buffers failed: %s", strerror(pollError));
-+        return false;
++        return BufferWaitResult::Failed;
 +    }
 +    if (m_waitFds.front().revents & POLLIN) {
 +        uint64_t count;
@@ -587,10 +629,10 @@ index ab8fd8cc2fd4..6e9cad5e83b9 100644
 +        const short revents = m_waitFds[i].revents;
 +        if ((revents & (POLLERR | POLLHUP | POLLNVAL)) && !(revents & POLLIN)) {
 +            qCWarning(KWIN_DRM, "Buffer readiness fd reported error revents=0x%x; falling back to timed retry", revents);
-+            return false;
++            return BufferWaitResult::Failed;
 +        }
 +    }
-+    return true;
++    return BufferWaitResult::Ready;
 +}
 +
 +void DrmCommitThread::wakeBufferWait()
@@ -602,7 +644,7 @@ index ab8fd8cc2fd4..6e9cad5e83b9 100644
  }
  
  void DrmCommitThread::setPendingCommit(std::unique_ptr<DrmLegacyCommit> &&commit)
-@@ -486,6 +546,26 @@ std::chrono::nanoseconds DrmCommitThread::pageFlipped(std::chrono::nanoseconds t
+@@ -500,6 +593,26 @@ std::chrono::nanoseconds DrmCommitThread::pageFlipped(std::chrono::nanoseconds t
      return m_safetyMargin;
  }
  
@@ -629,7 +671,7 @@ index ab8fd8cc2fd4..6e9cad5e83b9 100644
  void DrmCommitThread::writeCommitTelemetry(const PendingCommitTelemetry &sample, bool success, std::chrono::nanoseconds pageflipTimestamp, TimePoint callbackTime)
  {
      if (!m_latencyOutput) {
-@@ -495,8 +575,12 @@ void DrmCommitThread::writeCommitTelemetry(const PendingCommitTelemetry &sample,
+@@ -509,8 +622,12 @@ void DrmCommitThread::writeCommitTelemetry(const PendingCommitTelemetry &sample,
                       << "," << (sample.submitEnd - sample.submitStart).count() << "," << sample.queueAge.count() << "," << sample.queueDepth << "," << sample.readinessRetries
                       << "," << sample.safetyMargin.count() << "," << sample.baseSafetyMargin.count() << "," << (sample.vrr ? 1 : 0) << "," << (sample.tearing ? 1 : 0) << "," << (success ? 1 : 0)
                       << "," << pageflipTimestamp.count() << "," << callbackTime.time_since_epoch().count() << "," << std::max(callbackTime - sample.submitEnd, 0ns).count()
@@ -645,7 +687,7 @@ index ab8fd8cc2fd4..6e9cad5e83b9 100644
          m_latencyRowsSinceFlush = 0;
      }
 diff --git a/src/backends/drm/drm_commit_thread.h b/src/backends/drm/drm_commit_thread.h
-index 5b19cbe4731a..6b4511bc545d 100644
+index 96ffc14..2743d48 100644
 --- a/src/backends/drm/drm_commit_thread.h
 +++ b/src/backends/drm/drm_commit_thread.h
 @@ -9,13 +9,16 @@
@@ -673,7 +715,7 @@ index 5b19cbe4731a..6b4511bc545d 100644
  
  using TimePoint = std::chrono::steady_clock::time_point;
  
-@@ -62,6 +66,8 @@ private:
+@@ -62,19 +66,31 @@ private:
          std::chrono::nanoseconds baseSafetyMargin = std::chrono::nanoseconds::zero();
          std::chrono::nanoseconds provenUnsafeLead = std::chrono::nanoseconds::zero();
          uint64_t readinessRetries = 0;
@@ -682,28 +724,37 @@ index 5b19cbe4731a..6b4511bc545d 100644
          uint64_t queueDepth = 0;
          bool vrr = false;
          bool tearing = false;
-@@ -70,10 +76,14 @@ private:
+     };
+ 
++    enum class BufferWaitResult : uint8_t {
++        Ready,
++        NoUnreadableBuffers,
++        Failed,
++    };
++
      void clearDroppedCommits();
      TimePoint estimateNextVblank(TimePoint now) const;
      void optimizeCommits(TimePoint pageflipTarget);
-+    bool waitForBuffers(std::unique_lock<std::mutex> &lock);
++    BufferWaitResult waitForBuffers(std::unique_lock<std::mutex> &lock, std::optional<TimePoint> maxDeadline = std::nullopt);
 +    void wakeBufferWait();
-     void submit();
+     void submit(TimePoint workStart);
      void handlePing();
      std::chrono::nanoseconds currentBaseSafetyMargin() const;
+     std::chrono::nanoseconds currentAdditionalSafetyMargin() const;
      void learnFromPageflip(TimePoint pageflip);
 +    // the capture row of the commit that submit() has just sent
 +    PendingCommitTelemetry commitTelemetry(const DrmAtomicCommit &commit, TimePoint submitStart, TimePoint submitEnd, uint64_t queueDepth);
      void writeCommitTelemetry(const PendingCommitTelemetry &sample, bool success, std::chrono::nanoseconds pageflipTimestamp, TimePoint callbackTime);
  
      DrmGpu *const m_gpu;
-@@ -83,6 +93,12 @@ private:
+@@ -84,6 +100,13 @@ private:
      std::mutex m_mutex;
      std::condition_variable m_commitPending;
      std::condition_variable m_pong;
 +    // eventfd that ends waitForBuffers() when a commit is added or the thread stops
 +    FileDescriptor m_bufferWaitWake;
 +    bool m_waitingForBuffers = false;
++    uint64_t m_commitGeneration = 0;
 +    // reused by waitForBuffers(), so the wait doesn't allocate every frame
 +    std::vector<std::shared_ptr<DrmFramebuffer>> m_waitBuffers;
 +    std::vector<pollfd> m_waitFds;
@@ -711,7 +762,7 @@ index 5b19cbe4731a..6b4511bc545d 100644
      TimePoint m_targetPageflipTime;
      TimePoint m_lastCommitTime;
 diff --git a/src/backends/drm/drm_egl_layer.cpp b/src/backends/drm/drm_egl_layer.cpp
-index a5ca34f2f9a0..e99807a844c9 100644
+index a5ca34f..e99807a 100644
 --- a/src/backends/drm/drm_egl_layer.cpp
 +++ b/src/backends/drm/drm_egl_layer.cpp
 @@ -147,6 +147,9 @@ DirectScanoutCheckResult EglGbmLayer::earlyScanoutCheckResult()
@@ -725,7 +776,7 @@ index a5ca34f2f9a0..e99807a844c9 100644
      if (m_scanoutBuffer) {
          m_surface.forgetDamage(); // TODO: Use absolute frame sequence numbers for indexing the DamageJournal. It's more flexible and less error-prone
 diff --git a/src/backends/drm/drm_virtual_egl_layer.cpp b/src/backends/drm/drm_virtual_egl_layer.cpp
-index a5d3c17642f4..f533e95218e3 100644
+index a5d3c17..f533e95 100644
 --- a/src/backends/drm/drm_virtual_egl_layer.cpp
 +++ b/src/backends/drm/drm_virtual_egl_layer.cpp
 @@ -136,6 +136,9 @@ bool VirtualEglGbmLayer::earlyScanoutChecks()
@@ -739,7 +790,7 @@ index a5d3c17642f4..f533e95218e3 100644
      return true;
  }
 diff --git a/src/backends/wayland/wayland_egl_backend.cpp b/src/backends/wayland/wayland_egl_backend.cpp
-index c47d6852c6c4..9344f4c53d94 100644
+index c47d685..9344f4c 100644
 --- a/src/backends/wayland/wayland_egl_backend.cpp
 +++ b/src/backends/wayland/wayland_egl_backend.cpp
 @@ -145,6 +145,9 @@ bool WaylandEglLayer::earlyScanoutChecks()
@@ -753,7 +804,7 @@ index c47d6852c6c4..9344f4c53d94 100644
      return true;
  }
 diff --git a/src/scene/surfaceitem_wayland.cpp b/src/scene/surfaceitem_wayland.cpp
-index 32f58d1a9142..169314725db0 100644
+index 32f58d1..1693147 100644
 --- a/src/scene/surfaceitem_wayland.cpp
 +++ b/src/scene/surfaceitem_wayland.cpp
 @@ -7,8 +7,11 @@
@@ -851,7 +902,7 @@ index 32f58d1a9142..169314725db0 100644
      }
      // TODO only call this once per refresh cycle
 diff --git a/src/scene/surfaceitem_wayland.h b/src/scene/surfaceitem_wayland.h
-index f0d8110fde47..622d255fd6d1 100644
+index f0d8110..622d255 100644
 --- a/src/scene/surfaceitem_wayland.h
 +++ b/src/scene/surfaceitem_wayland.h
 @@ -58,6 +58,7 @@ private:
@@ -863,7 +914,7 @@ index f0d8110fde47..622d255fd6d1 100644
  
      QPointer<SurfaceInterface> m_surface;
 diff --git a/src/wayland/surface.cpp b/src/wayland/surface.cpp
-index 56524bae9424..83d41069e958 100644
+index 56524ba..83d4106 100644
 --- a/src/wayland/surface.cpp
 +++ b/src/wayland/surface.cpp
 @@ -562,6 +562,7 @@ void SurfaceState::mergeInto(SurfaceState *target)
@@ -910,7 +961,7 @@ index 56524bae9424..83d41069e958 100644
  {
      return d->current->alphaMultiplier;
 diff --git a/src/wayland/surface.h b/src/wayland/surface.h
-index 06518a4f98f6..87aa6089f3ef 100644
+index 06518a4..87aa608 100644
 --- a/src/wayland/surface.h
 +++ b/src/wayland/surface.h
 @@ -355,6 +355,24 @@ public:
@@ -939,7 +990,7 @@ index 06518a4f98f6..87aa6089f3ef 100644
       * Traverses the surface sub-tree with this surface as the root.
       */
 diff --git a/src/wayland/surface_p.h b/src/wayland/surface_p.h
-index a7f8b87335ea..0842d39f8421 100644
+index a7f8b87..0842d39 100644
 --- a/src/wayland/surface_p.h
 +++ b/src/wayland/surface_p.h
 @@ -97,6 +97,9 @@ struct SurfaceState
@@ -961,7 +1012,7 @@ index a7f8b87335ea..0842d39f8421 100644
      qreal clientToCompositorScale = 1.0;
      qreal compositorToClientScale = 1.0;
 diff --git a/src/wayland/transaction.cpp b/src/wayland/transaction.cpp
-index 2375e34e844c..b1c77f4de4b3 100644
+index 2375e34..b1c77f4 100644
 --- a/src/wayland/transaction.cpp
 +++ b/src/wayland/transaction.cpp
 @@ -5,6 +5,7 @@
@@ -1021,7 +1072,7 @@ index 2375e34e844c..b1c77f4de4b3 100644
  {
      auto eventFd = entry->state->acquirePoint.timeline->eventFd(entry->state->acquirePoint.point);
 diff --git a/src/wayland/transaction.h b/src/wayland/transaction.h
-index b7c384f34047..329c83d1097c 100644
+index b7c384f..329c83d 100644
 --- a/src/wayland/transaction.h
 +++ b/src/wayland/transaction.h
 @@ -155,6 +155,7 @@ private:

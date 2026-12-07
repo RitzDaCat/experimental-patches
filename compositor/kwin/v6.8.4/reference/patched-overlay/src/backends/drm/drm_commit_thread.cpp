@@ -96,14 +96,18 @@ DrmCommitThread::DrmCommitThread(DrmGpu *gpu, const QString &name)
             }
             const auto now = std::chrono::steady_clock::now();
             const auto wakeupTime = m_targetPageflipTime - m_safetyMargin;
+            TimePoint workStart = now;
             if (wakeupTime > now) {
-                lock.unlock();
-                std::this_thread::sleep_until(wakeupTime);
-                lock.lock();
+                // Absolute CLOCK_MONOTONIC wait_until avoids libstdc++ sleep_until's
+                // relative-duration drift and lets addCommit() / teardown interrupt immediately.
+                if (m_commitPending.wait_until(lock, wakeupTime) == std::cv_status::no_timeout) {
+                    continue;
+                }
                 // the main thread might've modified the list
                 if (m_commits.empty()) {
                     continue;
                 }
+                workStart = wakeupTime;
             }
             optimizeCommits(m_targetPageflipTime);
             if (!m_commits.front()->isReadyFor(m_targetPageflipTime)) {
@@ -112,7 +116,7 @@ DrmCommitThread::DrmCommitThread(DrmGpu *gpu, const QString &name)
                     m_readinessRetries++;
                 }
                 if (m_vrr || m_tearing || m_commits.front()->isTearing()) {
-                    if (LatencyExperiment::earlyBufferApply() && waitForBuffers(lock)) {
+                    if (LatencyExperiment::earlyBufferApply() && waitForBuffers(lock) == BufferWaitResult::Ready) {
                         m_targetPageflipTime = std::max(m_targetPageflipTime, std::chrono::steady_clock::now());
                     } else {
                         m_targetPageflipTime += 50us;
@@ -139,6 +143,38 @@ DrmCommitThread::DrmCommitThread(DrmGpu *gpu, const QString &name)
                     if (m_commitPending.wait_until(lock, delayedTarget) == std::cv_status::no_timeout) {
                         continue;
                     }
+                } else if (LatencyExperiment::earlyBufferApply()) {
+                    optimizeCommits(delayedTarget);
+                    bool newCommit = false;
+                    while (std::chrono::steady_clock::now() < delayedTarget && !m_commits.empty() && m_commits.front()->allowedVrrDelay().has_value()) {
+                        const uint64_t generation = m_commitGeneration;
+                        const auto waitResult = waitForBuffers(lock, delayedTarget);
+                        if (m_commits.empty() || m_commitGeneration != generation) {
+                            newCommit = true;
+                            break;
+                        }
+                        if (waitResult == BufferWaitResult::Ready) {
+                            optimizeCommits(delayedTarget);
+                            continue;
+                        }
+                        if (waitResult == BufferWaitResult::NoUnreadableBuffers) {
+                            if (m_commitPending.wait_until(lock, delayedTarget) == std::cv_status::no_timeout) {
+                                newCommit = true;
+                            }
+                            break;
+                        }
+                        if (m_commitPending.wait_for(lock, 50us) == std::cv_status::no_timeout) {
+                            newCommit = true;
+                            break;
+                        }
+                        if (m_commits.empty()) {
+                            break;
+                        }
+                        optimizeCommits(delayedTarget);
+                    }
+                    if (newCommit) {
+                        continue;
+                    }
                 } else {
                     // TODO replace this with polling for the buffers to be ready instead
                     bool timeout = true;
@@ -157,8 +193,9 @@ DrmCommitThread::DrmCommitThread(DrmGpu *gpu, const QString &name)
                 if (m_commits.empty()) {
                     continue;
                 }
+                workStart = std::chrono::steady_clock::now();
             }
-            submit();
+            submit(workStart);
         }
     }));
     m_thread->setObjectName(name);
@@ -185,7 +222,7 @@ static std::unique_ptr<DrmAtomicCommit> mergeCommits(std::span<const std::unique
     return ret;
 }
 
-void DrmCommitThread::submit()
+void DrmCommitThread::submit(TimePoint workStart)
 {
     DrmAtomicCommit *commit = m_commits.front().get();
     const auto vrr = commit->isVrr();
@@ -216,21 +253,27 @@ void DrmCommitThread::submit()
             m_readinessRetries = 0;
             m_oldestQueuedAt = m_commits.empty() ? TimePoint{} : m_lastCommitTime;
         }
-        // this is when we wanted to have completed the commit
-        const auto targetTimestamp = m_targetPageflipTime - m_baseSafetyMargin;
-        // this is how much safety we need to add or remove to achieve that next time
-        const auto safetyDifference = targetTimestamp - m_lastCommitTime;
-        if (safetyDifference < std::chrono::nanoseconds::zero()) {
-            // the commit was done later than desired, immediately add the
-            // required difference to make sure that it doesn't happen again
-            m_additionalSafetyMargin -= safetyDifference;
+        if (LatencyExperiment::adaptiveSafetyMargin()) {
+            m_commitOverhead.addSample(std::max(m_lastCommitTime - workStart, 0ns));
+            m_additionalSafetyMargin = m_commitOverhead.allowance();
         } else {
-            // we were done earlier than desired. This isn't problematic, but
-            // we want to keep latency at a minimum, so slowly reduce the safety margin
-            m_additionalSafetyMargin -= safetyDifference / 10;
+            // this is when we wanted to have completed the commit
+            const auto targetTimestamp = m_targetPageflipTime - m_baseSafetyMargin;
+            // this is how much safety we need to add or remove to achieve that next time
+            const auto safetyDifference = targetTimestamp - m_lastCommitTime;
+            if (safetyDifference < std::chrono::nanoseconds::zero()) {
+                // the commit was done later than desired, immediately add the
+                // required difference to make sure that it doesn't happen again
+                m_stockAdditionalSafetyMargin -= safetyDifference;
+            } else {
+                // we were done earlier than desired. This isn't problematic, but
+                // we want to keep latency at a minimum, so slowly reduce the safety margin
+                m_stockAdditionalSafetyMargin -= safetyDifference / 10;
+            }
+            const auto maximumReasonableMargin = std::min<std::chrono::nanoseconds>(3ms, m_minVblankInterval / 2);
+            m_stockAdditionalSafetyMargin = std::clamp(m_stockAdditionalSafetyMargin, 0ns, maximumReasonableMargin);
+            m_additionalSafetyMargin = m_stockAdditionalSafetyMargin;
         }
-        const auto maximumReasonableMargin = std::min<std::chrono::nanoseconds>(3ms, m_minVblankInterval / 2);
-        m_additionalSafetyMargin = std::clamp(m_additionalSafetyMargin, 0ns, maximumReasonableMargin);
         m_safetyMargin = m_baseSafetyMargin + m_additionalSafetyMargin;
     } else {
         if (s_latencyCaptureEnabled) {
@@ -246,7 +289,7 @@ void DrmCommitThread::submit()
             m_commits.push_back(std::move(newCommit));
             if (m_commits.front()->test()) {
                 // presentation didn't fail after all, try again
-                submit();
+                submit(std::chrono::steady_clock::now());
                 return;
             }
         }
@@ -400,6 +443,7 @@ void DrmCommitThread::addCommit(std::unique_ptr<DrmAtomicCommit> &&commit)
         m_oldestQueuedAt = std::chrono::steady_clock::now();
     }
     m_commits.push_back(std::move(commit));
+    m_commitGeneration++;
     const auto now = std::chrono::steady_clock::now();
     TimePoint newTarget;
     if (m_tearing || m_commits.back()->isTearing()) {
@@ -423,13 +467,13 @@ void DrmCommitThread::addCommit(std::unique_ptr<DrmAtomicCommit> &&commit)
  * polled file descriptors open while the lock is dropped. Returns false when
  * no queued buffer is unreadable, so only time is left to wait for.
  */
-bool DrmCommitThread::waitForBuffers(std::unique_lock<std::mutex> &lock)
+DrmCommitThread::BufferWaitResult DrmCommitThread::waitForBuffers(std::unique_lock<std::mutex> &lock, std::optional<TimePoint> maxDeadline)
 {
     if (!m_bufferWaitWake.isValid() || m_thread->isInterruptionRequested()) {
-        return false;
+        return BufferWaitResult::Failed;
     }
     m_waitBuffers.clear();
-    std::optional<TimePoint> deadline;
+    std::optional<TimePoint> deadline = maxDeadline;
     for (const auto &commit : m_commits) {
         commit->addUnreadableBuffers(m_waitBuffers);
         const auto readyTarget = commit->earliestReadyTarget();
@@ -438,7 +482,7 @@ bool DrmCommitThread::waitForBuffers(std::unique_lock<std::mutex> &lock)
         }
     }
     if (m_waitBuffers.empty()) {
-        return false;
+        return BufferWaitResult::NoUnreadableBuffers;
     }
     m_waitFds.clear();
     m_waitFds.push_back(pollfd{.fd = m_bufferWaitWake.get(), .events = POLLIN, .revents = 0});
@@ -447,7 +491,7 @@ bool DrmCommitThread::waitForBuffers(std::unique_lock<std::mutex> &lock)
     }
     if (m_waitFds.size() == 1) {
         m_waitBuffers.clear();
-        return true;
+        return BufferWaitResult::Ready;
     }
     timespec timeout{};
     if (deadline) {
@@ -464,7 +508,7 @@ bool DrmCommitThread::waitForBuffers(std::unique_lock<std::mutex> &lock)
     m_waitBuffers.clear();
     if (ready < 0 && pollError != EINTR) {
         qCWarning(KWIN_DRM, "Waiting for buffers failed: %s", strerror(pollError));
-        return false;
+        return BufferWaitResult::Failed;
     }
     if (m_waitFds.front().revents & POLLIN) {
         uint64_t count;
@@ -474,10 +518,10 @@ bool DrmCommitThread::waitForBuffers(std::unique_lock<std::mutex> &lock)
         const short revents = m_waitFds[i].revents;
         if ((revents & (POLLERR | POLLHUP | POLLNVAL)) && !(revents & POLLIN)) {
             qCWarning(KWIN_DRM, "Buffer readiness fd reported error revents=0x%x; falling back to timed retry", revents);
-            return false;
+            return BufferWaitResult::Failed;
         }
     }
-    return true;
+    return BufferWaitResult::Ready;
 }
 
 void DrmCommitThread::wakeBufferWait()
@@ -513,11 +557,13 @@ std::chrono::nanoseconds DrmCommitThread::setModeInfo(uint32_t maximum, std::chr
     const auto stockSafetyMargin = vblankTime + s_safetyMarginMinimum;
     if (minVblankInterval != m_minVblankInterval || stockSafetyMargin != m_stockSafetyMargin) {
         m_learnedSafetyMargin.reset(minVblankInterval, stockSafetyMargin);
+        m_commitOverhead.reset(minVblankInterval);
         m_committedTrains = false;
     }
     m_minVblankInterval = minVblankInterval;
     m_stockSafetyMargin = stockSafetyMargin;
     m_baseSafetyMargin = currentBaseSafetyMargin();
+    m_additionalSafetyMargin = currentAdditionalSafetyMargin();
     m_safetyMargin = m_baseSafetyMargin + m_additionalSafetyMargin;
     return m_safetyMargin;
 }
@@ -537,6 +583,7 @@ std::chrono::nanoseconds DrmCommitThread::pageFlipped(std::chrono::nanoseconds t
     m_lastPageflip = TimePoint(timestamp);
     learnFromPageflip(m_lastPageflip);
     m_baseSafetyMargin = currentBaseSafetyMargin();
+    m_additionalSafetyMargin = currentAdditionalSafetyMargin();
     m_safetyMargin = m_baseSafetyMargin + m_additionalSafetyMargin;
     m_committed.reset();
     if (!m_commits.empty()) {
@@ -589,6 +636,11 @@ void DrmCommitThread::writeCommitTelemetry(const PendingCommitTelemetry &sample,
 std::chrono::nanoseconds DrmCommitThread::currentBaseSafetyMargin() const
 {
     return LatencyExperiment::adaptiveSafetyMargin() ? m_learnedSafetyMargin.allowance() : m_stockSafetyMargin;
+}
+
+std::chrono::nanoseconds DrmCommitThread::currentAdditionalSafetyMargin() const
+{
+    return LatencyExperiment::adaptiveSafetyMargin() ? m_commitOverhead.allowance() : m_stockAdditionalSafetyMargin;
 }
 
 void DrmCommitThread::learnFromPageflip(TimePoint pageflip)

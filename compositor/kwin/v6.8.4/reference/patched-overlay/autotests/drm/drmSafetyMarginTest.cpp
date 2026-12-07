@@ -26,13 +26,15 @@ private Q_SLOTS:
     void testTransientMissRelaxesAfterSustainedCleanWindows();
     void testTwoMissesRestoreCeiling();
     void testMissAtStockLeadIsIgnored();
+    void testLowRefreshScalesWindowAndCapsBounds();
+    void testCommitOverheadLearnsAndRejectsSingleSpike();
 };
 
 // Every commit lands exactly on the allowance and hits.
 static void runCleanWindows(DrmSafetyMargin &margin, int windows)
 {
     for (int window = 0; window < windows; window++) {
-        for (unsigned int i = 0; i < DrmSafetyMargin::s_windowSize; i++) {
+        for (unsigned int i = 0; i < margin.windowSize(); i++) {
             margin.addOutcome(margin.allowance(), true);
         }
     }
@@ -104,6 +106,45 @@ void DrmSafetyMarginTest::testMissAtStockLeadIsIgnored()
 
     runCleanWindows(margin, 64);
     QCOMPARE(margin.allowance().count(), s_guard.count());
+}
+
+void DrmSafetyMarginTest::testLowRefreshScalesWindowAndCapsBounds()
+{
+    constexpr std::chrono::nanoseconds refresh60Hz = 16'666'666ns;
+    constexpr std::chrono::nanoseconds ceiling60Hz = 1'500'000ns;
+    DrmSafetyMargin margin;
+    margin.reset(refresh60Hz, ceiling60Hz);
+    QCOMPARE(margin.windowSize(), 64u);
+
+    runCleanWindows(margin, 64);
+    // Capped at 5 us instead of refresh60Hz / 2048 (8.1 us)
+    QCOMPARE(margin.allowance().count(), 5'000);
+}
+
+void DrmSafetyMarginTest::testCommitOverheadLearnsAndRejectsSingleSpike()
+{
+    DrmCommitOverhead overhead;
+    overhead.reset(s_refresh);
+    QCOMPARE(overhead.windowSize(), 256u);
+    QCOMPARE(overhead.allowance().count(), 250'000);
+
+    // First sample warms immediately instead of sitting at stock 1 ms
+    overhead.addSample(90'000ns);
+    const auto warmed = overhead.allowance();
+    QVERIFY(warmed < 100'000ns);
+
+    // Single transient spike raises temporary emergency allowance then clears
+    overhead.addSample(800'000ns);
+    QVERIFY(overhead.allowance() >= 800'000ns);
+    for (unsigned int i = 0; i < DrmCommitOverhead::s_emergencyCommits; i++) {
+        overhead.addSample(90'000ns);
+    }
+    QCOMPARE(overhead.allowance().count(), warmed.count());
+
+    // Repeated tail promotes persistent allowance immediately
+    overhead.addSample(300'000ns);
+    overhead.addSample(280'000ns);
+    QVERIFY(overhead.allowance() >= 280'000ns);
 }
 
 QTEST_GUILESS_MAIN(DrmSafetyMarginTest)

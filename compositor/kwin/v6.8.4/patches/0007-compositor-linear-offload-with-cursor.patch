@@ -1,4 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From b4c1284f7513f4bf4c717497724a0e70643a0778 Mon Sep 17 00:00:00 2001
 From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
 Date: Thu, 3 Dec 2026 12:15:00 -0600
 Subject: [PATCH] compositor: keep linear post-blend offload with a visible
@@ -20,7 +20,7 @@ instead of calling addDeviceRepaint() after newFramePrepared().
  7 files changed, 60 insertions(+), 20 deletions(-)
 
 diff --git a/src/backends/drm/drm_egl_layer.cpp b/src/backends/drm/drm_egl_layer.cpp
-index f254ae866e4a..a5ca34f2f9a0 100644
+index f254ae8..a5ca34f 100644
 --- a/src/backends/drm/drm_egl_layer.cpp
 +++ b/src/backends/drm/drm_egl_layer.cpp
 @@ -83,6 +83,11 @@ bool EglGbmLayer::preparePresentationTest()
@@ -36,7 +36,7 @@ index f254ae866e4a..a5ca34f2f9a0 100644
  static const bool s_directScanoutDisabled = environmentVariableBoolValue("KWIN_DRM_NO_DIRECT_SCANOUT").value_or(false);
  
 diff --git a/src/backends/drm/drm_egl_layer.h b/src/backends/drm/drm_egl_layer.h
-index c94c78ccbaee..b88a96a722e6 100644
+index c94c78c..b88a96a 100644
 --- a/src/backends/drm/drm_egl_layer.h
 +++ b/src/backends/drm/drm_egl_layer.h
 @@ -31,6 +31,7 @@ public:
@@ -48,7 +48,7 @@ index c94c78ccbaee..b88a96a722e6 100644
      void releaseBuffers() override;
  
 diff --git a/src/backends/drm/drm_egl_layer_surface.cpp b/src/backends/drm/drm_egl_layer_surface.cpp
-index 9c6bb410446e..ae328ebf2498 100644
+index 9c6bb41..ae328eb 100644
 --- a/src/backends/drm/drm_egl_layer_surface.cpp
 +++ b/src/backends/drm/drm_egl_layer_surface.cpp
 @@ -14,6 +14,7 @@
@@ -85,7 +85,7 @@ index 9c6bb410446e..ae328ebf2498 100644
  {
      EglContext *context = m_eglBackend->openglContext();
 diff --git a/src/backends/drm/drm_egl_layer_surface.h b/src/backends/drm/drm_egl_layer_surface.h
-index b091a2f8c4fe..f23446f02311 100644
+index b091a2f..f23446f 100644
 --- a/src/backends/drm/drm_egl_layer_surface.h
 +++ b/src/backends/drm/drm_egl_layer_surface.h
 @@ -68,6 +68,7 @@ public:
@@ -97,10 +97,10 @@ index b091a2f8c4fe..f23446f02311 100644
  private:
      enum class MultiGpuImportMode {
 diff --git a/src/compositor.cpp b/src/compositor.cpp
-index 7d2ba05961d8..3625147a3e3a 100644
+index 9d5051f..445c00c 100644
 --- a/src/compositor.cpp
 +++ b/src/compositor.cpp
-@@ -888,25 +888,32 @@ std::pair<QList<Compositor::LayerData>, std::expected<void, OutputError>> Compos
+@@ -894,25 +894,32 @@ std::pair<QList<Compositor::LayerData>, std::expected<void, OutputError>> Compos
          toUpdate.insert(layer);
      }
  
@@ -151,7 +151,7 @@ index 7d2ba05961d8..3625147a3e3a 100644
      }
      if (!postBlendOffloaded) {
          backendOutput->resetPostBlendPipeline();
-@@ -1104,12 +1111,18 @@ void Compositor::composite(RenderLoop *renderLoop)
+@@ -1110,12 +1117,18 @@ void Compositor::composite(RenderLoop *renderLoop)
              }
          });
          for (auto &layer : layers) {
@@ -172,7 +172,7 @@ index 7d2ba05961d8..3625147a3e3a 100644
              if (layer.view->layer()->isEnabled() && !layer.directScanout) {
                  if (!renderLayer(layer.view, logicalOutput, output, frame, layer.surfaceDamage)) {
 diff --git a/src/core/outputlayer.cpp b/src/core/outputlayer.cpp
-index 4c6e71970d96..b228ef44d753 100644
+index 4c6e719..b228ef4 100644
 --- a/src/core/outputlayer.cpp
 +++ b/src/core/outputlayer.cpp
 @@ -224,6 +224,11 @@ bool OutputLayer::preparePresentationTest()
@@ -188,7 +188,7 @@ index 4c6e71970d96..b228ef44d753 100644
  {
      m_requiredAlphaBits = bits;
 diff --git a/src/core/outputlayer.h b/src/core/outputlayer.h
-index cede42766875..9c4d79fa5fad 100644
+index cede427..9c4d79f 100644
 --- a/src/core/outputlayer.h
 +++ b/src/core/outputlayer.h
 @@ -109,6 +109,12 @@ public:

@@ -31,6 +31,7 @@ class DrmSafetyMargin
 {
 public:
     static constexpr unsigned int s_windowSize = 256;
+    static constexpr unsigned int s_minWindowSize = 64;
     // the refresh duration is divided by these for the guard and the headroom
     static constexpr int s_guardDivisor = 2048;
     static constexpr int s_headroomDivisor = 256;
@@ -59,6 +60,7 @@ public:
      * negative value when none has.
      */
     std::chrono::nanoseconds provenUnsafeLead() const;
+    unsigned int windowSize() const;
 
 private:
     void closeWindow();
@@ -70,9 +72,44 @@ private:
     std::chrono::nanoseconds m_headroom{1};
     std::chrono::nanoseconds m_allowance{0};
     std::chrono::nanoseconds m_provenUnsafeLead{-1};
+    unsigned int m_windowSize = s_windowSize;
     unsigned int m_windowOutcomes = 0;
     unsigned int m_windowMisses = 0;
     unsigned int m_cleanWindows = 0;
+};
+
+/**
+ * Tracks actual DRM commit-thread wake + ioctl work duration using a
+ * 2nd-largest sliding-window controller, replacing the stock 1 ms cold start
+ * and single-spike /10 ratchet (which also pins to the ceiling during VRR and
+ * tearing because targetPageflipTime == now).
+ */
+class DrmCommitOverhead
+{
+public:
+    static constexpr unsigned int s_windowSize = 256;
+    static constexpr unsigned int s_minWindowSize = 64;
+    static constexpr unsigned int s_emergencyCommits = 8;
+
+    void reset(std::chrono::nanoseconds refreshDuration);
+    void addSample(std::chrono::nanoseconds workDuration);
+    std::chrono::nanoseconds allowance() const;
+    unsigned int windowSize() const;
+
+private:
+    void closeWindow();
+
+    std::chrono::nanoseconds m_ceiling{0};
+    std::chrono::nanoseconds m_guard{1};
+    std::chrono::nanoseconds m_hysteresis{1};
+    std::chrono::nanoseconds m_allowance{0};
+    std::chrono::nanoseconds m_emergency{0};
+    std::chrono::nanoseconds m_largest{0};
+    std::chrono::nanoseconds m_secondLargest{0};
+    unsigned int m_windowSize = s_windowSize;
+    unsigned int m_windowSamples = 0;
+    unsigned int m_emergencyCommitsLeft = 0;
+    bool m_warmedUp = false;
 };
 
 } // namespace KWin
