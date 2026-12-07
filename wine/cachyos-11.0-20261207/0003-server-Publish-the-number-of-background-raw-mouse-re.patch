@@ -1,8 +1,7 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 869cddc6c02f10f8d96d2f7bce5b9e07327e3d9e Mon Sep 17 00:00:00 2001
 From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
 Date: Thu, 3 Dec 2026 12:43:59 -0600
-Subject: [PATCH 3/8] server: Publish the number of background raw mouse
- receivers.
+Subject: [PATCH] server: Publish the number of background raw mouse receivers.
 
 Raw mouse input reaches a process that is not in the foreground only
 through a RIDEV_INPUTSINK registration.  Publish the number of such
@@ -195,3 +194,6 @@ index d4d0e4a6745b..2ea9d3ce6466 100644
              }
              SHARED_WRITE_END;
          }
+-- 
+2.56.1
+

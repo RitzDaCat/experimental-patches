@@ -79,6 +79,14 @@ std::optional<RenderTimeSpan> GLRenderTimeQuery::query()
         if (!context || !context->makeCurrent()) {
             return std::nullopt;
         }
+        GLuint available = GL_FALSE;
+        glGetQueryObjectuiv(m_gpuProbe.query, GL_QUERY_RESULT_AVAILABLE, &available);
+        if (!available) {
+            if (previousContext && previousContext != context.get()) {
+                (void)previousContext->makeCurrent();
+            }
+            return std::nullopt;
+        }
         GLint64 end = 0;
         glGetQueryObjecti64v(m_gpuProbe.query, GL_QUERY_RESULT, &end);
         m_gpuProbe.end = std::chrono::nanoseconds(end);

@@ -1,7 +1,7 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From fd700217256eb87f83c5131572dad13ed2a9cfdd Mon Sep 17 00:00:00 2001
 From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
 Date: Thu, 22 Oct 2026 13:37:00 -0500
-Subject: [PATCH 5/5] localversion: identify experimental build
+Subject: [PATCH] localversion: identify experimental build
 
 Port of the experimental-patches kernel feature series.
 Identity only; no feature is enabled by this patch.
@@ -18,3 +18,6 @@ index 000000000000..5132f1d11bd7
 +++ b/localversion.30-exp
 @@ -0,0 +1 @@
 +-exp
+-- 
+2.56.1
+

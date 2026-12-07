@@ -1,7 +1,7 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From bd0b46794941eab390dc59aa8ae2591d291c4dda Mon Sep 17 00:00:00 2001
 From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
 Date: Thu, 22 Oct 2026 13:37:00 -0500
-Subject: [PATCH 1/5] bpf: add native scalar bitops
+Subject: [PATCH] bpf: add native scalar bitops
 
 Port of the experimental-patches kernel feature series.
 Use current kfunc metadata and preserve arena-argument call setup.
@@ -424,3 +424,6 @@ index 000000000000..700d500fb435
 +}
 +
 +char LICENSE[] SEC("license") = "GPL";
+-- 
+2.56.1
+

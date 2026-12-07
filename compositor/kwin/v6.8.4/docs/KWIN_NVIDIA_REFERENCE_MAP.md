@@ -11,7 +11,7 @@ is the current one.
 
 | Component | Version | Source read |
 | --- | --- | --- |
-| KWin | 6.8.4 plus this repository's series, revision 39 | upstream `v6.8.4` (`0cfbdfe0`, incorporating `19404161`, `47f03822`, `4881e5cd`, `d645dc2d`) + consolidated patches `0001`–`0009` |
+| KWin | 6.8.4 plus this repository's series, revision 40 | upstream `v6.8.4` (`0cfbdfe0`, incorporating `19404161`, `47f03822`, `4881e5cd`, `d645dc2d`) + consolidated patches `0001`–`0009` |
 | NVIDIA | open kernel modules 620.73.04 | `/usr/src/nvidia-620.73.04` (`kernel-open/nvidia-drm`, `src/nvidia-modeset`) |
 | Kernel | 7.3.5-2-cachyos (capture baseline) | |
 | GPU | GeForce RTX 4090 | |

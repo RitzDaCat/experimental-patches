@@ -2,14 +2,14 @@
 
 A build recipe, not a patch set. [build.sh](build.sh) builds CachyOS Proton
 from the commit in [base.json](base.json) with the
-[Wine set](../../../wine/cachyos-11.0-20261203/) applied, and packages it for
+[Wine set](../../../wine/cachyos-11.0-20261207/) applied, and packages it for
 Steam. The Wine set's README describes each patch and its evidence.
 
 ## Before you start
 
 - Base: `CachyOS/proton-cachyos` branch `cachyos_11.0_release/dev` at
-  `c41548ad54ea992f359d8c512db4b1a2e1430b7d`. Its submodules include
-  wine-cachyos `5495ac8321` (the Wine set's base), vkd3d-proton `020fc94417`
+  `b3f5084f63c5992f359d8c512db4b1a2e1430b7d`. Its submodules include
+  wine-cachyos `c7da0b1321` (the Wine set's base), vkd3d-proton `020fc94417`
   and DXVK `a541938e36`. The script stops if the wine submodule is not the
   Wine set's base.
 - Needs: Git, Bash, Python 3, Podman or Docker (Proton builds inside the
@@ -26,8 +26,8 @@ Steam. The Wine set's README describes each patch and its evidence.
 ## Build and install
 
 ```bash
-proton/proton-cachyos/cachyos-11.0-20261203/build.sh --ccache ~/src/proton-exp
-tar -xJf ~/src/proton-exp/proton-cachyos/build/proton-cachyos-exp-11.0-20261203-r5.tar.xz \
+proton/proton-cachyos/cachyos-11.0-20261207/build.sh --ccache ~/src/proton-exp
+tar -xJf ~/src/proton-exp/proton-cachyos/build/proton-cachyos-exp-11.0-20261207-r5.tar.xz \
     -C ~/.local/share/Steam/compatibilitytools.d/
 ```
 
@@ -36,7 +36,7 @@ For the Flatpak Steam, unpack into
 instead. The script prints both commands when it finishes.
 
 Options: `--build-name NAME` changes the name Steam shows (default
-`proton-cachyos-exp-11.0-20261203-r5`), `--container-engine podman|docker`
+`proton-cachyos-exp-11.0-20261207-r5`), `--container-engine podman|docker`
 selects the container runtime (default `podman`), `--jobs N` sets parallel
 make jobs (default `nproc`), `--ccache` reuses `~/.ccache`, and `--with-tts`
 opts back into text-to-speech libraries. A second run reuses the clone and
@@ -58,7 +58,7 @@ Compatibility.
   X11 and the stock input path.
 - The game must read raw mouse input. World of Warcraft does when
   `rawMouseEnable` is 1.
-- Runtime Wine switches (see the [Wine README](../../../wine/cachyos-11.0-20261203/README.md)):
+- Runtime Wine switches (see the [Wine README](../../../wine/cachyos-11.0-20261207/README.md)):
   - `WINE_RAWINPUT_RING=0` disables the in-process raw mouse ring for A/B comparison.
   - `FAUDIO_SHORT_PERIOD=1` opts into the shorter 256-frame XAudio2 period on
     PipeWire (off by default; avoid on Bluetooth sinks or systems with
@@ -69,7 +69,7 @@ Compatibility.
 ## Verify
 
 ```bash
-~/.local/share/Steam/compatibilitytools.d/proton-cachyos-exp-11.0-20261203-r5/files/bin/wine --version
+~/.local/share/Steam/compatibilitytools.d/proton-cachyos-exp-11.0-20261207-r5/files/bin/wine --version
 ```
 
 The result ends in `-exp (CachyOS)`. While a game runs,
@@ -96,7 +96,7 @@ Newest first.
 
 | Date | Base | How far | Machine | Result |
 | --- | --- | --- | --- | --- |
-| 2026-12-03 | c41548ad | Updated | - | Recipe and `base.json` updated to `proton-cachyos` `c41548ad` / `wine-cachyos` `5495ac83` (default build name `proton-cachyos-exp-11.0-20261203-r5`); `bash -n build.sh` passes and all 8 Wine patches apply cleanly to `5495ac83`; not yet rebuilt into a Proton tarball on this base |
+| 2026-12-07 | b3f5084f | Updated | - | Recipe and `base.json` updated to `proton-cachyos` `b3f5084f` / `wine-cachyos` `c7da0b13` (default build name `proton-cachyos-exp-11.0-20261207-r5`); `bash -n build.sh` passes and all 8 Wine patches apply cleanly to `c7da0b13`; not yet rebuilt into a Proton tarball on this base |
 | 2026-11-17 | 0dc50634 | Built and installed | Ryzen 7 9800X3D, RTX 4090, CachyOS 7.3.4, XFS | Older recipe run from an empty WORKDIR as ritzcustom r3 with the eight Wine patches, `CFLAGS="-O3 -march=znver5"`, `RUSTFLAGS="-Copt-level=3 -Ctarget-cpu=znver3"` (the SDK's rustc 1.68 has no znver5), `--ccache --without-tts --jobs 16` (TTS later became off by default, opt-in via `--with-tts`). Two earlier runs stopped: three `extras` submodules had empty work trees after an interrupted clone, and Piper's download of `onnxruntime-linux-x64-1.14.1.tgz` from GitHub returned 404, which is why text-to-speech is left out. `wine --version` reads `wine-11.0-exp (CachyOS)`; both `xaudio2_9.dll` files hold `FAUDIO_SHORT_PERIOD`. Not yet played |
 | 2026-11-08 | 0dc50634 | Built | Ryzen 7 9800X3D, RTX 4090, CachyOS 7.3.3, XFS | build.sh run end to end from an empty WORKDIR, interrupted and resumed several times, with `--ccache`. Stopped in the i386 Wine fonts until Wine patch 6 was added; then built. `wine --version` reads `wine-11.0-exp (CachyOS)`; the fonts match the hand build. Not yet installed or played |
 | 2026-11-08 | 0dc50634 | Built and installed | Ryzen 7 9800X3D, RTX 4090, CachyOS 7.3.3, KWin 6.8.2 Wayland | Built by hand with the steps build.sh runs, with Wine patches 1-5 and the identity patch; `wine --version` reads `wine-11.0-exp (CachyOS)`. Not yet played |

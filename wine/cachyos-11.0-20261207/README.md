@@ -1,4 +1,4 @@
-# wine: CachyOS Proton 11.0 dev 2026-12-03
+# wine: CachyOS Proton 11.0 dev 2026-12-07
 
 Patches for the Wine in [CachyOS Proton](https://github.com/CachyOS/wine-cachyos):
 a raw mouse input path that skips wineserver, render audio paced by the
@@ -19,14 +19,14 @@ filesystems.
 ## Before you start
 
 - Base: `CachyOS/wine-cachyos` branch `cachyos_11.0_release/dev` at
-  `5495ac83216428a4eda73a1ecde5d5030b6db0ca`, the Wine pinned by
-  `CachyOS/proton-cachyos` `cachyos_11.0_release/dev` at `c41548ad`.
+  `c7da0b130ec967f0a4a32c12b2ffa67f7f4a9eac`, the Wine pinned by
+  `CachyOS/proton-cachyos` `cachyos_11.0_release/dev` at `b3f5084f`.
   Not a release. Earlier snapshots are in this collection's Git history.
 - License: LGPL-2.1-or-later, with the [Wine notice](LICENSE) and
   [license text](COPYING.LIB) retained.
 - Build a Steam Proton package with the set: the
-  [proton-cachyos build recipe](../../proton/proton-cachyos/cachyos-11.0-20261203/).
-- Apply to a Wine tree only: `scripts/apply.sh wine/cachyos-11.0-20261203 /path/to/wine-cachyos`
+  [proton-cachyos build recipe](../../proton/proton-cachyos/cachyos-11.0-20261207/).
+- Apply to a Wine tree only: `scripts/apply.sh wine/cachyos-11.0-20261207 /path/to/wine-cachyos`
 - Patch 8 changes `configure.ac`: run `autoreconf -f` before `configure`
   (Proton's build does this itself).
 - Verify: `wine --version` ends in `-exp (CachyOS)`.
@@ -38,7 +38,7 @@ Newest first. Tester results get a row here too.
 
 | Date | Base | How far | Machine | Result |
 | --- | --- | --- | --- | --- |
-| 2026-12-03 | 5495ac8321 | Applies | - | Rebased onto `cachyos_11.0_release/dev` (`5495ac8321`, pinned by `proton-cachyos` `c41548ad`): regenerated protocol headers via `tools/make_requests` (patches 1 and 3) and adapted patch 7 (`FAudio_platform_win32.c`) to upstream's `if (FAILED(hr)) { goto fail; }` error path; all eight apply with zero fuzz via `scripts/apply.sh --check`. Not yet built or measured on this base |
+| 2026-12-07 | c7da0b1321 | Applies | - | Rebased onto `cachyos_11.0_release/dev` (`c7da0b1321`, pinned by `proton-cachyos` `b3f5084f`): regenerated protocol headers via `tools/make_requests` (patches 1 and 3) and adapted patch 7 (`FAudio_platform_win32.c`) to upstream's `if (FAILED(hr)) { goto fail; }` error path; all eight apply with zero fuzz via `scripts/apply.sh --check`. Not yet built or measured on this base |
 | 2026-11-27 | a872ee855b | Measured | Ryzen 7 9800X3D, CachyOS 7.3.6, PipeWire, headless KWin with Xwayland | r4 fixes to patches 4, 5 and 7, built from a Wine build tree. New user32 test `test_rawinput_order_after_key` fails without the ordering fix and passes with it, on x86_64 and i386. user32:input and user32:msg give the same results with the ring on and off, apart from `button_down_hwnd`, which fails at random in both modes. mmdevapi render and capture tests: 0 failures. xaudio2_7 tests pass with the short period off and on. All eight apply with `scripts/apply.sh --check`. Not packaged as Proton or played |
 | 2026-11-17 | a872ee855b | Built and installed | Ryzen 7 9800X3D, RTX 4090, CachyOS 7.3.4, XFS | All eight built into proton-cachyos 0dc50634 as ritzcustom r3 by the build recipe, with `-march=znver5` and without text-to-speech; `wine --version` reads `wine-11.0-exp (CachyOS)`. Not yet played |
 | 2026-11-17 | a872ee855b | Measured | Ryzen 7 9800X3D, CachyOS 7.3.4, PipeWire 1.6.11 | All eight apply with `scripts/apply.sh --check`. Patch 7 built as `xaudio2_9.dll` only and loaded into the installed ritzcustom r2 build; measured with a synthetic harness while a game was running on the machine. Not built into a Proton package or played |
@@ -130,7 +130,7 @@ Graph stall, r4: the sink node paused with `pw-cli` for 1011 ms while a
 client kept its buffer full. Before the fix the stream position moved 5 ms;
 after it, 1045 ms.
 
-Base note: `5495ac8321` (since `a872ee855b`) already defines `monotonic_ns()`
+Base note: `c7da0b1321` (since `a872ee855b`) already defines `monotonic_ns()`
 in `pipewire.c`, so this copy of the patch does not add its own.
 
 Limits: the 1440 frame buffer comes from mmdevapi's rule that a shared-mode

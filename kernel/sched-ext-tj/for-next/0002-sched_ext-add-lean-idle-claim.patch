@@ -1,7 +1,7 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 79640d94635195b4d782448a25ab56da9fdda110 Mon Sep 17 00:00:00 2001
 From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
 Date: Thu, 22 Oct 2026 13:37:00 -0500
-Subject: [PATCH 2/5] sched_ext: add lean idle claim
+Subject: [PATCH] sched_ext: add lean idle claim
 
 Port of the experimental-patches kernel feature series.
 Use free SCX_OPS bits 11/12; retain scheduler and CPU-membership validation before the claim.
@@ -245,3 +245,6 @@ index a265c1d30b1b..a997ba4161bb 100644
  
  	/* high 8 bits are internal, don't include in SCX_OPS_ALL_FLAGS */
  	__SCX_OPS_INTERNAL_MASK		= 0xffLLU << 56,
+-- 
+2.56.1
+

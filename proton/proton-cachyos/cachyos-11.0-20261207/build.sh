@@ -11,9 +11,9 @@ set -euo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 root=$(cd -- "$here/../../.." && pwd)
-wine_set="$root/wine/cachyos-11.0-20261203"
+wine_set="$root/wine/cachyos-11.0-20261207"
 
-build_name=proton-cachyos-exp-11.0-20261203-r5
+build_name=proton-cachyos-exp-11.0-20261207-r5
 engine=podman
 jobs=$(nproc)
 # Piper's onnxruntime-linux-x64-1.14.1.tgz download from GitHub returns 404

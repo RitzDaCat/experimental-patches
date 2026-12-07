@@ -1,4 +1,4 @@
-From ad52f242e2a3fec2e00afdac951e6bb6c7900187 Mon Sep 17 00:00:00 2001
+From cd36690f51c112bce3c0c6885a4021bb73cc0e7c Mon Sep 17 00:00:00 2001
 From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
 Date: Thu, 3 Dec 2026 12:15:00 -0600
 Subject: [PATCH] backends/drm: tear with cursor plane enabled and guard OLUT
@@ -11,17 +11,6 @@ modeset properties change, or the CRTC post-blending color pipeline or
 CRTC assignment changes (both in present() and testPresent(), with
 clean reset on disable). Prevent cursor-demoted frames following async
 flips from training DrmSafetyMargin.
----
- autotests/drm/mockDrmTest.cpp          |  41 ++++++++
- src/backends/drm/drm_commit.cpp        |  28 ++++-
- src/backends/drm/drm_commit.h          |  18 +++-
- src/backends/drm/drm_commit_thread.cpp |  29 ++++--
- src/backends/drm/drm_output.cpp        |   8 +-
- src/backends/drm/drm_pipeline.cpp      | 138 ++++++++++++++++++++++++-
- src/backends/drm/drm_pipeline.h        |  46 +++++++++
- src/backends/drm/drm_plane.cpp         |  12 +++
- src/backends/drm/drm_plane.h           |  12 +++
- 9 files changed, 319 insertions(+), 13 deletions(-)
 
 diff --git a/autotests/drm/mockDrmTest.cpp b/autotests/drm/mockDrmTest.cpp
 index 0d0a71a..535ab1a 100644
@@ -635,3 +624,6 @@ index 80f5602..041f205 100644
      std::deque<std::shared_ptr<DrmFramebufferData>> m_lastBuffers;
  
      FormatModifierMap m_supportedFormats;
+-- 
+2.56.1
+

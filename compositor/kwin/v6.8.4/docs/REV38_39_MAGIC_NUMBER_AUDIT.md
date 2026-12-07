@@ -53,6 +53,15 @@ claimed physical input-to-photon measurement.
 | `SurfaceInterface` `fallbackTimer` | Whole-millisecond `QTimer` (`ceil<milliseconds>`) | Lazily allocated nanosecond `PreciseTimer` (`timerfd`) |
 | `EarlyBufferApply` with visible cursor | Disabled whenever a hardware cursor was on the output | Enabled on VRR (`AdaptiveSync` / `AdaptiveAsync`) even when a hardware cursor is visible; `!isOnOutput` guard retained only for non-VRR `Async` tearing |
 
+## Revision 40 — Hot-Path Lock Contention, Non-Blocking GL Queries, and Redundant Work
+
+| Area | Previous behaviour (rev 39) | Revision 40 behaviour |
+| --- | --- | --- |
+| `GLRenderTimeQuery::query()` (`0003`) | Unconditional `glGetQueryObjecti64v(..., GL_QUERY_RESULT, &end)` | Checks `GL_QUERY_RESULT_AVAILABLE` first and returns `std::nullopt` if unretired, preventing synchronous main-thread GPU stalls |
+| `RenderLoop` & `DrmCommitThread` clocks (`0003`/`0009`) | Duplicate `steady_clock::now()` calls in `scheduleNextRepaint()`/`scheduleRepaint()` and `addCommit()` | Reuses a single `steady_clock::now()` timestamp per call |
+| `Transaction::apply()` (`0009`) | Ran `std::sort` unconditionally on every commit | Guards `std::sort` with `if (m_entries.size() > 1)` so single-surface commits skip sort setup |
+| `LibInput::Connection` (`0009`) | Held `m_mutex` across evdev `read()` syscalls (`handleEvent`), `Q_EMIT eventsRead()`, and the entire Wayland/cursor/DRM signal dispatch loop (`processEvents`); deferred `wl_display_flush_clients()` to `aboutToBlock` | Drains evdev into a local batch unlocked, swaps `m_eventQueue` in O(1) under `m_mutex`, dispatches all signals lock-free, and flushes Wayland client sockets immediately after client input dispatch when `LatencyExperiment` is active |
+
 ## Verification Status
 
 - C++ tests (`check()`): `TestColorspaces` (3/3), `DrmTest` (8/8), and `DrmSafetyMarginTest` (9/9) pass.

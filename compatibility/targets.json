@@ -129,7 +129,7 @@
       "status": "applies",
       "base": {
         "repository": "https://git.kernel.org/pub/scm/linux/kernel/git/tj/sched_ext.git/",
-        "commit": "05fb9c3599fafa37ff5d02519afec32d45c4a295",
+        "commit": "31f4eeaf9b7bc78f210475a551e7d61840514c03",
         "branch": "for-next"
       },
       "tracking": [
@@ -137,11 +137,10 @@
           "kind": "git",
           "repository": "https://kernel.googlesource.com/pub/scm/linux/kernel/git/tj/sched_ext",
           "ref": "refs/heads/for-next",
-          "commit": "05fb9c3599fafa37ff5d02519afec32d45c4a295"
+          "commit": "31f4eeaf9b7bc78f210475a551e7d61840514c03"
         }
       ],
       "files": {
-        "Makefile": "fd957b7b8a7f26a0a7c3ccd3d0393d2abc9265a1446e6bbc0a5e7cd9d930da80",
         "arch/x86/net/bpf_jit_comp.c": "4d8ce1c9e587a8348ad8d82aebead9fc53ad2fe2b425a6c781a9b6d3443107f7",
         "drivers/dma-buf/dma-fence.c": "74cd1f45daba9dd0829f6c48ae4075c632baf2f61e41192959de12bf0ed26ae8",
         "drivers/dma-buf/sync_file.c": "105f0913633a872f85c47120266beedd308bc5192a4d36950240bac2ca87c2fe",
@@ -155,7 +154,7 @@
         "kernel/bpf/helpers.c": "4cfb6694a648f3e4fed42556f517ba2d7b6bc59adb7954476f1a74e9e99634db",
         "kernel/bpf/verifier.c": "74113875e5f07aeb6a400c60ed0b880c42cadfaafe7fa850892aaf4ccfa25a84",
         "kernel/sched/core.c": "1ee10898bc42eb2ef3fbd30c8698b5a034769fddaf508ccbdf4a30b6d20b925a",
-        "kernel/sched/ext/ext.c": "2e191ca191dec2873a4e0becb6d6b13a3bf13f1d97afe705b9eb6424b42fc1af",
+        "kernel/sched/ext/ext.c": "37bacb3d2d416a928636805a51012531b26d4fd25a16ab4f6f99f1d4d70780a9",
         "kernel/sched/ext/ext.h": "2f59332508782b80352f18cdca5f5ddd0aaa06972b2a3dd22e0a3f9c0cc9c5ad",
         "kernel/sched/ext/idle.c": "041591332c8fb310d0bb2bfc6e33f6c398bd22110e836459004f7e9ec4e74a93",
         "kernel/sched/ext/internal.h": "06b746b547c22a67c450a0b87ef4e8a50f5f97f9cf608ee24fbdbcb8426001db",
@@ -169,11 +168,11 @@
         "tools/testing/selftests/bpf/progs/scalar_bitops.c"
       ],
       "patches": {
-        "0001-bpf-add-native-scalar-bitops.patch": "7a0252f0b8f5971fab64e94832a3a781cecb60d83b7dec808777f42b4cee0d51",
-        "0002-sched_ext-add-lean-idle-claim.patch": "653667aab03ceb7b387cd379e6b69e48a1891ac799e29debd0f1cf582d67d7eb",
-        "0003-sched_ext-add-direct-DSQ-index.patch": "9a62c85ee909655d110244872fe4a0be4d0c432c848f80a1dcdf935280d20e80",
-        "0004-sched-add-wake-signals.patch": "8c5464bd58ed51daaf552e84693179d1ad51cc7bce658dc1ef4edf6b5e09e073",
-        "0005-localversion-identify-experimental-build.patch": "b6fbd261d82b8bd8a093073d9d0cd4d7da993bc154039e37bc74473483545867"
+        "0001-bpf-add-native-scalar-bitops.patch": "b81bf3adea041caa83f28b29c8a5cdc5703c6e00f1d11a00c5390aedd1be077b",
+        "0002-sched_ext-add-lean-idle-claim.patch": "e2ac0d1dd423f95c3531ede423e68fa21f150c198bc584736b3b54d0fcfc0578",
+        "0003-sched_ext-add-direct-DSQ-index.patch": "24c76a7375821e2e866272dfd091c7be0dcf42b6cd823a0a861475cf8d35456d",
+        "0004-sched-add-wake-signals.patch": "a8a5935686676303a4d11b0ca38ce811ae54230200edcaa5bec7c24c670b069b",
+        "0005-localversion-identify-experimental-build.patch": "6fda44d2a128e2c1ee2dd41de0baf239b5754716df60d2523f55b2a3787fb750"
       },
       "series": "series.all"
     },
@@ -262,7 +261,7 @@
       "status": "applies",
       "base": {
         "repository": "https://github.com/RitzDaCat/scx",
-        "commit": "173f6b3d22fc59d58b491e1e25d618251a380392",
+        "commit": "2b867d9ceeb90590da58a615c2f7824d7108a25a",
         "branch": "RitzDaCat/scx_cake-nightly"
       },
       "tracking": [
@@ -270,16 +269,16 @@
           "kind": "git",
           "repository": "https://github.com/RitzDaCat/scx",
           "ref": "refs/heads/RitzDaCat/scx_cake-nightly",
-          "commit": "173f6b3d22fc59d58b491e1e25d618251a380392"
+          "commit": "2b867d9ceeb90590da58a615c2f7824d7108a25a"
         }
       ],
       "files": {
-        "Cargo.lock": "36bd009d59969b57e8ba6449a15c80de8bb8317f4c7751deb8fb75bbed36dbec",
-        "scheds/rust/scx_cake/Cargo.toml": "632d6c95c83eca68979218cdbf48e0dcdb8a436d63b68ad16813a603718c3962"
+        "Cargo.lock": "df05f6420c1a67e211808fef59fce023c409246529f29488a5e7a883ae59a7a7",
+        "scheds/rust/scx_cake/Cargo.toml": "8c793db12b3ae0f45bca035502334f6ec813c4088089a7efc3e29d317f074f38"
       },
       "absent_files": [],
       "patches": {
-        "0001-identify-experimental-build.patch": "aac67ff3e963f33cdce9618048c9aaf9f7fc6943e96b47efc5a64551260e620f"
+        "0001-identify-experimental-build.patch": "88abd9a9433af4b686b182ab1314618129d7bd830f35783ff8b6316c48d75577"
       }
     },
     {
@@ -364,15 +363,15 @@
         "src/core/latencyexperiment.h"
       ],
       "patches": {
-        "0001-core-latency-experiment-gate-and-policy.patch": "c4b755024993eb5d96602a3bc85afe2651d90ef934568a7aefbb47341bbdf85c",
-        "0002-utils-precisetimer-clamping-and-idle-syscalls.patch": "743a8ac4e9d6b7586f8dcbeff7d8334830218e961743355857d45ac11ac78daa",
-        "0003-core-renderloop-adaptive-timing-and-vrr-coalescing.patch": "e9d9ffd9ccd6da0ed704a8fc729f93ba8191a6656ae671bec4ab153d78bd197c",
-        "0004-telemetry-bounded-capture-and-input-probes.patch": "c6bc6a8da583fa485871b78afb7634992ee6d160d6ef554479a056604c0d458f",
-        "0005-drm-learned-commit-allowance.patch": "529f15cc0f7cfe4918856aaa6a0a03a3edf1e21ad8efc71af079d449413b767e",
-        "0006-drm-nvidia-output-lut.patch": "f37df971eb750a3ffb08bfee8af36b63008b8e7aa043187f45a8d3ff2ecde578",
-        "0007-compositor-linear-offload-with-cursor.patch": "1734bba3fa4b6139d68db6c96957f27bb7751630dd4f04365bf94da8c4a2954e",
-        "0008-drm-tearing-with-other-planes.patch": "5845fdb65164287a0bf0359e8cee2b1cef3d184edc7810ae157558af3880dad5",
-        "0009-wayland-early-buffer-apply.patch": "123fb0b3288ff97daafd61dbc5ad9d52908101b5bb957d234f408658bef729cc"
+        "0001-core-latency-experiment-gate-and-policy.patch": "6dd12ab830575c77586c2e8714138b9e5a1f40e618b4cf4324fa1e98aa1572cc",
+        "0002-utils-precisetimer-clamping-and-idle-syscalls.patch": "b4b1357ee16ec3306c35f87720a417d09fbd80a099c8de8643a56ea59c249be1",
+        "0003-core-renderloop-adaptive-timing-and-vrr-coalescing.patch": "879c4560dd7a1cf37450ee2c56415d8ccd4f3c30fd76a1aefae05a4fca64a452",
+        "0004-telemetry-bounded-capture-and-input-probes.patch": "4cd6a59107e1f6d70d34b454d67266869c0145a2d2d14cbb3e7b4170df3ec418",
+        "0005-drm-learned-commit-allowance.patch": "15ea8b156f4f6db6cb05b4cbed6f5b1ba37526e86ded520ee9ef23adbbb8a89d",
+        "0006-drm-nvidia-output-lut.patch": "064c041958baa14fbefd2315337a7557bb40627d9bc306df10b4463fd8758f8d",
+        "0007-compositor-linear-offload-with-cursor.patch": "26863b88906e0a66c1e5691617ad03468dc5a7ce6471d6f71f342c97d217b4ab",
+        "0008-drm-tearing-with-other-planes.patch": "cfb99a2824edd9ccfefb932a298d286449083d971cfd6a165aae67bc4a21bb91",
+        "0009-wayland-early-buffer-apply.patch": "148c5cfe617991c62d342c22769beec507863f9f52e33bb49d693881e42df487"
       }
     },
     {
@@ -415,12 +414,12 @@
     {
       "id": "wine-cachyos",
       "component": "wine",
-      "version": "11.0-dev-20261203",
-      "patch_set": "wine/cachyos-11.0-20261203",
+      "version": "11.0-dev-20261207",
+      "patch_set": "wine/cachyos-11.0-20261207",
       "status": "applies",
       "base": {
         "repository": "https://github.com/CachyOS/wine-cachyos",
-        "commit": "5495ac83216428a4eda73a1ecde5d5030b6db0ca",
+        "commit": "c7da0b130ec967f0a4a32c12b2ffa67f7f4a9eac",
         "branch": "cachyos_11.0_release/dev"
       },
       "tracking": [
@@ -428,7 +427,7 @@
           "kind": "git",
           "repository": "https://github.com/CachyOS/wine-cachyos",
           "ref": "refs/heads/cachyos_11.0_release/dev",
-          "commit": "5495ac83216428a4eda73a1ecde5d5030b6db0ca"
+          "commit": "c7da0b130ec967f0a4a32c12b2ffa67f7f4a9eac"
         }
       ],
       "files": {
@@ -454,14 +453,14 @@
       },
       "absent_files": [],
       "patches": {
-        "0001-server-Regenerate-protocol-files.patch": "c3c2f24ddbbf35110c24b143882fd88e189690305fdcb548802c7ee3e3357b58",
-        "0002-winewayland-Send-raw-mouse-motion-before-the-legacy-.patch": "5f203cfa382be0ca3cef30d18eec15e53aff47f3f7a4e3cfaf3f976160aa78c5",
-        "0003-server-Publish-the-number-of-background-raw-mouse-re.patch": "c764c4220532fcb97aa481f630e19b47494b40768bba7fad604c55b6008ad78d",
-        "0004-win32u-Deliver-raw-mouse-input-in-process-when-the-f.patch": "682b7819af7505ee031025436ea2147b1d355a705a4cb2f46d26d62dd19b038d",
-        "0005-winepipewire.drv-Pace-render-streams-by-the-graph.patch": "801ff0c518ebeac4b920e2ba838c5e68bff1b02044f5dffeb0b8c186fe194fd3",
-        "0006-sfnt2fon-Read-the-font-file-before-passing-it-to-Fre.patch": "23f3a4ff54e9980d77ff605751faaa2ce99331319f2cb914fb6ad1c498e4add3",
-        "0007-faudio-Use-a-short-device-period-for-shared-streams.patch": "b79c38719dd879ccab6975016dfc131d4cd876c419c4b766403fccb0d8fa8d9b",
-        "0008-configure-identify-experimental-build.patch": "d39cdc88e1a87ee9f115929f3d2e8d13797b78c385de358b64e0699550ca119c"
+        "0001-server-Regenerate-protocol-files.patch": "d8ba1434665fb1cdcb5012dea07c587968d04ca6906e0dd801f0b01f7cd1fede",
+        "0002-winewayland-Send-raw-mouse-motion-before-the-legacy-.patch": "9a66d0dcea76b439e5d1f7dc84716545d31805a11c4dc0c65b026db4f14abcf3",
+        "0003-server-Publish-the-number-of-background-raw-mouse-re.patch": "325ec6b7e564c1ba2613245166cbfa5fb19c44de53845090160cb61662c60b23",
+        "0004-win32u-Deliver-raw-mouse-input-in-process-when-the-f.patch": "493e235164d772c08effef61fa0aee177970ed6bb77d722db2486e5f153c48e2",
+        "0005-winepipewire.drv-Pace-render-streams-by-the-graph.patch": "e615a7505277302251568810502ccdf07c336f7de584ef0c0d9dad1fde8917a4",
+        "0006-sfnt2fon-Read-the-font-file-before-passing-it-to-Fre.patch": "7aadfb60f8082ccfbbb4e5df942b9db457974e35178f0e62794f9e5ff1260e7c",
+        "0007-faudio-Use-a-short-device-period-for-shared-streams.patch": "56cee3bfccfbe983e2542b58e171daf299d441c44fbbf6bfc8b6d079b0cadf14",
+        "0008-configure-identify-experimental-build.patch": "325cccb50d38492ad9ff52c69410678784a4227d612250bf90e8075b24fd357c"
       }
     },
     {

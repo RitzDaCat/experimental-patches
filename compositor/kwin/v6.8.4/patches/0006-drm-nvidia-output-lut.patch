@@ -1,4 +1,4 @@
-From 829236018461f77665b3385e7afdd75fc664ea32 Mon Sep 17 00:00:00 2001
+From e8dac791c9aacb4539ff0a4cbd302da9a395ba95 Mon Sep 17 00:00:00 2001
 From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
 Date: Thu, 3 Dec 2026 12:15:00 -0600
 Subject: [PATCH] backends/drm: add gated NVIDIA output LUT PQ encoding and
@@ -9,14 +9,6 @@ place of GAMMA_LUT for exact near-black PQ encoding, guarded behind
 [LatencyExperiment] NvidiaOutputLut / KWIN_NVIDIA_OUTPUT_LUT (with live
 fallback to uniform LUT and safe S31.32 divisor bounds). Retains
 focused CPU round-trip coverage for the inverse-sRGB linear segment.
----
- autotests/drm/mockDrmTest.cpp    |  88 +++++++++++++++++++
- autotests/test_colorspaces.cpp   |  18 ++++
- src/backends/drm/drm_colorop.cpp | 144 ++++++++++++++++++++++++++++++-
- src/backends/drm/drm_colorop.h   |  68 ++++++++++++++-
- src/backends/drm/drm_crtc.cpp    |  35 +++++++-
- src/backends/drm/drm_crtc.h      |   9 +-
- 6 files changed, 356 insertions(+), 6 deletions(-)
 
 diff --git a/autotests/drm/mockDrmTest.cpp b/autotests/drm/mockDrmTest.cpp
 index 74dbe80..0d0a71a 100644
@@ -534,3 +526,6 @@ index 45977ce..b5ba0c5 100644
       */
      DrmAbstractColorOp *legacyPreBlendPipeline = nullptr;
  
+-- 
+2.56.1
+

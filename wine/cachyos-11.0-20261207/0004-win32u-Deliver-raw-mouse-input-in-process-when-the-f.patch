@@ -1,7 +1,7 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From abb11b1fa09dc3265c4e29e26696fa193e63abb2 Mon Sep 17 00:00:00 2001
 From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
 Date: Sun, 8 Nov 2026 12:11:32 -0600
-Subject: [PATCH 4/8] win32u: Deliver raw mouse input in-process when the
+Subject: [PATCH] win32u: Deliver raw mouse input in-process when the
  foreground thread is the only receiver.
 
 When the foreground window belongs to this process, the thread that
@@ -1158,3 +1158,6 @@ index 31a0edb09b0a..bbcff1e5719f 100644
  /* scroll.c */
  extern void draw_nc_scrollbar( HWND hwnd, HDC hdc, BOOL draw_horizontal, BOOL draw_vertical );
  extern BOOL get_scroll_bar_info( HWND hwnd, LONG id, SCROLLBARINFO *info );
+-- 
+2.56.1
+

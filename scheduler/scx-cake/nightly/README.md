@@ -1,19 +1,19 @@
 # scx_cake nightly: experimental build identity
 
 This folder adds only the identity patch for the public `scx_cake-nightly`
-branch (`1.4.5`), so a build names itself experimental.
+branch (`1.4.6`), so a build names itself experimental.
 
 Base: branch `RitzDaCat/scx_cake-nightly` of
 [RitzDaCat/scx](https://github.com/RitzDaCat/scx), pinned at commit
-`173f6b3d22fc59d58b491e1e25d618251a380392` in `base.json`. That was the branch
-head on 2026-12-03. The helper checks the pinned Cargo manifest and lockfile
+`2b867d9ceeb90590da58a615c2f7824d7108a25a` in `base.json`. That was the branch
+head on 2026-12-07. The helper checks the pinned Cargo manifest and lockfile
 hashes; refresh the pin and the hashes when the branch moves.
 
 License: GPL-2.0-only, the same as `scx_cake`.
 
-This nightly reports Cake `1.4.5` (tracking post-1.4.3 scheduler work). The
+This nightly reports Cake `1.4.6` (tracking post-1.4.3 scheduler work). The
 Arch / CachyOS release source, Cake `1.4.3` in `scx-scheds 1.1.5`, has its own
-[identity series](../v1.4.3/). Both `1.4.3` and `nightly` (`1.4.5`) carry the
+[identity series](../v1.4.3/). Both `1.4.3` and `nightly` (`1.4.6`) carry the
 same kernel Patch 1 and Patch 4 consumers; neither consumes kernel Patch 2.
 
 ## One build, any kernel
@@ -42,7 +42,7 @@ scripts/apply.sh scheduler/scx-cake/nightly /path/to/scx --check
 scripts/apply.sh scheduler/scx-cake/nightly /path/to/scx
 cd /path/to/scx
 cargo build --locked --release -p scx_cake
-./target/release/scx_cake --version   # scx_cake 1.4.5-exp ...
+./target/release/scx_cake --version   # scx_cake 1.4.6-exp ...
 ```
 
 Default startup does not print `Native bitops` or `Kernel signals` in Cake
@@ -55,6 +55,7 @@ or `on` enables them).
 
 | Date | Check | Result |
 | --- | --- | --- |
+| 2026-12-07 | apply | applies with no fuzz to 2b867d9ceeb9; Cargo manifest and lockfile both report `1.4.6-exp`; not rebuilt or loaded |
 | 2026-12-03 | apply | applies with no fuzz to 173f6b3d22fc; Cargo manifest and lockfile both report `1.4.5-exp`; not rebuilt or loaded |
 | 2026-11-02 | apply, build | applies with no fuzz to ff4212ae14a3; the locked release build works and --version prints scx_cake 1.3.0-exp; not loaded |
 | 2026-10-22 | apply | applies with no fuzz to 4b6d2c4240a5; pristine hashes unchanged; not rebuilt or loaded |

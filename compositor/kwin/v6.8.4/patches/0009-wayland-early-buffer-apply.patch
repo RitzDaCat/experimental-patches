@@ -1,4 +1,4 @@
-From aeccd60c659963b115a1da45941991823d02fb95 Mon Sep 17 00:00:00 2001
+From 8473a8da7791c4c4726c435e7e27e0d7b6cb1979 Mon Sep 17 00:00:00 2001
 From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
 Date: Thu, 3 Dec 2026 12:15:00 -0600
 Subject: [PATCH] wayland: apply direct-scanout buffers before acquire fence
@@ -13,25 +13,6 @@ The DRM commit thread sleeps in ppoll() on the buffer fences and an
 eventfd instead of polling every 50 us, guarding against null bufferRef
 on released framebuffers, empty readiness fd sets, POLLERR/POLLHUP/POLLNVAL
 spins, and cursor-demoted tearing transitions.
----
- autotests/drm/mockDrmTest.cpp                |  90 ++++++++
- src/backends/drm/drm_buffer.cpp              |  71 +++++-
- src/backends/drm/drm_buffer.h                |  19 ++
- src/backends/drm/drm_commit.cpp              |  34 ++-
- src/backends/drm/drm_commit.h                |  18 +-
- src/backends/drm/drm_commit_thread.cpp       | 228 +++++++++++++++----
- src/backends/drm/drm_commit_thread.h         |  24 ++
- src/backends/drm/drm_egl_layer.cpp           |   3 +
- src/backends/drm/drm_virtual_egl_layer.cpp   |   3 +
- src/backends/wayland/wayland_egl_backend.cpp |   3 +
- src/scene/surfaceitem_wayland.cpp            |  50 +++-
- src/scene/surfaceitem_wayland.h              |   1 +
- src/wayland/surface.cpp                      |  48 +++-
- src/wayland/surface.h                        |  18 ++
- src/wayland/surface_p.h                      |   8 +-
- src/wayland/transaction.cpp                  |  34 ++-
- src/wayland/transaction.h                    |   1 +
- 17 files changed, 583 insertions(+), 70 deletions(-)
 
 diff --git a/autotests/drm/mockDrmTest.cpp b/autotests/drm/mockDrmTest.cpp
 index 535ab1a..5c867c7 100644
@@ -406,7 +387,7 @@ index 12367e3..bb2bfcc 100644
  
      /**
 diff --git a/src/backends/drm/drm_commit_thread.cpp b/src/backends/drm/drm_commit_thread.cpp
-index 1ea08a7..3048486 100644
+index 1ea08a7..4139abb 100644
 --- a/src/backends/drm/drm_commit_thread.cpp
 +++ b/src/backends/drm/drm_commit_thread.cpp
 @@ -8,15 +8,21 @@
@@ -619,12 +600,19 @@ index 1ea08a7..3048486 100644
              m_ping = true;
              m_pong.notify_all();
          }
-@@ -425,9 +457,10 @@ void DrmCommitThread::addCommit(std::unique_ptr<DrmAtomicCommit> &&commit)
-         m_oldestQueuedAt = std::chrono::steady_clock::now();
+@@ -420,14 +452,15 @@ DrmCommitThread::~DrmCommitThread()
+ 
+ void DrmCommitThread::addCommit(std::unique_ptr<DrmAtomicCommit> &&commit)
+ {
++    const auto now = std::chrono::steady_clock::now();
+     std::unique_lock lock(m_mutex);
+     if (s_latencyCaptureEnabled && m_commits.empty()) {
+-        m_oldestQueuedAt = std::chrono::steady_clock::now();
++        m_oldestQueuedAt = now;
      }
      m_commits.push_back(std::move(commit));
+-    const auto now = std::chrono::steady_clock::now();
 +    m_commitGeneration++;
-     const auto now = std::chrono::steady_clock::now();
      TimePoint newTarget;
 -    if (m_tearing) {
 +    if (m_tearing || m_commits.back()->isTearing()) {
@@ -874,6 +862,251 @@ index a5d3c17..f533e95 100644
      m_scanoutBuffer = buffer;
      return true;
  }
+diff --git a/src/backends/libinput/connection.cpp b/src/backends/libinput/connection.cpp
+index 929ad58..3a59131 100644
+--- a/src/backends/libinput/connection.cpp
++++ b/src/backends/libinput/connection.cpp
+@@ -18,6 +18,8 @@
+ #include "core/output.h"
+ #include "core/outputbackend.h"
+ #include "main.h"
++#include "wayland/display.h"
++#include "wayland_server.h"
+ #include "window.h"
+ #include "workspace.h"
+ #endif
+@@ -270,11 +272,12 @@ void Connection::handleEvent()
+     if (sampleProducerTiming) {
+         m_inputTelemetryProducerSampleCountdown = m_inputTelemetrySampleDivisor;
+     }
+-    const auto waitStart = sampleProducerTiming ? std::chrono::steady_clock::now().time_since_epoch() : std::chrono::nanoseconds::zero();
+-    QMutexLocker locker(&m_mutex);
+-    const auto lockAcquired = sampleProducerTiming ? std::chrono::steady_clock::now().time_since_epoch() : std::chrono::nanoseconds::zero();
+-    const bool wasEmpty = m_eventQueue.empty();
+-    uint64_t eventsQueued = 0;
++
++    // Drain evdev/libinput into a local batch without holding m_mutex so the
++    // main thread never stalls on kernel read() syscalls and vice versa.
++    std::deque<std::unique_ptr<Event>> localBatch;
++    uint64_t localQueuedSamples = 0;
++    uint64_t localMotionsQueued = 0;
+     do {
+         m_input->dispatch();
+         std::unique_ptr<Event> event = m_input->event();
+@@ -282,34 +285,54 @@ void Connection::handleEvent()
+             break;
+         }
+         if (m_inputTelemetryEnabled) {
+-            eventsQueued++;
+             const bool periodicSample = --m_inputTelemetryEventSampleCountdown == 0;
+             if (periodicSample) {
+                 m_inputTelemetryEventSampleCountdown = m_inputTelemetrySampleDivisor;
+             }
+             if (periodicSample || inputTelemetryAlwaysSamples(event->type())) {
+                 event->setInputTelemetryQueuedTimestamp(std::chrono::steady_clock::now().time_since_epoch());
+-                m_inputTelemetryQueuedSamples++;
++                localQueuedSamples++;
+             }
+             if (event->type() == LIBINPUT_EVENT_POINTER_MOTION || event->type() == LIBINPUT_EVENT_POINTER_MOTION_ABSOLUTE) {
+-                m_inputTelemetryWindow.motionsQueued++;
++                localMotionsQueued++;
+             }
+         }
+-        m_eventQueue.push_back(std::move(event));
++        localBatch.push_back(std::move(event));
+     } while (true);
+-    if (wasEmpty && !m_eventQueue.empty()) {
+-        Q_EMIT eventsRead();
+-    }
+-    if (m_inputTelemetryEnabled) {
+-        m_inputTelemetryWindow.producerBatches++;
+-        m_inputTelemetryWindow.eventsQueued += eventsQueued;
+-        m_inputTelemetryWindow.maxQueueDepth = std::max<uint64_t>(m_inputTelemetryWindow.maxQueueDepth, m_eventQueue.size());
+-        if (sampleProducerTiming) {
+-            const auto lockReleased = std::chrono::steady_clock::now().time_since_epoch();
+-            recordInputTelemetryDuration(m_inputTelemetryWindow.producerWait, lockAcquired - waitStart);
+-            recordInputTelemetryDuration(m_inputTelemetryWindow.producerHold, lockReleased - lockAcquired);
++
++    const uint64_t eventsQueued = localBatch.size();
++    bool emitEventsRead = false;
++    {
++        const auto waitStart = sampleProducerTiming ? std::chrono::steady_clock::now().time_since_epoch() : std::chrono::nanoseconds::zero();
++        QMutexLocker locker(&m_mutex);
++        const auto lockAcquired = sampleProducerTiming ? std::chrono::steady_clock::now().time_since_epoch() : std::chrono::nanoseconds::zero();
++        const bool wasEmpty = m_eventQueue.empty();
++        if (!localBatch.empty()) {
++            if (wasEmpty) {
++                m_eventQueue.swap(localBatch);
++            } else {
++                for (auto &event : localBatch) {
++                    m_eventQueue.push_back(std::move(event));
++                }
++            }
++            emitEventsRead = wasEmpty;
++        }
++        if (m_inputTelemetryEnabled) {
++            m_inputTelemetryQueuedSamples += localQueuedSamples;
++            m_inputTelemetryWindow.motionsQueued += localMotionsQueued;
++            m_inputTelemetryWindow.producerBatches++;
++            m_inputTelemetryWindow.eventsQueued += eventsQueued;
++            m_inputTelemetryWindow.maxQueueDepth = std::max<uint64_t>(m_inputTelemetryWindow.maxQueueDepth, m_eventQueue.size());
++            if (sampleProducerTiming) {
++                const auto lockReleased = std::chrono::steady_clock::now().time_since_epoch();
++                recordInputTelemetryDuration(m_inputTelemetryWindow.producerWait, lockAcquired - waitStart);
++                recordInputTelemetryDuration(m_inputTelemetryWindow.producerHold, lockReleased - lockAcquired);
++            }
+         }
+     }
++    if (emitEventsRead) {
++        Q_EMIT eventsRead();
++    }
+ }
+ 
+ #ifndef KWIN_BUILD_TESTING
+@@ -392,26 +415,46 @@ void Connection::processEvents()
+         m_inputTelemetryConsumerSampleCountdown = m_inputTelemetrySampleDivisor;
+     }
+     const auto waitStart = sampleConsumerTiming ? std::chrono::steady_clock::now().time_since_epoch() : std::chrono::nanoseconds::zero();
+-    QMutexLocker locker(&m_mutex);
+-    auto lockAcquired = sampleConsumerTiming ? std::chrono::steady_clock::now().time_since_epoch() : std::chrono::nanoseconds::zero();
+-    if (m_inputTelemetryEnabled) {
+-        m_inputTelemetryWindow.consumerBatches++;
+-        m_inputTelemetryWindow.eventsProcessed += m_eventQueue.size();
+-        m_inputTelemetryWindow.maxQueueDepth = std::max<uint64_t>(m_inputTelemetryWindow.maxQueueDepth, m_eventQueue.size());
+-        if (m_inputTelemetryQueuedSamples != 0) {
+-            if (lockAcquired == std::chrono::nanoseconds::zero()) {
+-                lockAcquired = std::chrono::steady_clock::now().time_since_epoch();
++
++    // Swap out the shared queue under m_mutex in O(1) and release the lock
++    // immediately so the libinput reader thread never blocks behind Wayland or
++    // cursor signal dispatch.
++    std::deque<std::unique_ptr<Event>> localQueue;
++    std::chrono::nanoseconds lockAcquired = std::chrono::nanoseconds::zero();
++    std::chrono::nanoseconds lockReleased = std::chrono::nanoseconds::zero();
++    {
++        QMutexLocker locker(&m_mutex);
++        lockAcquired = sampleConsumerTiming ? std::chrono::steady_clock::now().time_since_epoch() : std::chrono::nanoseconds::zero();
++        localQueue.swap(m_eventQueue);
++        if (m_inputTelemetryEnabled) {
++            m_inputTelemetryWindow.consumerBatches++;
++            m_inputTelemetryWindow.eventsProcessed += localQueue.size();
++            m_inputTelemetryWindow.maxQueueDepth = std::max<uint64_t>(m_inputTelemetryWindow.maxQueueDepth, localQueue.size());
++            if (m_inputTelemetryQueuedSamples != 0) {
++                if (lockAcquired == std::chrono::nanoseconds::zero()) {
++                    lockAcquired = std::chrono::steady_clock::now().time_since_epoch();
++                }
++                for (const auto &event : localQueue) {
++                    recordInputTelemetryEvent(event.get(), lockAcquired);
++                }
++                m_inputTelemetryQueuedSamples = 0;
+             }
+-            for (const auto &event : m_eventQueue) {
+-                recordInputTelemetryEvent(event.get(), lockAcquired);
++            if (sampleConsumerTiming) {
++                lockReleased = std::chrono::steady_clock::now().time_since_epoch();
+             }
+-            m_inputTelemetryQueuedSamples = 0;
+         }
+     }
+-    while (m_eventQueue.size() != 0) {
+-        std::unique_ptr<Event> event = std::move(m_eventQueue.front());
+-        m_eventQueue.pop_front();
+-        switch (event->type()) {
++
++    uint64_t motionsCoalesced = 0;
++    bool dispatchedClientInput = false;
++    while (!localQueue.empty()) {
++        std::unique_ptr<Event> event = std::move(localQueue.front());
++        localQueue.pop_front();
++        const auto eventType = event->type();
++        if (eventType != LIBINPUT_EVENT_DEVICE_ADDED && eventType != LIBINPUT_EVENT_DEVICE_REMOVED) {
++            dispatchedClientInput = true;
++        }
++        switch (eventType) {
+         case LIBINPUT_EVENT_DEVICE_ADDED: {
+             addDevice(event->nativeDevice());
+             break;
+@@ -504,20 +547,15 @@ void Connection::processEvents()
+             auto delta = pe->delta();
+             auto deltaNonAccel = pe->deltaUnaccelerated();
+             auto latestTime = pe->time();
+-            auto it = m_eventQueue.begin();
+-            while (it != m_eventQueue.end()) {
+-                if ((*it)->type() == LIBINPUT_EVENT_POINTER_MOTION) {
+-                    if (m_inputTelemetryEnabled) {
+-                        m_inputTelemetryWindow.motionsCoalesced++;
+-                    }
+-                    std::unique_ptr<PointerEvent> p{static_cast<PointerEvent *>(it->release())};
+-                    delta += p->delta();
+-                    deltaNonAccel += p->deltaUnaccelerated();
+-                    latestTime = p->time();
+-                    it = m_eventQueue.erase(it);
+-                } else {
+-                    break;
++            while (!localQueue.empty() && localQueue.front()->type() == LIBINPUT_EVENT_POINTER_MOTION) {
++                if (m_inputTelemetryEnabled) {
++                    motionsCoalesced++;
+                 }
++                std::unique_ptr<PointerEvent> p{static_cast<PointerEvent *>(localQueue.front().release())};
++                delta += p->delta();
++                deltaNonAccel += p->deltaUnaccelerated();
++                latestTime = p->time();
++                localQueue.pop_front();
+             }
+             Q_EMIT pe->device()->pointerMotion(delta, deltaNonAccel, latestTime, pe->device());
+             Q_EMIT pe->device()->pointerFrame(pe->device());
+@@ -749,23 +787,35 @@ void Connection::processEvents()
+         }
+     }
+ 
+-    std::optional<InputTelemetryWindow> completedWindow;
+-    std::chrono::nanoseconds completedWindowDuration = std::chrono::nanoseconds::zero();
+-    const auto lockReleased = sampleConsumerTiming ? std::chrono::steady_clock::now().time_since_epoch() : std::chrono::nanoseconds::zero();
+-    if (sampleConsumerTiming) {
+-        recordInputTelemetryDuration(m_inputTelemetryWindow.consumerWait, lockAcquired - waitStart);
+-        recordInputTelemetryDuration(m_inputTelemetryWindow.consumerHold, lockReleased - lockAcquired);
+-
+-        completedWindowDuration = lockReleased - m_inputTelemetryWindowStart;
+-        if (completedWindowDuration >= m_inputTelemetryInterval) {
+-            completedWindow = m_inputTelemetryWindow;
+-            m_inputTelemetryWindow = InputTelemetryWindow{};
+-            m_inputTelemetryWindowStart = lockReleased;
+-        }
++#ifndef KWIN_BUILD_TESTING
++    if (dispatchedClientInput
++        && (LatencyExperiment::schedulerMarginMode() != 0 || LatencyExperiment::renderBudgetMode() != 0 || LatencyExperiment::earlyBufferApply())
++        && waylandServer() && waylandServer()->display()) {
++        waylandServer()->display()->flush();
+     }
+-    locker.unlock();
+-    if (completedWindow) {
+-        writeInputTelemetry(*completedWindow, lockReleased, completedWindowDuration);
++#endif
++
++    if (m_inputTelemetryEnabled && (motionsCoalesced != 0 || sampleConsumerTiming)) {
++        std::optional<InputTelemetryWindow> completedWindow;
++        std::chrono::nanoseconds completedWindowDuration = std::chrono::nanoseconds::zero();
++        {
++            QMutexLocker locker(&m_mutex);
++            m_inputTelemetryWindow.motionsCoalesced += motionsCoalesced;
++            if (sampleConsumerTiming) {
++                recordInputTelemetryDuration(m_inputTelemetryWindow.consumerWait, lockAcquired - waitStart);
++                recordInputTelemetryDuration(m_inputTelemetryWindow.consumerHold, lockReleased - lockAcquired);
++
++                completedWindowDuration = lockReleased - m_inputTelemetryWindowStart;
++                if (completedWindowDuration >= m_inputTelemetryInterval) {
++                    completedWindow = m_inputTelemetryWindow;
++                    m_inputTelemetryWindow = InputTelemetryWindow{};
++                    m_inputTelemetryWindowStart = lockReleased;
++                }
++            }
++        }
++        if (completedWindow) {
++            writeInputTelemetry(*completedWindow, lockReleased, completedWindowDuration);
++        }
+     }
+ }
+ 
 diff --git a/src/backends/wayland/wayland_egl_backend.cpp b/src/backends/wayland/wayland_egl_backend.cpp
 index c47d685..9344f4c 100644
 --- a/src/backends/wayland/wayland_egl_backend.cpp
@@ -1178,7 +1411,7 @@ index a7f8b87..6d1a0cb 100644
  
      struct
 diff --git a/src/wayland/transaction.cpp b/src/wayland/transaction.cpp
-index 2375e34..b1c77f4 100644
+index 2375e34..e4af4b2 100644
 --- a/src/wayland/transaction.cpp
 +++ b/src/wayland/transaction.cpp
 @@ -5,6 +5,7 @@
@@ -1189,7 +1422,47 @@ index 2375e34..b1c77f4 100644
  #include "core/syncobjtimeline.h"
  #include "utils/filedescriptor.h"
  #include "wayland/clientconnection.h"
-@@ -212,9 +213,12 @@ void Transaction::commit()
+@@ -140,22 +141,24 @@ static SurfaceInterface *mainSurface(SurfaceInterface *surface)
+ void Transaction::apply(std::chrono::steady_clock::time_point targetTimestamp)
+ {
+     // Sort surfaces so descendants come first, then their ancestors.
+-    std::sort(m_entries.begin(), m_entries.end(), [](const TransactionEntry &a, const TransactionEntry &b) {
+-        if (!a.surface) {
+-            return false;
+-        }
+-        if (!b.surface) {
+-            return true;
+-        }
++    if (m_entries.size() > 1) {
++        std::sort(m_entries.begin(), m_entries.end(), [](const TransactionEntry &a, const TransactionEntry &b) {
++            if (!a.surface) {
++                return false;
++            }
++            if (!b.surface) {
++                return true;
++            }
+ 
+-        if (isAncestor(a.surface, b.surface)) {
+-            return true;
+-        }
+-        if (isAncestor(b.surface, a.surface)) {
+-            return false;
+-        }
+-        return mainSurface(a.surface) < mainSurface(b.surface);
+-    });
++            if (isAncestor(a.surface, b.surface)) {
++                return true;
++            }
++            if (isAncestor(b.surface, a.surface)) {
++                return false;
++            }
++            return mainSurface(a.surface) < mainSurface(b.surface);
++        });
++    }
+ 
+     for (TransactionEntry &entry : m_entries) {
+         if (!entry.isDiscarded()) {
+@@ -212,9 +215,12 @@ void Transaction::commit()
          }
  
          if ((entry.state->committed & SurfaceState::Field::Buffer) && entry.state->buffer) {
@@ -1204,7 +1477,7 @@ index 2375e34..b1c77f4 100644
              } else {
                  watchDmaBuf(&entry);
              }
-@@ -238,6 +242,32 @@ void Transaction::commit()
+@@ -238,6 +244,32 @@ void Transaction::commit()
      tryApply(std::chrono::steady_clock::now());
  }
  
@@ -1249,3 +1522,6 @@ index b7c384f..329c83d 100644
      void watchDmaBuf(TransactionEntry *entry);
  
      std::vector<TransactionEntry> m_entries;
+-- 
+2.56.1
+

@@ -18,6 +18,8 @@
 #include "core/output.h"
 #include "core/outputbackend.h"
 #include "main.h"
+#include "wayland/display.h"
+#include "wayland_server.h"
 #include "window.h"
 #include "workspace.h"
 #endif
@@ -270,11 +272,12 @@ void Connection::handleEvent()
     if (sampleProducerTiming) {
         m_inputTelemetryProducerSampleCountdown = m_inputTelemetrySampleDivisor;
     }
-    const auto waitStart = sampleProducerTiming ? std::chrono::steady_clock::now().time_since_epoch() : std::chrono::nanoseconds::zero();
-    QMutexLocker locker(&m_mutex);
-    const auto lockAcquired = sampleProducerTiming ? std::chrono::steady_clock::now().time_since_epoch() : std::chrono::nanoseconds::zero();
-    const bool wasEmpty = m_eventQueue.empty();
-    uint64_t eventsQueued = 0;
+
+    // Drain evdev/libinput into a local batch without holding m_mutex so the
+    // main thread never stalls on kernel read() syscalls and vice versa.
+    std::deque<std::unique_ptr<Event>> localBatch;
+    uint64_t localQueuedSamples = 0;
+    uint64_t localMotionsQueued = 0;
     do {
         m_input->dispatch();
         std::unique_ptr<Event> event = m_input->event();
@@ -282,33 +285,53 @@ void Connection::handleEvent()
             break;
         }
         if (m_inputTelemetryEnabled) {
-            eventsQueued++;
             const bool periodicSample = --m_inputTelemetryEventSampleCountdown == 0;
             if (periodicSample) {
                 m_inputTelemetryEventSampleCountdown = m_inputTelemetrySampleDivisor;
             }
             if (periodicSample || inputTelemetryAlwaysSamples(event->type())) {
                 event->setInputTelemetryQueuedTimestamp(std::chrono::steady_clock::now().time_since_epoch());
-                m_inputTelemetryQueuedSamples++;
+                localQueuedSamples++;
             }
             if (event->type() == LIBINPUT_EVENT_POINTER_MOTION || event->type() == LIBINPUT_EVENT_POINTER_MOTION_ABSOLUTE) {
-                m_inputTelemetryWindow.motionsQueued++;
+                localMotionsQueued++;
             }
         }
-        m_eventQueue.push_back(std::move(event));
+        localBatch.push_back(std::move(event));
     } while (true);
-    if (wasEmpty && !m_eventQueue.empty()) {
-        Q_EMIT eventsRead();
-    }
-    if (m_inputTelemetryEnabled) {
-        m_inputTelemetryWindow.producerBatches++;
-        m_inputTelemetryWindow.eventsQueued += eventsQueued;
-        m_inputTelemetryWindow.maxQueueDepth = std::max<uint64_t>(m_inputTelemetryWindow.maxQueueDepth, m_eventQueue.size());
-        if (sampleProducerTiming) {
-            const auto lockReleased = std::chrono::steady_clock::now().time_since_epoch();
-            recordInputTelemetryDuration(m_inputTelemetryWindow.producerWait, lockAcquired - waitStart);
-            recordInputTelemetryDuration(m_inputTelemetryWindow.producerHold, lockReleased - lockAcquired);
+
+    const uint64_t eventsQueued = localBatch.size();
+    bool emitEventsRead = false;
+    {
+        const auto waitStart = sampleProducerTiming ? std::chrono::steady_clock::now().time_since_epoch() : std::chrono::nanoseconds::zero();
+        QMutexLocker locker(&m_mutex);
+        const auto lockAcquired = sampleProducerTiming ? std::chrono::steady_clock::now().time_since_epoch() : std::chrono::nanoseconds::zero();
+        const bool wasEmpty = m_eventQueue.empty();
+        if (!localBatch.empty()) {
+            if (wasEmpty) {
+                m_eventQueue.swap(localBatch);
+            } else {
+                for (auto &event : localBatch) {
+                    m_eventQueue.push_back(std::move(event));
+                }
+            }
+            emitEventsRead = wasEmpty;
         }
+        if (m_inputTelemetryEnabled) {
+            m_inputTelemetryQueuedSamples += localQueuedSamples;
+            m_inputTelemetryWindow.motionsQueued += localMotionsQueued;
+            m_inputTelemetryWindow.producerBatches++;
+            m_inputTelemetryWindow.eventsQueued += eventsQueued;
+            m_inputTelemetryWindow.maxQueueDepth = std::max<uint64_t>(m_inputTelemetryWindow.maxQueueDepth, m_eventQueue.size());
+            if (sampleProducerTiming) {
+                const auto lockReleased = std::chrono::steady_clock::now().time_since_epoch();
+                recordInputTelemetryDuration(m_inputTelemetryWindow.producerWait, lockAcquired - waitStart);
+                recordInputTelemetryDuration(m_inputTelemetryWindow.producerHold, lockReleased - lockAcquired);
+            }
+        }
+    }
+    if (emitEventsRead) {
+        Q_EMIT eventsRead();
     }
 }
 
@@ -392,26 +415,46 @@ void Connection::processEvents()
         m_inputTelemetryConsumerSampleCountdown = m_inputTelemetrySampleDivisor;
     }
     const auto waitStart = sampleConsumerTiming ? std::chrono::steady_clock::now().time_since_epoch() : std::chrono::nanoseconds::zero();
-    QMutexLocker locker(&m_mutex);
-    auto lockAcquired = sampleConsumerTiming ? std::chrono::steady_clock::now().time_since_epoch() : std::chrono::nanoseconds::zero();
-    if (m_inputTelemetryEnabled) {
-        m_inputTelemetryWindow.consumerBatches++;
-        m_inputTelemetryWindow.eventsProcessed += m_eventQueue.size();
-        m_inputTelemetryWindow.maxQueueDepth = std::max<uint64_t>(m_inputTelemetryWindow.maxQueueDepth, m_eventQueue.size());
-        if (m_inputTelemetryQueuedSamples != 0) {
-            if (lockAcquired == std::chrono::nanoseconds::zero()) {
-                lockAcquired = std::chrono::steady_clock::now().time_since_epoch();
+
+    // Swap out the shared queue under m_mutex in O(1) and release the lock
+    // immediately so the libinput reader thread never blocks behind Wayland or
+    // cursor signal dispatch.
+    std::deque<std::unique_ptr<Event>> localQueue;
+    std::chrono::nanoseconds lockAcquired = std::chrono::nanoseconds::zero();
+    std::chrono::nanoseconds lockReleased = std::chrono::nanoseconds::zero();
+    {
+        QMutexLocker locker(&m_mutex);
+        lockAcquired = sampleConsumerTiming ? std::chrono::steady_clock::now().time_since_epoch() : std::chrono::nanoseconds::zero();
+        localQueue.swap(m_eventQueue);
+        if (m_inputTelemetryEnabled) {
+            m_inputTelemetryWindow.consumerBatches++;
+            m_inputTelemetryWindow.eventsProcessed += localQueue.size();
+            m_inputTelemetryWindow.maxQueueDepth = std::max<uint64_t>(m_inputTelemetryWindow.maxQueueDepth, localQueue.size());
+            if (m_inputTelemetryQueuedSamples != 0) {
+                if (lockAcquired == std::chrono::nanoseconds::zero()) {
+                    lockAcquired = std::chrono::steady_clock::now().time_since_epoch();
+                }
+                for (const auto &event : localQueue) {
+                    recordInputTelemetryEvent(event.get(), lockAcquired);
+                }
+                m_inputTelemetryQueuedSamples = 0;
             }
-            for (const auto &event : m_eventQueue) {
-                recordInputTelemetryEvent(event.get(), lockAcquired);
+            if (sampleConsumerTiming) {
+                lockReleased = std::chrono::steady_clock::now().time_since_epoch();
             }
-            m_inputTelemetryQueuedSamples = 0;
         }
     }
-    while (m_eventQueue.size() != 0) {
-        std::unique_ptr<Event> event = std::move(m_eventQueue.front());
-        m_eventQueue.pop_front();
-        switch (event->type()) {
+
+    uint64_t motionsCoalesced = 0;
+    bool dispatchedClientInput = false;
+    while (!localQueue.empty()) {
+        std::unique_ptr<Event> event = std::move(localQueue.front());
+        localQueue.pop_front();
+        const auto eventType = event->type();
+        if (eventType != LIBINPUT_EVENT_DEVICE_ADDED && eventType != LIBINPUT_EVENT_DEVICE_REMOVED) {
+            dispatchedClientInput = true;
+        }
+        switch (eventType) {
         case LIBINPUT_EVENT_DEVICE_ADDED: {
             addDevice(event->nativeDevice());
             break;
@@ -504,20 +547,15 @@ void Connection::processEvents()
             auto delta = pe->delta();
             auto deltaNonAccel = pe->deltaUnaccelerated();
             auto latestTime = pe->time();
-            auto it = m_eventQueue.begin();
-            while (it != m_eventQueue.end()) {
-                if ((*it)->type() == LIBINPUT_EVENT_POINTER_MOTION) {
-                    if (m_inputTelemetryEnabled) {
-                        m_inputTelemetryWindow.motionsCoalesced++;
-                    }
-                    std::unique_ptr<PointerEvent> p{static_cast<PointerEvent *>(it->release())};
-                    delta += p->delta();
-                    deltaNonAccel += p->deltaUnaccelerated();
-                    latestTime = p->time();
-                    it = m_eventQueue.erase(it);
-                } else {
-                    break;
+            while (!localQueue.empty() && localQueue.front()->type() == LIBINPUT_EVENT_POINTER_MOTION) {
+                if (m_inputTelemetryEnabled) {
+                    motionsCoalesced++;
                 }
+                std::unique_ptr<PointerEvent> p{static_cast<PointerEvent *>(localQueue.front().release())};
+                delta += p->delta();
+                deltaNonAccel += p->deltaUnaccelerated();
+                latestTime = p->time();
+                localQueue.pop_front();
             }
             Q_EMIT pe->device()->pointerMotion(delta, deltaNonAccel, latestTime, pe->device());
             Q_EMIT pe->device()->pointerFrame(pe->device());
@@ -749,23 +787,35 @@ void Connection::processEvents()
         }
     }
 
-    std::optional<InputTelemetryWindow> completedWindow;
-    std::chrono::nanoseconds completedWindowDuration = std::chrono::nanoseconds::zero();
-    const auto lockReleased = sampleConsumerTiming ? std::chrono::steady_clock::now().time_since_epoch() : std::chrono::nanoseconds::zero();
-    if (sampleConsumerTiming) {
-        recordInputTelemetryDuration(m_inputTelemetryWindow.consumerWait, lockAcquired - waitStart);
-        recordInputTelemetryDuration(m_inputTelemetryWindow.consumerHold, lockReleased - lockAcquired);
-
-        completedWindowDuration = lockReleased - m_inputTelemetryWindowStart;
-        if (completedWindowDuration >= m_inputTelemetryInterval) {
-            completedWindow = m_inputTelemetryWindow;
-            m_inputTelemetryWindow = InputTelemetryWindow{};
-            m_inputTelemetryWindowStart = lockReleased;
-        }
+#ifndef KWIN_BUILD_TESTING
+    if (dispatchedClientInput
+        && (LatencyExperiment::schedulerMarginMode() != 0 || LatencyExperiment::renderBudgetMode() != 0 || LatencyExperiment::earlyBufferApply())
+        && waylandServer() && waylandServer()->display()) {
+        waylandServer()->display()->flush();
     }
-    locker.unlock();
-    if (completedWindow) {
-        writeInputTelemetry(*completedWindow, lockReleased, completedWindowDuration);
+#endif
+
+    if (m_inputTelemetryEnabled && (motionsCoalesced != 0 || sampleConsumerTiming)) {
+        std::optional<InputTelemetryWindow> completedWindow;
+        std::chrono::nanoseconds completedWindowDuration = std::chrono::nanoseconds::zero();
+        {
+            QMutexLocker locker(&m_mutex);
+            m_inputTelemetryWindow.motionsCoalesced += motionsCoalesced;
+            if (sampleConsumerTiming) {
+                recordInputTelemetryDuration(m_inputTelemetryWindow.consumerWait, lockAcquired - waitStart);
+                recordInputTelemetryDuration(m_inputTelemetryWindow.consumerHold, lockReleased - lockAcquired);
+
+                completedWindowDuration = lockReleased - m_inputTelemetryWindowStart;
+                if (completedWindowDuration >= m_inputTelemetryInterval) {
+                    completedWindow = m_inputTelemetryWindow;
+                    m_inputTelemetryWindow = InputTelemetryWindow{};
+                    m_inputTelemetryWindowStart = lockReleased;
+                }
+            }
+        }
+        if (completedWindow) {
+            writeInputTelemetry(*completedWindow, lockReleased, completedWindowDuration);
+        }
     }
 }
 

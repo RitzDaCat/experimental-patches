@@ -1,7 +1,7 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 8f7ccb12a67675ae3a0c01807a68cd7dfa803d01 Mon Sep 17 00:00:00 2001
 From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
 Date: Thu, 22 Oct 2026 13:37:00 -0500
-Subject: [PATCH 3/5] sched_ext: add direct DSQ index
+Subject: [PATCH] sched_ext: add direct DSQ index
 
 Port of the experimental-patches kernel feature series.
 Upstream already includes the typed DSQ hash compare; add only the direct index and its lifecycle.
@@ -12,7 +12,7 @@ No performance or boot result is implied by this source port.
  2 files changed, 54 insertions(+), 6 deletions(-)
 
 diff --git a/kernel/sched/ext/ext.c b/kernel/sched/ext/ext.c
-index a3cf580b0333..0ab95e82b05b 100644
+index 6e1ce8681352..d89a752faa4c 100644
 --- a/kernel/sched/ext/ext.c
 +++ b/kernel/sched/ext/ext.c
 @@ -8,6 +8,7 @@
@@ -76,7 +76,7 @@ index a3cf580b0333..0ab95e82b05b 100644
  static const struct sched_class *scx_setscheduler_class(struct task_struct *p)
  {
  	if (p->sched_class == &stop_sched_class)
-@@ -6077,9 +6097,14 @@ static void destroy_dsq(struct scx_sched *sch, u64 dsq_id)
+@@ -6102,9 +6122,14 @@ static void destroy_dsq(struct scx_sched *sch, u64 dsq_id)
  		goto out_unlock_dsq;
  	}
  
@@ -94,7 +94,7 @@ index a3cf580b0333..0ab95e82b05b 100644
  
  	/*
  	 * Mark dead by invalidating ->id to prevent scx_dispatch_enqueue() from
-@@ -6340,6 +6365,7 @@ static void scx_sched_free_rcu_work(struct work_struct *work)
+@@ -6365,6 +6390,7 @@ static void scx_sched_free_rcu_work(struct work_struct *work)
  	rhashtable_walk_exit(&rht_iter);
  
  	rhashtable_free_and_destroy(&sch->dsq_hash, NULL, NULL);
@@ -102,7 +102,7 @@ index a3cf580b0333..0ab95e82b05b 100644
  	free_exit_info(sch->exit_info);
  	scx_free_kern_arena_objs(sch);
  	scx_arena_pool_destroy(sch);
-@@ -6423,6 +6449,15 @@ static ssize_t scx_attr_ops_show(struct kobject *kobj,
+@@ -6448,6 +6474,15 @@ static ssize_t scx_attr_ops_show(struct kobject *kobj,
  }
  SCX_ATTR(ops);
  
@@ -118,7 +118,7 @@ index a3cf580b0333..0ab95e82b05b 100644
  #define scx_attr_event_show(buf, at, events, kind) ({				\
  	sysfs_emit_at(buf, at, "%s %llu\n", #kind, (events)->kind);		\
  })
-@@ -6487,6 +6522,7 @@ SCX_ATTR(caps);
+@@ -6512,6 +6547,7 @@ SCX_ATTR(caps);
  
  static struct attribute *scx_sched_attrs[] = {
  	&scx_attr_ops.attr,
@@ -126,7 +126,7 @@ index a3cf580b0333..0ab95e82b05b 100644
  	&scx_attr_events.attr,
  #ifdef CONFIG_EXT_SUB_SCHED
  	&scx_attr_caps.attr,
-@@ -8380,6 +8416,11 @@ struct scx_sched *scx_alloc_and_add_sched(struct scx_enable_cmd *cmd,
+@@ -8405,6 +8441,11 @@ struct scx_sched *scx_alloc_and_add_sched(struct scx_enable_cmd *cmd,
  	if (ret < 0)
  		goto err_free_ei;
  
@@ -138,7 +138,7 @@ index a3cf580b0333..0ab95e82b05b 100644
  	sch->pnode = kzalloc_objs(sch->pnode[0], nr_node_ids);
  	if (!sch->pnode) {
  		ret = -ENOMEM;
-@@ -8575,6 +8616,7 @@ struct scx_sched *scx_alloc_and_add_sched(struct scx_enable_cmd *cmd,
+@@ -8600,6 +8641,7 @@ struct scx_sched *scx_alloc_and_add_sched(struct scx_enable_cmd *cmd,
  	kfree(sch->pnode);
  err_free_hash:
  	rhashtable_free_and_destroy(&sch->dsq_hash, NULL, NULL);
@@ -146,7 +146,7 @@ index a3cf580b0333..0ab95e82b05b 100644
  err_free_ei:
  	free_exit_info(sch->exit_info);
  err_free_sch:
-@@ -10714,8 +10756,12 @@ __bpf_kfunc s32 scx_bpf_create_dsq(u64 dsq_id, s32 node, const struct bpf_prog_a
+@@ -10739,8 +10781,12 @@ __bpf_kfunc s32 scx_bpf_create_dsq(u64 dsq_id, s32 node, const struct bpf_prog_a
  	sch = scx_prog_sched(aux);
  	if (sch) {
  		dsq->sched = sch;
@@ -174,3 +174,6 @@ index a997ba4161bb..c5abed1e07b3 100644
  	struct scx_sched_pnode	**pnode;
  #ifdef CONFIG_EXT_SUB_SCHED
  	struct scx_pshard	**pshard;	/* indexed by shard_idx */
+-- 
+2.56.1
+

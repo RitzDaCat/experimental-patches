@@ -1,8 +1,7 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 9361dcc734dd3e2c61e65ce40f4fa34cf36578da Mon Sep 17 00:00:00 2001
 From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
 Date: Sun, 8 Nov 2026 11:44:06 -0600
-Subject: [PATCH 2/8] winewayland: Send raw mouse motion before the legacy
- move.
+Subject: [PATCH] winewayland: Send raw mouse motion before the legacy move.
 
 Windows generates raw input before the legacy messages of the same
 motion.  Sending it first also takes the legacy move requests off the
@@ -65,3 +64,6 @@ index dba0bde82e89..7dda0aed058f 100644
      }
  
      input.mi.dwFlags = MOUSEEVENTF_WHEEL;
+-- 
+2.56.1
+

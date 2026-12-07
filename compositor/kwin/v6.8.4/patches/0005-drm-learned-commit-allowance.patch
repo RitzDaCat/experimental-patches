@@ -1,4 +1,4 @@
-From c9be6b999e6d0aaac4e2b4f7f93b052d992d77b9 Mon Sep 17 00:00:00 2001
+From 03bfcdc3429a621677d88aeff1d9a0750c56e090 Mon Sep 17 00:00:00 2001
 From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
 Date: Thu, 3 Dec 2026 12:15:00 -0600
 Subject: [PATCH] backends/drm: learn commit safety allowance from page-flip
@@ -10,18 +10,6 @@ non-tearing page-flip outcomes (ceiling = stock, floor = R/2048,
 proven-unsafe lead + R/256 headroom, two misses restore stock).
 Controlled by [LatencyExperiment] AdaptiveSafetyMargin /
 KWIN_ADAPTIVE_DRM_SAFETY_MARGIN.
----
- autotests/drm/CMakeLists.txt           |   7 +
- autotests/drm/drmSafetyMarginTest.cpp  | 151 ++++++++++++++++++++
- src/backends/drm/CMakeLists.txt        |   1 +
- src/backends/drm/drm_commit_thread.cpp | 106 ++++++++++----
- src/backends/drm/drm_commit_thread.h   |  19 ++-
- src/backends/drm/drm_safety_margin.cpp | 183 +++++++++++++++++++++++++
- src/backends/drm/drm_safety_margin.h   | 115 ++++++++++++++++
- 7 files changed, 557 insertions(+), 25 deletions(-)
- create mode 100644 autotests/drm/drmSafetyMarginTest.cpp
- create mode 100644 src/backends/drm/drm_safety_margin.cpp
- create mode 100644 src/backends/drm/drm_safety_margin.h
 
 diff --git a/autotests/drm/CMakeLists.txt b/autotests/drm/CMakeLists.txt
 index 8cacc50..fa7a9c7 100644
@@ -799,3 +787,6 @@ index 0000000..edb0a1e
 +};
 +
 +} // namespace KWin
+-- 
+2.56.1
+

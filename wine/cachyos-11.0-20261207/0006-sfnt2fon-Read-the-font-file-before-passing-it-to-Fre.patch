@@ -1,8 +1,7 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 64105c2997d8d9b0715cdb62eb3dccb33d4f33b4 Mon Sep 17 00:00:00 2001
 From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
 Date: Sun, 8 Nov 2026 21:51:37 -0600
-Subject: [PATCH 6/8] sfnt2fon: Read the font file before passing it to
- FreeType.
+Subject: [PATCH] sfnt2fon: Read the font file before passing it to FreeType.
 
 FT_New_Face() opens the file through FreeType's own stream code.  The
 i386 libfreetype6 of Debian 13, which the Proton steamrt4 SDK ships, is
@@ -51,3 +50,6 @@ index 1d4eecea872c..9fec50ecfc65 100644
      return info;
  }
  
+-- 
+2.56.1
+

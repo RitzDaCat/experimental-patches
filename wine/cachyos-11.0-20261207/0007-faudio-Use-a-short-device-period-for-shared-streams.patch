@@ -1,7 +1,7 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 83244c21ff2cc38c97875d3ece309a7c679a39a9 Mon Sep 17 00:00:00 2001
 From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
 Date: Thu, 3 Dec 2026 12:43:59 -0600
-Subject: [PATCH 7/8] faudio: Use a short device period for shared streams.
+Subject: [PATCH] faudio: Use a short device period for shared streams.
 
 IAudioClient::Initialize gives a shared stream the 10 ms default period and
 a buffer of three periods, and the engine keeps that buffer full, so newly
@@ -158,3 +158,6 @@ index ea2f9efd5117..46b340ed9a4a 100644
  	else args->updateSize = args->format.Format.nSamplesPerSec / 100;
  
  	data->audioThread = CreateThread(NULL, 0, &FAudio_AudioClientThread, args, 0, NULL);
+-- 
+2.56.1
+

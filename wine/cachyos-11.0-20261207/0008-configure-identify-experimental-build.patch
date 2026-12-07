@@ -1,7 +1,7 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From b7526aade4f50ec7f2d43111997700eca5f3ae9e Mon Sep 17 00:00:00 2001
 From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
 Date: Sun, 8 Nov 2026 14:09:35 -0600
-Subject: [PATCH 8/8] configure: identify experimental build
+Subject: [PATCH] configure: identify experimental build
 
 Append -exp to the build string that wine --version and
 wine_get_build_id() report, so a build from this collection cannot be
@@ -23,3 +23,6 @@ index 25fd559f4b60..39124d841f19 100644
  programs/winetest/build.rc: dummy
  	@build=\"STRINGTABLE { 1 \\\"\`GIT_DIR=${wine_srcdir}.git git rev-parse HEAD 2>/dev/null\`\\\" }\" && (echo \$\$build | cmp -s - \$[@]) || echo \$\$build >\$[@] || (rm -f \$[@] && exit 1)
  dlls/wineandroid.drv/wine-debug.apk: dlls/wineandroid.drv/build.gradle ${wine_srcdir}dlls/wineandroid.drv/AndroidManifest.xml ${wine_srcdir}dlls/wineandroid.drv/WineActivity.java ${wine_srcdir}dlls/wineandroid.drv/wine.svg
+-- 
+2.56.1
+

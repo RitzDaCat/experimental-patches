@@ -410,20 +410,21 @@ void RenderLoopPrivate::scheduleNextRepaint(std::optional<std::chrono::steady_cl
     if (kwinApp()->isTerminating() || preparingNewFrame) {
         return;
     }
-    const std::chrono::nanoseconds presentNotBeforeTime = presentNotBefore.value_or(std::chrono::steady_clock::now()).time_since_epoch();
+    const std::chrono::nanoseconds now = std::chrono::steady_clock::now().time_since_epoch();
+    const std::chrono::nanoseconds presentNotBeforeTime = presentNotBefore ? presentNotBefore->time_since_epoch() : now;
     if (compositeTimer.isActive() && presentNotBeforeTime >= lastPresentNotBefore) {
         // this would present later than what we already scheduled for,
         // so we can ignore it
         return;
     }
-    scheduleRepaint(nextPresentationTimestamp, presentNotBeforeTime);
+    scheduleRepaint(nextPresentationTimestamp, presentNotBeforeTime, now);
 }
 
-void RenderLoopPrivate::scheduleRepaint(std::chrono::nanoseconds lastTargetTimestamp, std::chrono::nanoseconds presentNotBefore)
+void RenderLoopPrivate::scheduleRepaint(std::chrono::nanoseconds lastTargetTimestamp, std::chrono::nanoseconds presentNotBefore, std::optional<std::chrono::nanoseconds> cachedNow)
 {
     pendingReschedule.reset();
     const std::chrono::nanoseconds vblankInterval(1'000'000'000'000ull / refreshRate);
-    const std::chrono::nanoseconds currentTime(std::chrono::steady_clock::now().time_since_epoch());
+    const std::chrono::nanoseconds currentTime = cachedNow ? *cachedNow : std::chrono::steady_clock::now().time_since_epoch();
     presentNotBefore = std::max(presentNotBefore, currentTime);
 
     std::chrono::nanoseconds targetTimestamp;
@@ -774,10 +775,13 @@ void RenderLoop::scheduleRepaint(Item *item, OutputLayer *outputLayer, std::opti
     const int effectiveMaxPendingFrameCount = (vrr || tearing) ? 1 : d->maxPendingFrameCount;
     if (d->pendingFrameCount < effectiveMaxPendingFrameCount && !d->inhibitCount) {
         d->scheduleNextRepaint(presentNotBefore);
-    } else if (d->pendingReschedule) {
-        d->pendingReschedule = std::min(*d->pendingReschedule, presentNotBefore.value_or(std::chrono::steady_clock::now()));
     } else {
-        d->pendingReschedule = presentNotBefore.value_or(std::chrono::steady_clock::now());
+        const auto notBefore = presentNotBefore ? *presentNotBefore : std::chrono::steady_clock::now();
+        if (d->pendingReschedule) {
+            d->pendingReschedule = std::min(*d->pendingReschedule, notBefore);
+        } else {
+            d->pendingReschedule = notBefore;
+        }
     }
 }
 

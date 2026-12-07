@@ -452,13 +452,13 @@ DrmCommitThread::~DrmCommitThread()
 
 void DrmCommitThread::addCommit(std::unique_ptr<DrmAtomicCommit> &&commit)
 {
+    const auto now = std::chrono::steady_clock::now();
     std::unique_lock lock(m_mutex);
     if (s_latencyCaptureEnabled && m_commits.empty()) {
-        m_oldestQueuedAt = std::chrono::steady_clock::now();
+        m_oldestQueuedAt = now;
     }
     m_commits.push_back(std::move(commit));
     m_commitGeneration++;
-    const auto now = std::chrono::steady_clock::now();
     TimePoint newTarget;
     if (m_tearing || m_commits.back()->isTearing()) {
         newTarget = now;

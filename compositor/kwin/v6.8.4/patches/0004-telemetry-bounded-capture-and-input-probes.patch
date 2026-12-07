@@ -1,4 +1,4 @@
-From ab26e01ced4ad89174c86c2c6e62ba8a86af5301 Mon Sep 17 00:00:00 2001
+From 64a237c2d46128028d7b0c22f75a3eb9f8b0e795 Mon Sep 17 00:00:00 2001
 From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
 Date: Thu, 3 Dec 2026 12:15:00 -0600
 Subject: [PATCH] telemetry: add exact-kernel-gated bounded capture and input
@@ -9,18 +9,6 @@ sampled libinput queue telemetry (KWIN_INPUT_LATENCY_TELEMETRY=1),
 recording compositor phase boundaries, direct-scanout decision reasons,
 DRM commit/pageflip timing, and cold colour-pipeline match duration
 without perturbing normal frame paths when disabled.
----
- src/backends/drm/drm_colorop.cpp       |  68 +++++++
- src/backends/drm/drm_commit_thread.cpp |  75 ++++++++
- src/backends/drm/drm_commit_thread.h   |  25 +++
- src/backends/drm/drm_egl_layer.cpp     |  25 +--
- src/backends/drm/drm_egl_layer.h       |   1 +
- src/backends/libinput/connection.cpp   | 237 +++++++++++++++++++++++++
- src/backends/libinput/connection.h     |  51 ++++++
- src/backends/libinput/events.h         |  13 ++
- src/compositor.cpp                     | 157 ++++++++++++++--
- src/core/outputlayer.h                 |  24 ++-
- 10 files changed, 652 insertions(+), 24 deletions(-)
 
 diff --git a/src/backends/drm/drm_colorop.cpp b/src/backends/drm/drm_colorop.cpp
 index a3d493f..5d450a3 100644
@@ -1195,3 +1183,6 @@ index c4ecad8..cede427 100644
      /**
       * Attempts to import the buffer for direct scanout
       */
+-- 
+2.56.1
+

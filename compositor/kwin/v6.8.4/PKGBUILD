@@ -1,7 +1,7 @@
 pkgname=kwin
 pkgver=6.8.4
 pkgrel=${KWIN_LATENCY_PKGREL:-1.1}
-_kwin_latency_revision=39
+_kwin_latency_revision=40
 pkgdesc="KWin $pkgver latency experiment revision $_kwin_latency_revision"
 xdata=("kwin-latency-revision=$_kwin_latency_revision"
        "kwin-latency-base=$pkgver-$pkgrel")
@@ -95,20 +95,22 @@ source=(https://download.kde.org/stable/plasma/$pkgver/$pkgname-$pkgver.tar.xz
         file://$startdir/packaging/kwin-latency-check-gate.sh
         file://$startdir/packaging/kwin-latency-kernel-gate.hook
         file://$startdir/packaging/kwin-latency-kwin-replaced.hook)
-sha256sums=('f5aab060c861f0961b747585da631d7bd781052d5096335af2afbec535daad2b'
-            'c4b755024993eb5d96602a3bc85afe2651d90ef934568a7aefbb47341bbdf85c'
-            '743a8ac4e9d6b7586f8dcbeff7d8334830218e961743355857d45ac11ac78daa'
-            'e9d9ffd9ccd6da0ed704a8fc729f93ba8191a6656ae671bec4ab153d78bd197c'
-            'c6bc6a8da583fa485871b78afb7634992ee6d160d6ef554479a056604c0d458f'
-            '529f15cc0f7cfe4918856aaa6a0a03a3edf1e21ad8efc71af079d449413b767e'
-            'f37df971eb750a3ffb08bfee8af36b63008b8e7aa043187f45a8d3ff2ecde578'
-            '1734bba3fa4b6139d68db6c96957f27bb7751630dd4f04365bf94da8c4a2954e'
-            '5845fdb65164287a0bf0359e8cee2b1cef3d184edc7810ae157558af3880dad5'
-            '123fb0b3288ff97daafd61dbc5ad9d52908101b5bb957d234f408658bef729cc'
-            '69f4bd62c518a9e9a8ec3fe91a09a41110611f5e85c24be730ee96ad183d7fa6'
-            'f4985ea8c057dce5e48ff25f1a3c4df90873804dc7e8d158a3599637e97ff291'
-            'f1d40339eece7fede77b769fb52a0a6e0b05b9d57c2cd8d8e8c46f562c1370ea'
-            '4c87be7ec67b8773123290207d4750c8abf633fe34e4b1bc4f6e121061e3f430')
+sha256sums=(
+  'f5aab060c861f0961b747585da631d7bd781052d5096335af2afbec535daad2b'
+  '6dd12ab830575c77586c2e8714138b9e5a1f40e618b4cf4324fa1e98aa1572cc'
+  'b4b1357ee16ec3306c35f87720a417d09fbd80a099c8de8643a56ea59c249be1'
+  '879c4560dd7a1cf37450ee2c56415d8ccd4f3c30fd76a1aefae05a4fca64a452'
+  '4cd6a59107e1f6d70d34b454d67266869c0145a2d2d14cbb3e7b4170df3ec418'
+  '15ea8b156f4f6db6cb05b4cbed6f5b1ba37526e86ded520ee9ef23adbbb8a89d'
+  '064c041958baa14fbefd2315337a7557bb40627d9bc306df10b4463fd8758f8d'
+  '26863b88906e0a66c1e5691617ad03468dc5a7ce6471d6f71f342c97d217b4ab'
+  'cfb99a2824edd9ccfefb932a298d286449083d971cfd6a165aae67bc4a21bb91'
+  '148c5cfe617991c62d342c22769beec507863f9f52e33bb49d693881e42df487'
+  '69f4bd62c518a9e9a8ec3fe91a09a41110611f5e85c24be730ee96ad183d7fa6'
+  'f4985ea8c057dce5e48ff25f1a3c4df90873804dc7e8d158a3599637e97ff291'
+  'f1d40339eece7fede77b769fb52a0a6e0b05b9d57c2cd8d8e8c46f562c1370ea'
+  '4c87be7ec67b8773123290207d4750c8abf633fe34e4b1bc4f6e121061e3f430'
+)
 
 prepare() {
   # Every .patch in source, in its order: Arch 6.8.4-1 (which CachyOS 6.8.4-1.1

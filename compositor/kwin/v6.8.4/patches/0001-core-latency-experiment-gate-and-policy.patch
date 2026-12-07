@@ -17,13 +17,6 @@ kernel updates.
 Policy knobs default on behind the kernel gate and reload live through
 KConfigWatcher into relaxed atomics so frame hot paths do zero locks or
 allocations.
----
- src/CMakeLists.txt             |   1 +
- src/core/latencyexperiment.cpp | 240 +++++++++++++++++++++++++++++++++
- src/core/latencyexperiment.h   | 135 +++++++++++++++++++
- 3 files changed, 376 insertions(+)
- create mode 100644 src/core/latencyexperiment.cpp
- create mode 100644 src/core/latencyexperiment.h
 
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
 index e9f7683..7a91721 100644
@@ -424,3 +417,6 @@ index 0000000..1336602
 +}
 +
 +} // namespace KWin::LatencyExperiment
+-- 
+2.56.1
+

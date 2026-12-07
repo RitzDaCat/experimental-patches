@@ -141,22 +141,24 @@ static SurfaceInterface *mainSurface(SurfaceInterface *surface)
 void Transaction::apply(std::chrono::steady_clock::time_point targetTimestamp)
 {
     // Sort surfaces so descendants come first, then their ancestors.
-    std::sort(m_entries.begin(), m_entries.end(), [](const TransactionEntry &a, const TransactionEntry &b) {
-        if (!a.surface) {
-            return false;
-        }
-        if (!b.surface) {
-            return true;
-        }
+    if (m_entries.size() > 1) {
+        std::sort(m_entries.begin(), m_entries.end(), [](const TransactionEntry &a, const TransactionEntry &b) {
+            if (!a.surface) {
+                return false;
+            }
+            if (!b.surface) {
+                return true;
+            }
 
-        if (isAncestor(a.surface, b.surface)) {
-            return true;
-        }
-        if (isAncestor(b.surface, a.surface)) {
-            return false;
-        }
-        return mainSurface(a.surface) < mainSurface(b.surface);
-    });
+            if (isAncestor(a.surface, b.surface)) {
+                return true;
+            }
+            if (isAncestor(b.surface, a.surface)) {
+                return false;
+            }
+            return mainSurface(a.surface) < mainSurface(b.surface);
+        });
+    }
 
     for (TransactionEntry &entry : m_entries) {
         if (!entry.isDiscarded()) {
