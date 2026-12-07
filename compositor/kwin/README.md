@@ -1,7 +1,7 @@
 # KWin
 
 Current target: KWin 6.8.4 (`6.8.4-1` on Arch, `6.8.4-1.1` on CachyOS), revision
-36. All 9 consolidated subsystem patches apply with zero fuzz, the patched KWin
+37. All 9 consolidated subsystem patches apply with zero fuzz, the patched KWin
 compiles, and all patched C++ Qt and Python tests pass. See the
 [compatibility matrix](../../compatibility/).
 

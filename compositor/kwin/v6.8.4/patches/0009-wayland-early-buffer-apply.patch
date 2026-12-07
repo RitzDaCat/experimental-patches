@@ -26,12 +26,12 @@ spins, and cursor-demoted tearing transitions.
  src/backends/wayland/wayland_egl_backend.cpp |   3 +
  src/scene/surfaceitem_wayland.cpp            |  45 +++++-
  src/scene/surfaceitem_wayland.h              |   1 +
- src/wayland/surface.cpp                      |  20 ++-
+ src/wayland/surface.cpp                      |  22 ++-
  src/wayland/surface.h                        |  18 +++
  src/wayland/surface_p.h                      |   4 +
- src/wayland/transaction.cpp                  |  29 +++-
+ src/wayland/transaction.cpp                  |  34 +++-
  src/wayland/transaction.h                    |   1 +
- 17 files changed, 479 insertions(+), 48 deletions(-)
+ 17 files changed, 486 insertions(+), 48 deletions(-)
 
 diff --git a/autotests/drm/mockDrmTest.cpp b/autotests/drm/mockDrmTest.cpp
 index 535ab1ae1e3e..5c867c728b03 100644
@@ -863,7 +863,7 @@ index f0d8110fde47..622d255fd6d1 100644
  
      QPointer<SurfaceInterface> m_surface;
 diff --git a/src/wayland/surface.cpp b/src/wayland/surface.cpp
-index 56524bae9424..a64057edc6de 100644
+index 56524bae9424..83d41069e958 100644
 --- a/src/wayland/surface.cpp
 +++ b/src/wayland/surface.cpp
 @@ -562,6 +562,7 @@ void SurfaceState::mergeInto(SurfaceState *target)
@@ -874,18 +874,20 @@ index 56524bae9424..a64057edc6de 100644
          target->releasePoint = std::move(releasePoint);
      }
  
-@@ -626,7 +627,9 @@ void SurfaceState::mergeInto(SurfaceState *target)
+@@ -626,7 +627,11 @@ void SurfaceState::mergeInto(SurfaceState *target)
  
  void SurfaceInterfacePrivate::applyState(SurfaceState *next)
  {
 -    const bool bufferChanged = (next->committed & SurfaceState::Field::Buffer) && (current->buffer != next->buffer);
 +    // An early applied buffer brings a new acquire fence even when the client
-+    // attaches the same wl_buffer again, and its users have to wait for it.
-+    const bool bufferChanged = (next->committed & SurfaceState::Field::Buffer) && (current->buffer != next->buffer || next->acquireFence.isValid());
++    // attaches the same wl_buffer again, and clearing a previous acquire fence
++    // drops stale sync_file state from the SurfaceItem as well.
++    const bool bufferChanged = (next->committed & SurfaceState::Field::Buffer)
++        && (current->buffer != next->buffer || next->acquireFence.isValid() || current->acquireFence.isValid());
      const bool opaqueRegionChanged = (next->committed & SurfaceState::Field::Opaque);
      const bool transformChanged = (next->committed & SurfaceState::Field::BufferTransform) && (current->bufferTransform != next->bufferTransform);
      const bool shadowChanged = (next->committed & SurfaceState::Field::Shadow);
-@@ -1307,6 +1310,21 @@ std::shared_ptr<SyncReleasePoint> SurfaceInterface::bufferReleasePoint() const
+@@ -1307,6 +1312,21 @@ std::shared_ptr<SyncReleasePoint> SurfaceInterface::bufferReleasePoint() const
      return d->current->releasePoint;
  }
  
@@ -959,7 +961,7 @@ index a7f8b87335ea..0842d39f8421 100644
      qreal clientToCompositorScale = 1.0;
      qreal compositorToClientScale = 1.0;
 diff --git a/src/wayland/transaction.cpp b/src/wayland/transaction.cpp
-index 2375e34e844c..095e652cd3c6 100644
+index 2375e34e844c..b1c77f4de4b3 100644
 --- a/src/wayland/transaction.cpp
 +++ b/src/wayland/transaction.cpp
 @@ -5,6 +5,7 @@
@@ -985,7 +987,7 @@ index 2375e34e844c..095e652cd3c6 100644
              } else {
                  watchDmaBuf(&entry);
              }
-@@ -238,6 +242,27 @@ void Transaction::commit()
+@@ -238,6 +242,32 @@ void Transaction::commit()
      tryApply(std::chrono::steady_clock::now());
  }
  
@@ -1006,7 +1008,12 @@ index 2375e34e844c..095e652cd3c6 100644
 +    if (!fence.isValid()) {
 +        return false;
 +    }
-+    entry->state->acquireFence = std::move(fence);
++    // When the acquire point has already signaled (CPU-bound or capped frames),
++    // apply immediately without carrying a signaled sync_file fd through
++    // SurfaceItem, prepareDirectScanout, and DrmFramebuffer dup+poll churn.
++    if (!fence.isReadable()) {
++        entry->state->acquireFence = std::move(fence);
++    }
 +    return true;
 +}
 +

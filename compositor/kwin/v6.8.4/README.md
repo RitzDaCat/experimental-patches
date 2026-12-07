@@ -7,7 +7,7 @@ so a frame carries fresher input.**
 
 ![Status: experimental](https://img.shields.io/badge/status-experimental-c98200)
 ![KWin package: 6.8.4-1.1](https://img.shields.io/badge/KWin_package-6.8.4--1.1-0969da)
-![Experiment revision: 36](https://img.shields.io/badge/experiment_revision-36-8250df)
+![Experiment revision: 37](https://img.shields.io/badge/experiment_revision-37-8250df)
 ![Tests: passing](https://img.shields.io/badge/tests-passing-1f883d)
 ![Platform: Arch Linux](https://img.shields.io/badge/platform-Arch_Linux-1793d1)
 
@@ -31,7 +31,7 @@ project replaces that allowance with a reserve learned per output and per
 presentation path, so the compositor stops overshooting and can be scheduled
 later.
 
-The current release is revision 36 on KWin 6.8.4 (`6.8.4-1.1` on CachyOS,
+The current release is revision 37 on KWin 6.8.4 (`6.8.4-1.1` on CachyOS,
 `6.8.4-1` on vanilla Arch — `install.sh` and `kwin-latencyctl build` match the
 configured repository `pkgrel` automatically). It builds and all patched-path
 C++ and Python tests pass.
@@ -402,7 +402,7 @@ archive hash, the file boundary, and the comparison commands.
 
 | Document | Covers |
 | --- | --- |
-| [KWIN_NVIDIA_REFERENCE_MAP](docs/KWIN_NVIDIA_REFERENCE_MAP.md) | Colour and frame timing diagrams for KWin 6.8.4 revision 36 and NVIDIA 620.73.04 |
+| [KWIN_NVIDIA_REFERENCE_MAP](docs/KWIN_NVIDIA_REFERENCE_MAP.md) | Colour and frame timing diagrams for KWin 6.8.4 revision 37 and NVIDIA 620.73.04 |
 | [HDR_SDR_COLOR_PIPELINE_AUDIT](docs/HDR_SDR_COLOR_PIPELINE_AUDIT.md) | Historical KWin 6.7.3 / NVIDIA 610.43.03 HDR/SDR math audit and inverse-sRGB defect |
 | [NVIDIA_FENCE_AND_COMMIT_QUEUE](docs/NVIDIA_FENCE_AND_COMMIT_QUEUE.md) | Historical KWin 6.7.3 / NVIDIA 610.43.03 explicit-fence and commit-queue audit |
 | [NVIDIA_SDR_HDR_DIRECT_SCANOUT_UPSTREAM_REPORT](docs/NVIDIA_SDR_HDR_DIRECT_SCANOUT_UPSTREAM_REPORT_2026-07-22.md) | Reproduction, matcher failure, upstream relationship |

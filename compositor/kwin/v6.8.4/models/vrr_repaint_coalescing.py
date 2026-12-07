@@ -52,7 +52,7 @@ def decide_repaint(
     if not exact_kernel_gate or not coalescing_enabled:
         return RepaintDecision(RepaintAction.STOCK_DELAY, STOCK_DELAY_NS)
     cadence_ns = max(active_frame_interval_ns, output_refresh_interval_ns)
-    return RepaintDecision(
-        RepaintAction.COALESCE,
-        max(cadence_ns - elapsed_since_presentation_ns, 0),
-    )
+    remaining_ns = cadence_ns - elapsed_since_presentation_ns
+    if remaining_ns > 0:
+        return RepaintDecision(RepaintAction.COALESCE, remaining_ns)
+    return RepaintDecision(RepaintAction.STOCK_DELAY, STOCK_DELAY_NS)

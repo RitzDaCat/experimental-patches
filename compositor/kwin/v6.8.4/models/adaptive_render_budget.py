@@ -45,7 +45,7 @@ class AdaptiveRenderBudgetController:
 
     @property
     def bootstrap_ns(self):
-        return max(self.refresh_ns // 2, 1)
+        return min(max(self.refresh_ns // 2, 1), 2_000_000)
 
     @property
     def emergency_frames(self):
@@ -63,7 +63,7 @@ class AdaptiveRenderBudgetController:
             state.budget_ns = target
         elif target + self.hysteresis_ns <= state.budget_ns:
             difference = state.budget_ns - target
-            state.budget_ns = max(target, state.budget_ns - max(difference // 4, self.guard_ns))
+            state.budget_ns = max(target, state.budget_ns - max(difference // 2, self.guard_ns))
 
         state.largest_ns = 0
         state.second_largest_ns = 0
@@ -86,6 +86,9 @@ class AdaptiveRenderBudgetController:
                 state.emergency_ns = 0
 
         if raw_duration_ns <= 0:
+            if not state.warmed_up:
+                state.budget_ns = self.floor_ns
+                state.warmed_up = True
             state.sample_count += 1
             if state.sample_count >= self.window_size:
                 self._close_window(state)

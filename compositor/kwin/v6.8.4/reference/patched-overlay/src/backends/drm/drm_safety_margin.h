@@ -38,6 +38,9 @@ public:
     static constexpr int s_stepDivisor = 4;
     // misses in one window that restore the ceiling
     static constexpr unsigned int s_restoreMisses = 2;
+    // consecutive clean windows before relaxing a remembered unsafe lead so one
+    // transient stall cannot permanently disable learning for the whole session
+    static constexpr unsigned int s_relaxCleanWindows = 32;
 
     /**
      * Starts over at @p ceiling, the stock allowance for this mode.
@@ -69,6 +72,7 @@ private:
     std::chrono::nanoseconds m_provenUnsafeLead{-1};
     unsigned int m_windowOutcomes = 0;
     unsigned int m_windowMisses = 0;
+    unsigned int m_cleanWindows = 0;
 };
 
 } // namespace KWin

@@ -904,7 +904,8 @@ std::pair<QList<Compositor::LayerData>, std::expected<void, OutputError>> Compos
             return false;
         }
         SurfaceItem *const candidate = layer.view->layer()->scanoutDevice() ? layer.view->scanoutCandidate() : nullptr;
-        return candidate && !ColorPipeline::create(candidate->colorDescription(), baseBlend, candidate->renderingIntent(), ColorPipeline::InputType::FixedPoint).isIdentity();
+        return candidate && candidate->colorDescription() != baseBlend
+            && !ColorPipeline::create(candidate->colorDescription(), baseBlend, candidate->renderingIntent(), ColorPipeline::InputType::FixedPoint).isIdentity();
     });
     bool postBlendOffloaded = false;
     if (scanoutNeedsEncode) {

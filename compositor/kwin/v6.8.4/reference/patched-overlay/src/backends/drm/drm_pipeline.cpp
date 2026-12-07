@@ -12,6 +12,7 @@
 #include <errno.h>
 
 #include "core/drm_formats.h"
+#include "core/graphicsbuffer.h"
 #include "core/iccprofile.h"
 #include "core/latencyexperiment.h"
 #include "core/session.h"
@@ -62,12 +63,20 @@ std::expected<void, OutputError> DrmPipeline::testPresent(const std::shared_ptr<
     const bool nonPrimaryEnabled = std::ranges::any_of(m_pending.layers, [](DrmPipelineLayer *layer) {
         return layer->isEnabled() && layer->type() != OutputLayerType::Primary;
     });
-    if (!tearingCommit || nonPrimaryEnabled) {
+    const auto fullState = (tearingCommit && nonPrimaryEnabled) ? currentFullState() : std::nullopt;
+    const bool fullStateUnchanged = fullState && m_testedFullState && *fullState == *m_testedFullState;
+    if (!tearingCommit || (nonPrimaryEnabled && !fullStateUnchanged)) {
         // test the full state with all planes, to take pending commits into account
         const auto ret = DrmPipeline::commitPipelinesAtomic({this}, gpu(), CommitMode::Test, frame, {});
-        if (!ret || !tearingCommit) {
+        if (!ret) {
+            m_testedFullState.reset();
             return ret;
         }
+        if (!tearingCommit) {
+            m_testedFullState.reset();
+            return ret;
+        }
+        m_testedFullState = fullState;
     }
     // The kernel rejects async commits that change anything but the primary plane FB_ID,
     // so present() takes the tearing away from commits that update other planes. Test
@@ -75,17 +84,67 @@ std::expected<void, OutputError> DrmPipeline::testPresent(const std::shared_ptr<
     const auto commit = std::make_unique<DrmAtomicCommit>(gpu(), QList{this});
     auto ret = prepareAtomicPresentation(commit.get(), frame);
     if (!ret) {
+        m_testedFullState.reset();
         return ret;
     }
     for (DrmPipelineLayer *layer : m_pending.layers) {
         if (layer->type() == OutputLayerType::Primary) {
             ret = prepareAtomicPlane(commit.get(), layer->plane(), layer, frame);
             if (!ret) {
+                m_testedFullState.reset();
                 return ret;
             }
         }
     }
-    return commit->test();
+    ret = commit->test();
+    if (!ret) {
+        m_testedFullState.reset();
+    }
+    return ret;
+}
+
+std::optional<DrmPipeline::TestedFullState> DrmPipeline::currentFullState() const
+{
+    TestedFullState state{
+        .crtc = m_pending.crtc,
+        .mode = m_pending.mode,
+        .vrr = m_pending.presentationMode == PresentationMode::AdaptiveAsync,
+        .crtcColorPipeline = m_pending.crtcColorPipeline,
+        .layers = {},
+    };
+    state.layers.reserve(m_pending.layers.size());
+    for (DrmPipelineLayer *layer : m_pending.layers) {
+        TestedLayerState entry;
+        entry.plane = layer->plane();
+        entry.type = layer->type();
+        entry.enabled = layer->isEnabled();
+        if (entry.enabled) {
+            const auto fb = layer->currentBuffer();
+            if (!fb) {
+                return std::nullopt;
+            }
+            if (entry.type == OutputLayerType::Primary) {
+                if (const auto *dmabuf = fb->buffer() ? fb->buffer()->dmabufAttributes() : nullptr) {
+                    entry.format = dmabuf->format;
+                    entry.modifier = dmabuf->modifier;
+                } else {
+                    entry.fbId = fb->framebufferId();
+                }
+            } else {
+                entry.fbId = fb->framebufferId();
+            }
+            entry.transform = layer->offloadTransform();
+            entry.sourceRect = layer->sourceRect().toRect();
+            entry.targetRect = layer->targetRect();
+            entry.hotspot = layer->hotspot();
+            entry.zpos = layer->zpos();
+            entry.colorPipeline = layer->colorPipeline();
+            entry.yuvCoefficients = layer->colorDescription()->yuvCoefficients();
+            entry.encodingRange = layer->colorDescription()->range();
+        }
+        state.layers.push_back(std::move(entry));
+    }
+    return state;
 }
 
 bool DrmPipeline::tearsWithOtherPlanes() const
@@ -232,6 +291,7 @@ std::expected<void, OutputError> DrmPipeline::commitPipelinesAtomic(const QList<
         }
         for (const auto pipeline : pipelines) {
             pipeline->m_next.needsModeset = pipeline->m_pending.needsModeset = false;
+            pipeline->m_testedFullState.reset();
             if (pipeline->activePending()) {
                 pipeline->m_presentedCrtcColorCrtc = pipeline->m_pending.crtc;
                 pipeline->m_presentedCrtcColorPipeline = pipeline->m_pending.crtcColorPipeline;
@@ -428,6 +488,7 @@ void DrmPipeline::prepareAtomicDisable(DrmAtomicCommit *commit)
 {
     m_presentedCrtcColorCrtc = nullptr;
     m_presentedCrtcColorPipeline.reset();
+    m_testedFullState.reset();
     m_connector->disable(commit);
     if (m_pending.crtc) {
         m_pending.crtc->disable(commit);

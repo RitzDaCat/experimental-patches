@@ -11,14 +11,14 @@ proven-unsafe lead + R/256 headroom, two misses restore stock).
 Controlled by [LatencyExperiment] AdaptiveSafetyMargin /
 KWIN_ADAPTIVE_DRM_SAFETY_MARGIN.
 ---
- autotests/drm/CMakeLists.txt           |  7 ++
- autotests/drm/drmSafetyMarginTest.cpp  | 92 ++++++++++++++++++++++++++
- src/backends/drm/CMakeLists.txt        |  1 +
- src/backends/drm/drm_commit_thread.cpp | 49 ++++++++++++--
- src/backends/drm/drm_commit_thread.h   | 14 +++-
- src/backends/drm/drm_safety_margin.cpp | 74 +++++++++++++++++++++
- src/backends/drm/drm_safety_margin.h   | 74 +++++++++++++++++++++
- 7 files changed, 306 insertions(+), 5 deletions(-)
+ autotests/drm/CMakeLists.txt           |   7 ++
+ autotests/drm/drmSafetyMarginTest.cpp  | 110 +++++++++++++++++++++++++
+ src/backends/drm/CMakeLists.txt        |   1 +
+ src/backends/drm/drm_commit_thread.cpp |  49 ++++++++++-
+ src/backends/drm/drm_commit_thread.h   |  14 +++-
+ src/backends/drm/drm_safety_margin.cpp |  85 +++++++++++++++++++
+ src/backends/drm/drm_safety_margin.h   |  78 ++++++++++++++++++
+ 7 files changed, 339 insertions(+), 5 deletions(-)
  create mode 100644 autotests/drm/drmSafetyMarginTest.cpp
  create mode 100644 src/backends/drm/drm_safety_margin.cpp
  create mode 100644 src/backends/drm/drm_safety_margin.h
@@ -47,10 +47,10 @@ index 8cacc50e0fb6..fa7a9c73e247 100644
 +ecm_mark_as_test(testDrmSafetyMargin)
 diff --git a/autotests/drm/drmSafetyMarginTest.cpp b/autotests/drm/drmSafetyMarginTest.cpp
 new file mode 100644
-index 000000000000..968a161d8a8d
+index 000000000000..182c5ccce5e3
 --- /dev/null
 +++ b/autotests/drm/drmSafetyMarginTest.cpp
-@@ -0,0 +1,92 @@
+@@ -0,0 +1,110 @@
 +/*
 +    SPDX-FileCopyrightText: 2026 RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
 +
@@ -76,6 +76,7 @@ index 000000000000..968a161d8a8d
 +private Q_SLOTS:
 +    void testCleanWindowsDescendToFloor();
 +    void testMissIsNeverRevisited();
++    void testTransientMissRelaxesAfterSustainedCleanWindows();
 +    void testTwoMissesRestoreCeiling();
 +    void testMissAtStockLeadIsIgnored();
 +};
@@ -114,8 +115,25 @@ index 000000000000..968a161d8a8d
 +    QCOMPARE(margin.provenUnsafeLead().count(), missedLead.count());
 +    QCOMPARE(margin.allowance().count(), (missedLead + (s_ceiling - missedLead) / 2).count());
 +
-+    runCleanWindows(margin, 64);
++    runCleanWindows(margin, DrmSafetyMargin::s_relaxCleanWindows);
++    QCOMPARE(margin.provenUnsafeLead().count(), missedLead.count());
 +    QCOMPARE(margin.allowance().count(), (missedLead + s_headroom).count());
++}
++
++void DrmSafetyMarginTest::testTransientMissRelaxesAfterSustainedCleanWindows()
++{
++    DrmSafetyMargin margin;
++    margin.reset(s_refresh, s_ceiling);
++    runCleanWindows(margin, 4);
++    const auto missedLead = margin.allowance();
++
++    margin.addOutcome(missedLead, false);
++    QCOMPARE(margin.provenUnsafeLead().count(), missedLead.count());
++
++    runCleanWindows(margin, DrmSafetyMargin::s_relaxCleanWindows + 1);
++    const auto expectedRelax = std::max(s_headroom / 2, s_guard);
++    QCOMPARE(margin.provenUnsafeLead().count(), (missedLead - expectedRelax).count());
++    QVERIFY(margin.allowance() < missedLead + s_headroom);
 +}
 +
 +void DrmSafetyMarginTest::testTwoMissesRestoreCeiling()
@@ -326,10 +344,10 @@ index 0713c53d34cf..5b19cbe4731a 100644
      std::optional<std::fstream> m_latencyOutput;
 diff --git a/src/backends/drm/drm_safety_margin.cpp b/src/backends/drm/drm_safety_margin.cpp
 new file mode 100644
-index 000000000000..a5892b24f4cd
+index 000000000000..89e058780be2
 --- /dev/null
 +++ b/src/backends/drm/drm_safety_margin.cpp
-@@ -0,0 +1,74 @@
+@@ -0,0 +1,85 @@
 +/*
 +    SPDX-FileCopyrightText: 2026 RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
 +
@@ -354,6 +372,7 @@ index 000000000000..a5892b24f4cd
 +    m_provenUnsafeLead = -1ns;
 +    m_windowOutcomes = 0;
 +    m_windowMisses = 0;
++    m_cleanWindows = 0;
 +}
 +
 +void DrmSafetyMargin::addOutcome(std::chrono::nanoseconds lead, bool hit)
@@ -365,6 +384,7 @@ index 000000000000..a5892b24f4cd
 +            return;
 +        }
 +        m_provenUnsafeLead = std::max(m_provenUnsafeLead, lead);
++        m_cleanWindows = 0;
 +        // Only a commit that honoured the allowance can blame it; one that
 +        // arrived late has already been accounted for by the bound above.
 +        if (lead + m_guard >= m_allowance) {
@@ -383,11 +403,20 @@ index 000000000000..a5892b24f4cd
 +void DrmSafetyMargin::closeWindow()
 +{
 +    if (m_windowMisses == 0) {
++        if (m_provenUnsafeLead >= 0ns) {
++            if (++m_cleanWindows >= s_relaxCleanWindows) {
++                const auto relaxStep = std::max(m_headroom / 2, m_guard);
++                m_provenUnsafeLead = m_provenUnsafeLead > relaxStep ? m_provenUnsafeLead - relaxStep : -1ns;
++                m_cleanWindows = 0;
++            }
++        }
 +        const auto floor = m_provenUnsafeLead < 0ns ? m_guard : std::max(m_guard, m_provenUnsafeLead + m_headroom);
 +        const auto target = std::min(m_ceiling, floor);
 +        if (m_allowance > target) {
 +            m_allowance = std::max(target, m_allowance - std::max((m_allowance - target) / s_stepDivisor, m_guard));
 +        }
++    } else {
++        m_cleanWindows = 0;
 +    }
 +    m_windowOutcomes = 0;
 +    m_windowMisses = 0;
@@ -406,10 +435,10 @@ index 000000000000..a5892b24f4cd
 +} // namespace KWin
 diff --git a/src/backends/drm/drm_safety_margin.h b/src/backends/drm/drm_safety_margin.h
 new file mode 100644
-index 000000000000..6d383fc5b8cb
+index 000000000000..125f20ac21f8
 --- /dev/null
 +++ b/src/backends/drm/drm_safety_margin.h
-@@ -0,0 +1,74 @@
+@@ -0,0 +1,78 @@
 +/*
 +    SPDX-FileCopyrightText: 2026 RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
 +
@@ -450,6 +479,9 @@ index 000000000000..6d383fc5b8cb
 +    static constexpr int s_stepDivisor = 4;
 +    // misses in one window that restore the ceiling
 +    static constexpr unsigned int s_restoreMisses = 2;
++    // consecutive clean windows before relaxing a remembered unsafe lead so one
++    // transient stall cannot permanently disable learning for the whole session
++    static constexpr unsigned int s_relaxCleanWindows = 32;
 +
 +    /**
 +     * Starts over at @p ceiling, the stock allowance for this mode.
@@ -481,6 +513,7 @@ index 000000000000..6d383fc5b8cb
 +    std::chrono::nanoseconds m_provenUnsafeLead{-1};
 +    unsigned int m_windowOutcomes = 0;
 +    unsigned int m_windowMisses = 0;
++    unsigned int m_cleanWindows = 0;
 +};
 +
 +} // namespace KWin

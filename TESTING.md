@@ -7,7 +7,7 @@ all four `sched_ext` kernel features. The CachyOS `7.3.8-1`
 [USB HID polling set](kernel/usb-hid-poll/cachyos-7.3/) applies all 3 patches
 by default (`series`), compiles all 3 touched objects, and includes a
 standalone QEMU VM harness; `7.3.8-1` has not been booted on bare metal. The
-KWin bundle targets `6.8.4` (revision 36, matching Arch `6.8.4-1` or CachyOS
+KWin bundle targets `6.8.4` (revision 37, matching Arch `6.8.4-1` or CachyOS
 `6.8.4-1.1`); it applies cleanly, compiles, and passes its patched C++ and
 Python tests.
 
@@ -34,7 +34,7 @@ for the stock version. Check it after every install, update and reboot:
 | Kernel | `make kernelrelease`, then `uname -r` after boot | Recorded target release with `-exp` (packaging/config may add other suffixes) | matching stock target without experiment identity |
 | scx_cake release | `scx_cake --version`, `cat /sys/kernel/sched_ext/root/ops` | `scx_cake 1.4.3-exp...`, `cake_1.4.3_exp...` | no `exp` |
 | scx_cake experimental nightly | same checks | `scx_cake 1.4.5-exp...`, `cake_1.4.5_exp...` | no `exp` |
-| KWin | `pacman -Qi kwin`, `./bin/kwin-latencyctl status` | Description `KWin 6.8.4 latency experiment revision 36` | Description `An easy to use, but flexible, Wayland compositor` |
+| KWin | `pacman -Qi kwin`, `./bin/kwin-latencyctl status` | Description `KWin 6.8.4 latency experiment revision 37` | Description `An easy to use, but flexible, Wayland compositor` |
 | GoXLR Utility | `goxlr-daemon --version`, daemon log | `goxlr-daemon 1.2.4-exp` | `goxlr-daemon 1.2.4` |
 | Wine (CachyOS Proton) | `wine --version` with the Proton `files/bin/wine` | ends in `-exp (CachyOS)` | ends in ` (CachyOS)` without `-exp` |
 | MangoHud | `mangohud --version`, overlay version line | `v0.8.4-exp` (`v0.8.4+-exp` from a patched git checkout) | `v0.8.4` |

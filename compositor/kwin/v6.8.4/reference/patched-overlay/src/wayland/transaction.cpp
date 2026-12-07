@@ -259,7 +259,12 @@ bool Transaction::attachAcquireFence(TransactionEntry *entry) const
     if (!fence.isValid()) {
         return false;
     }
-    entry->state->acquireFence = std::move(fence);
+    // When the acquire point has already signaled (CPU-bound or capped frames),
+    // apply immediately without carrying a signaled sync_file fd through
+    // SurfaceItem, prepareDirectScanout, and DrmFramebuffer dup+poll churn.
+    if (!fence.isReadable()) {
+        entry->state->acquireFence = std::move(fence);
+    }
     return true;
 }
 

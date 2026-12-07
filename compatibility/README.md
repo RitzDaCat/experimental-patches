@@ -2,7 +2,7 @@
 
 Checked 2026-12-06 against public package listings and exact source
 identities. CachyOS kernel ports are current on `7.3.8-1` (`6cbeb8c5e34e`),
-KWin is at revision 36 on `6.8.4` (`6.8.4-1` Arch / `6.8.4-1.1` CachyOS), and
+KWin is at revision 37 on `6.8.4` (`6.8.4-1` Arch / `6.8.4-1.1` CachyOS), and
 all CachyOS package targets are current. `current` in `index.json` means
 the newest series in this collection; whether it fits the current distribution
 is tracked here.
@@ -15,7 +15,7 @@ is tracked here.
 | `usb-hid-poll` | CachyOS `7.3.8-1`, `6cbeb8c5e34e` | [7.3 `series`](../kernel/usb-hid-poll/cachyos-7.3/) | Strict apply; all 3 touched objects compile (Clang 23.1.5, 0 warnings) |
 | `scx-cake` | Cake `1.4.3` in scx-scheds `1.1.5-1` | [Release identity](../scheduler/scx-cake/v1.4.3/) | Strict apply; Cargo manifest/lockfile identity matches `1.4.3-exp` |
 | `scx-cake-nightly` | Public nightly `173f6b3d22fc`, Cake `1.4.5` | [Nightly identity](../scheduler/scx-cake/nightly/) | Public pin refreshed; strict apply (`1.4.5-exp`) |
-| `kwin` | `6.8.4-1.1` (CachyOS) / `6.8.4-1` (Arch) | [v6.8.4](../compositor/kwin/v6.8.4/) | Strict apply (9 consolidated patches, rev 36); patched KWin compiles and C++ + Python tests pass |
+| `kwin` | `6.8.4-1.1` (CachyOS) / `6.8.4-1` (Arch) | [v6.8.4](../compositor/kwin/v6.8.4/) | Strict apply (9 consolidated patches, rev 37); patched KWin compiles and C++ + Python tests pass |
 | `goxlr` | Package `1.2.4-3`, source `v1.2.4` | [v1.2.4](../audio/goxlr-utility/v1.2.4/) | Current source; complete series applies |
 | `wine-cachyos` | Branch `cachyos_11.0_release/dev`, `5495ac832164` | [11.0 dev 2026-12-03](../wine/cachyos-11.0-20261203/) | Strict apply on fresh `5495ac83` source (pinned by proton-cachyos `c41548ad`); earlier base measured with synthetic harnesses |
 | `mangohud` | Package `0.8.4-1.1`, source `v0.8.4` | [v0.8.4](../tools/mangohud/v0.8.4/) | Current source; complete series applies |
@@ -85,17 +85,15 @@ a tag of their own are checked against the nearest tag before them.
 
 ## KWin
 
-Revision 36 rebases the 9 consolidated subsystem patches (`0001`–`0009`) onto
-KWin `6.8.4` (Arch `6.8.4-1` and CachyOS `6.8.4-1.1` carry no distribution
+Revision 37 Pareto-hardens the 9 consolidated subsystem patches (`0001`–`0009`)
+on KWin `6.8.4` (Arch `6.8.4-1` and CachyOS `6.8.4-1.1` carry no distribution
 patches; input fixes `19404161` and `47f03822` and `importScanoutBuffer` sync
-fd plumbing `4881e5cd` are part of upstream `6.8.4`). It uses root-owned
-`/etc/kwin-latency/allowed-kernel` (managed via `./bin/kwin-latencyctl regate`,
-eliminating KWin rebuilds on kernel updates), supports both vanilla Arch
-(`6.8.4-1`) and CachyOS (`6.8.4-1.1`) via `KWIN_LATENCY_PKGREL`, gates
-`NvidiaOutputLut` and `LinearCursorOffload` behind `LatencyExperiment`, and
-simplifies patch `0009` onto upstream `4881e5cd` while verifying compatibility
-with upstream `d645dc2d` on NVIDIA. The patched KWin compiles and all patched
-C++ Qt and Python tests pass.
+fd plumbing `4881e5cd` are part of upstream `6.8.4`). It caps `0003` wake-margin
+and render-budget bootstrap at stock ceilings, falls back to stock 30 Hz VRR
+defer on overdue foreground frames, relaxes `0005` `provenUnsafeLead` after 32
+clean windows, caches stationary-cursor all-planes tests in `0008`, and
+fast-paths already-signaled acquire fences in `0009`. The patched KWin compiles
+and all patched C++ Qt and Python tests pass.
 
 ## Organization
 

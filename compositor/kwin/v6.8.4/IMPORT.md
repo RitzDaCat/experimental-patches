@@ -109,3 +109,5 @@ Synced to revision 35 (`81fcbbadd373dd0006041778800dda4d810344de`) on 2026-12-03
 Synced to revision 35 (`62aad9f118158803f35d5fff773e19e1fc3685a0`) on 2026-12-03: 2nd-pass documentation audit refresh across README, TESTING, reference map, and living docs for revision 35.
 
 Synced to revision 36 (`987ae09e5b8d4039e1edc5baa2672272b62d57b1`) on 2026-12-06: Rebase KWin series onto 6.8.4 (Arch 6.8.4-1 / CachyOS 6.8.4-1.1), dropping merged 6.8.3-3 input patches and simplifying 0009 onto upstream 4881e5cd.
+
+Synced to revision 37 (`5b98cc42270fc98691933407081d868622289b0a`) on 2026-12-06: Pareto-harden revision 37: cap 0003 margin/bootstrap at stock, faster render-budget decay, overdue VRR stock fallback, 0005 clean-window ratchet relaxation, 0007 identity color short-circuit, 0008 stationary-cursor single TEST_ONLY cache, and 0009 signaled-fence fast path.

@@ -7,7 +7,7 @@ from models.vrr_repaint_coalescing import (
 )
 import pytest
 
-pytestmark = pytest.mark.feature("vrr-repaint-coalescing", 35)
+pytestmark = pytest.mark.feature("vrr-repaint-coalescing", 37)
 
 
 def decision(game_hz: float, output_hz: float = 240, **overrides):
@@ -52,10 +52,11 @@ def test_fallback_is_phase_aligned_to_last_presentation():
     assert result.delay_ns == cadence - cadence // 2
 
 
-def test_missed_foreground_deadline_falls_through_immediately():
+def test_missed_foreground_deadline_falls_back_to_stock_delay():
     cadence = frame_interval_ns(240)
     result = decision(240, elapsed_since_presentation_ns=cadence * 2)
-    assert result.delay_ns == 0
+    assert result.action is RepaintAction.STOCK_DELAY
+    assert result.delay_ns == STOCK_DELAY_NS
 
 
 def test_inactive_surface_does_not_enter_coalescing_policy():

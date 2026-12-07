@@ -181,6 +181,9 @@ def renderloop_bound(function: str, refresh_ns: int) -> int:
     multiple = re.fullmatch(r"refreshDuration \* (\d+)", expression)
     if multiple:
         return refresh_ns * int(multiple.group(1))
+    capped = re.fullmatch(r"std::min<std::chrono::nanoseconds>\(std::max\(refreshDuration / (\d+), 1ns\), (\d+)ms\)", expression)
+    if capped:
+        return min(max(refresh_ns // int(capped.group(1)), 1), int(capped.group(2)) * 1_000_000)
     fraction = re.fullmatch(r"std::max\(refreshDuration / (\d+), 1ns\)", expression)
     return max(refresh_ns // int(fraction.group(1)), 1)
 

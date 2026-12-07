@@ -5,7 +5,7 @@ import pytest
 
 import support
 
-pytestmark = pytest.mark.feature("adaptive-render-budget", 35)
+pytestmark = pytest.mark.feature("adaptive-render-budget", 37)
 
 
 class AdaptiveRenderBudgetControllerTest(unittest.TestCase):
@@ -35,6 +35,7 @@ class AdaptiveRenderBudgetControllerTest(unittest.TestCase):
         self.assertEqual(sixty.floor_ns, sixty.refresh_ns // 64)
         self.assertEqual(sixty.guard_ns, sixty.refresh_ns // 1024)
         self.assertEqual(sixty.ceiling_ns, sixty.refresh_ns * 2)
+        self.assertEqual(sixty.bootstrap_ns, 2_000_000)
         self.assertGreater(sixty.floor_ns, self.controller.floor_ns)
 
     def test_clean_warmup_uses_observed_tail_not_static_floor(self):
@@ -67,20 +68,30 @@ class AdaptiveRenderBudgetControllerTest(unittest.TestCase):
 
     def test_clean_window_decays_by_fraction_of_excess(self):
         # Literal values on purpose. Recomputing the controller's own
-        # `initial - max((initial - target) // 4, guard_ns)` here made the test
-        # tautological -- changing the model's `// 4` changed the expectation
+        # `initial - max((initial - target) // 2, guard_ns)` here made the test
+        # tautological -- changing the model's `// 2` changed the expectation
         # with it. With guard_ns = 4_069, a warm window at 2 ms settles the
-        # budget at 2_004_069 ns; one clean 400 us window decays a quarter of
-        # the 1_600_000 ns excess, to 1_604_069 ns.
+        # budget at 2_004_069 ns; one clean 400 us window decays half of
+        # the 1_600_000 ns excess, to 1_204_069 ns.
         self.warm(duration_ns=2_000_000)
         self.assertEqual(self.controller.states["vsync"].budget_ns, 2_004_069)
         self.warm(duration_ns=400_000)
-        self.assertEqual(self.controller.states["vsync"].budget_ns, 1_604_069)
+        self.assertEqual(self.controller.states["vsync"].budget_ns, 1_204_069)
 
     def test_paths_are_isolated(self):
         self.warm("vsync", 400_000)
         self.assertTrue(self.controller.states["vsync"].warmed_up)
         self.assertFalse(self.controller.states["adaptive-sync"].warmed_up)
+
+    def test_zero_duration_direct_scanout_warms_cold_path_to_floor(self):
+        # A path that begins directly in zero-duration direct scanout must warm
+        # up to the floor instead of staying stuck at bootstrap_ns indefinitely.
+        self.assertFalse(self.controller.states["adaptive-sync"].warmed_up)
+        self.assertFalse(self.controller.sample("adaptive-sync", 0))
+        state = self.controller.states["adaptive-sync"]
+        self.assertTrue(state.warmed_up)
+        self.assertEqual(state.budget_ns, self.controller.floor_ns)
+        self.assertEqual(self.controller.applied_budget("adaptive-sync", 7_000_000), self.controller.floor_ns)
 
     def test_zero_duration_direct_scanout_does_not_train(self):
         # A zero-duration frame reports no render work, so it must not feed the

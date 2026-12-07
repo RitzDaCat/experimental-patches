@@ -358,13 +358,13 @@
       "patches": {
         "0001-core-latency-experiment-gate-and-policy.patch": "a72b45c6f4f78859a55fde4ca7b46422c5dd2a2933cbc4aab9e1f7a80ec41e81",
         "0002-utils-precisetimer-clamping-and-idle-syscalls.patch": "e3d68624699f14feadc66abb02ef3b979e2e830c00703090cdeea3cbf7305b47",
-        "0003-core-renderloop-adaptive-timing-and-vrr-coalescing.patch": "df5a0055a52ec4e6ecd8a6e2c9f964e02c15a83e554ac8e858ea0492c54e5126",
+        "0003-core-renderloop-adaptive-timing-and-vrr-coalescing.patch": "30c5928fe6afaed46bde00b0aaa467d87a79c8f68b9e925b199f53b68e89a73c",
         "0004-telemetry-bounded-capture-and-input-probes.patch": "99a57436457c62fc32ba6931ffd56059c7679622bb2bcc1f2461172a1f750888",
-        "0005-drm-learned-commit-allowance.patch": "4bd2c5e3fdcd0262e66d902855563536f226dbc6c5ba79d844864dc77dd0d81f",
+        "0005-drm-learned-commit-allowance.patch": "fc76ddd5b91a6473f218b9d280301b3a97a827495e881e648beb98ee481ea992",
         "0006-drm-nvidia-output-lut.patch": "65a79d8d07e7d8dc5a5e99e1c469329bef3bb800ae789020462d5d6e09eed1e6",
-        "0007-compositor-linear-offload-with-cursor.patch": "c5258f418ff144e562d44b84508d519aa91c4f08c24630bd19508c111ce74b68",
-        "0008-drm-tearing-with-other-planes.patch": "dab59359c12d4ea56cde0090fed1f47d74d8f394839bf4c6f124e3e30a102637",
-        "0009-wayland-early-buffer-apply.patch": "3574dd89ca031de71cc6ba70aed99fab7d148a17455d4a6f463939f4a0a08e97"
+        "0007-compositor-linear-offload-with-cursor.patch": "b942572903566a24d08a2faa89675cab30bbe1e9a0308fd739499393b79556d6",
+        "0008-drm-tearing-with-other-planes.patch": "6530a6297f1a31ceb03f6d6177b2de652c2ad28167e108c57ce4c1f4ae53cd14",
+        "0009-wayland-early-buffer-apply.patch": "e5a66d69a06e2f32553ee61bb2a5666cae48a5678d46071d67fb1a453200e517"
       }
     },
     {

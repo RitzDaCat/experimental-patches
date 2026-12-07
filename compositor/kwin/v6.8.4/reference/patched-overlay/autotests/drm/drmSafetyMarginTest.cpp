@@ -23,6 +23,7 @@ class DrmSafetyMarginTest : public QObject
 private Q_SLOTS:
     void testCleanWindowsDescendToFloor();
     void testMissIsNeverRevisited();
+    void testTransientMissRelaxesAfterSustainedCleanWindows();
     void testTwoMissesRestoreCeiling();
     void testMissAtStockLeadIsIgnored();
 };
@@ -61,8 +62,25 @@ void DrmSafetyMarginTest::testMissIsNeverRevisited()
     QCOMPARE(margin.provenUnsafeLead().count(), missedLead.count());
     QCOMPARE(margin.allowance().count(), (missedLead + (s_ceiling - missedLead) / 2).count());
 
-    runCleanWindows(margin, 64);
+    runCleanWindows(margin, DrmSafetyMargin::s_relaxCleanWindows);
+    QCOMPARE(margin.provenUnsafeLead().count(), missedLead.count());
     QCOMPARE(margin.allowance().count(), (missedLead + s_headroom).count());
+}
+
+void DrmSafetyMarginTest::testTransientMissRelaxesAfterSustainedCleanWindows()
+{
+    DrmSafetyMargin margin;
+    margin.reset(s_refresh, s_ceiling);
+    runCleanWindows(margin, 4);
+    const auto missedLead = margin.allowance();
+
+    margin.addOutcome(missedLead, false);
+    QCOMPARE(margin.provenUnsafeLead().count(), missedLead.count());
+
+    runCleanWindows(margin, DrmSafetyMargin::s_relaxCleanWindows + 1);
+    const auto expectedRelax = std::max(s_headroom / 2, s_guard);
+    QCOMPARE(margin.provenUnsafeLead().count(), (missedLead - expectedRelax).count());
+    QVERIFY(margin.allowance() < missedLead + s_headroom);
 }
 
 void DrmSafetyMarginTest::testTwoMissesRestoreCeiling()

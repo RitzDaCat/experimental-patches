@@ -5,7 +5,7 @@ import pytest
 
 import support
 
-pytestmark = pytest.mark.feature("adaptive-margin", 35)
+pytestmark = pytest.mark.feature("adaptive-margin", 37)
 
 
 class AdaptiveMarginControllerTest(unittest.TestCase):
@@ -41,7 +41,7 @@ class AdaptiveMarginControllerTest(unittest.TestCase):
                              bound)
 
     def test_clean_windows_reduce_only_one_bounded_step(self):
-        self.assertEqual(self.controller.ceiling_ns, 1_041_666)
+        self.assertEqual(self.controller.ceiling_ns, 1_000_000)
         self.feed_window()
         state = self.controller.states["vsync"]
         self.assertTrue(state.warmed_up)
@@ -95,11 +95,13 @@ class AdaptiveMarginControllerTest(unittest.TestCase):
         self.assertTrue(all(not state.warmed_up for state in self.controller.states.values()))
 
     def test_cold_start_uses_stock_allowance_within_bounds(self):
-        # Starting at the ceiling would wake earlier than stock below 250 Hz,
-        # by 3.17 ms at 60 Hz, until the decay caught up.
+        # Ceiling is capped at stock 1 ms so lower refresh rates never wake
+        # earlier than stock even after external stalls.
         sixty = AdaptiveMarginController(1_000_000_000 // 60)
+        self.assertEqual(sixty.ceiling_ns, 1_000_000)
         self.assertEqual(sixty.states["vsync"].margin_ns, 1_000_000)
         thousand = AdaptiveMarginController(1_000_000)
+        self.assertEqual(thousand.ceiling_ns, 250_000)
         self.assertEqual(thousand.states["vsync"].margin_ns, 250_000)
 
     def test_ineligible_samples_do_not_train(self):

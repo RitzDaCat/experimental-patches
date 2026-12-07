@@ -14,11 +14,14 @@
 #include <QSize>
 
 #include <chrono>
+#include <optional>
+#include <vector>
 #include <xf86drmMode.h>
 
 #include "core/backendoutput.h"
 #include "core/colorpipeline.h"
 #include "core/colorspace.h"
+#include "core/outputlayer.h"
 #include "core/renderloop_p.h"
 #include "drm_blob.h"
 #include "drm_connector.h"
@@ -122,6 +125,39 @@ private:
     std::expected<void, OutputError> setCursorLegacy(DrmPipelineLayer *layer);
     static std::expected<void, OutputError> commitPipelinesLegacy(const QList<DrmPipeline *> &pipelines, DrmGpu *gpu, CommitMode mode, const QList<DrmObject *> &unusedObjects);
 
+    struct TestedLayerState
+    {
+        DrmPlane *plane = nullptr;
+        OutputLayerType type = OutputLayerType::Primary;
+        bool enabled = false;
+        uint32_t fbId = 0;
+        uint32_t format = 0;
+        uint64_t modifier = 0;
+        OutputTransform transform;
+        Rect sourceRect;
+        Rect targetRect;
+        QPointF hotspot;
+        uint64_t zpos = 0;
+        ColorPipeline colorPipeline;
+        YUVMatrixCoefficients yuvCoefficients = YUVMatrixCoefficients::Identity;
+        EncodingRange encodingRange = EncodingRange::Full;
+
+        bool operator==(const TestedLayerState &) const = default;
+    };
+
+    struct TestedFullState
+    {
+        DrmCrtc *crtc = nullptr;
+        std::shared_ptr<DrmConnectorMode> mode;
+        bool vrr = false;
+        ColorPipeline crtcColorPipeline;
+        std::vector<TestedLayerState> layers;
+
+        bool operator==(const TestedFullState &) const = default;
+    };
+
+    std::optional<TestedFullState> currentFullState() const;
+
     // atomic modesetting only
     std::expected<void, OutputError> prepareAtomicCommit(DrmAtomicCommit *commit, CommitMode mode, const std::shared_ptr<OutputFrame> &frame);
     bool isTearingPending() const;
@@ -139,6 +175,7 @@ private:
     ColorPipeline m_currentLegacyGamma;
     DrmCrtc *m_presentedCrtcColorCrtc = nullptr;
     std::optional<ColorPipeline> m_presentedCrtcColorPipeline;
+    std::optional<TestedFullState> m_testedFullState;
 
     struct State
     {

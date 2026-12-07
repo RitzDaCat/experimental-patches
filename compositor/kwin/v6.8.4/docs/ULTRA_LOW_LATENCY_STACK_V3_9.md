@@ -1,6 +1,6 @@
 # Ultra-low-latency KWin stack, revision 3.9
 
-> **Status 2026-12-06 (revision 36 / KWin 6.8.4):** This is the original
+> **Status 2026-12-06 (revision 37 / KWin 6.8.4):** This is the original
 > revision 3.9 design note written against KWin 6.7.3. Since then, KWin 6.8
 > replaced `QBasicTimer` with `PreciseTimer` upstream, VRR cadence coalescing
 > moved into consolidated patch `0003` (default ON behind

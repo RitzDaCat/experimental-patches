@@ -628,8 +628,10 @@ void SurfaceState::mergeInto(SurfaceState *target)
 void SurfaceInterfacePrivate::applyState(SurfaceState *next)
 {
     // An early applied buffer brings a new acquire fence even when the client
-    // attaches the same wl_buffer again, and its users have to wait for it.
-    const bool bufferChanged = (next->committed & SurfaceState::Field::Buffer) && (current->buffer != next->buffer || next->acquireFence.isValid());
+    // attaches the same wl_buffer again, and clearing a previous acquire fence
+    // drops stale sync_file state from the SurfaceItem as well.
+    const bool bufferChanged = (next->committed & SurfaceState::Field::Buffer)
+        && (current->buffer != next->buffer || next->acquireFence.isValid() || current->acquireFence.isValid());
     const bool opaqueRegionChanged = (next->committed & SurfaceState::Field::Opaque);
     const bool transformChanged = (next->committed & SurfaceState::Field::BufferTransform) && (current->bufferTransform != next->bufferTransform);
     const bool shadowChanged = (next->committed & SurfaceState::Field::Shadow);

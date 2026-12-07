@@ -14,10 +14,10 @@ instead of calling addDeviceRepaint() after newFramePrepared().
  src/backends/drm/drm_egl_layer.h           |  1 +
  src/backends/drm/drm_egl_layer_surface.cpp | 11 ++++-
  src/backends/drm/drm_egl_layer_surface.h   |  1 +
- src/compositor.cpp                         | 50 ++++++++++++++--------
+ src/compositor.cpp                         | 51 ++++++++++++++--------
  src/core/outputlayer.cpp                   |  5 +++
  src/core/outputlayer.h                     |  6 +++
- 7 files changed, 59 insertions(+), 20 deletions(-)
+ 7 files changed, 60 insertions(+), 20 deletions(-)
 
 diff --git a/src/backends/drm/drm_egl_layer.cpp b/src/backends/drm/drm_egl_layer.cpp
 index f254ae866e4a..a5ca34f2f9a0 100644
@@ -97,10 +97,10 @@ index b091a2f8c4fe..f23446f02311 100644
  private:
      enum class MultiGpuImportMode {
 diff --git a/src/compositor.cpp b/src/compositor.cpp
-index 7d2ba05961d8..9602a0ca6adf 100644
+index 7d2ba05961d8..3625147a3e3a 100644
 --- a/src/compositor.cpp
 +++ b/src/compositor.cpp
-@@ -888,25 +888,31 @@ std::pair<QList<Compositor::LayerData>, std::expected<void, OutputError>> Compos
+@@ -888,25 +888,32 @@ std::pair<QList<Compositor::LayerData>, std::expected<void, OutputError>> Compos
          toUpdate.insert(layer);
      }
  
@@ -138,7 +138,8 @@ index 7d2ba05961d8..9602a0ca6adf 100644
 +            return false;
          }
 +        SurfaceItem *const candidate = layer.view->layer()->scanoutDevice() ? layer.view->scanoutCandidate() : nullptr;
-+        return candidate && !ColorPipeline::create(candidate->colorDescription(), baseBlend, candidate->renderingIntent(), ColorPipeline::InputType::FixedPoint).isIdentity();
++        return candidate && candidate->colorDescription() != baseBlend
++            && !ColorPipeline::create(candidate->colorDescription(), baseBlend, candidate->renderingIntent(), ColorPipeline::InputType::FixedPoint).isIdentity();
 +    });
 +    bool postBlendOffloaded = false;
 +    if (scanoutNeedsEncode) {
@@ -150,7 +151,7 @@ index 7d2ba05961d8..9602a0ca6adf 100644
      }
      if (!postBlendOffloaded) {
          backendOutput->resetPostBlendPipeline();
-@@ -1104,12 +1110,18 @@ void Compositor::composite(RenderLoop *renderLoop)
+@@ -1104,12 +1111,18 @@ void Compositor::composite(RenderLoop *renderLoop)
              }
          });
          for (auto &layer : layers) {

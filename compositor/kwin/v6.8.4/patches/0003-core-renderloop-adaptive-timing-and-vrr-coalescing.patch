@@ -18,11 +18,11 @@ controllers bounded in nanoseconds relative to the output refresh period:
 - OutputFrame phase timestamps for gated bounded latency capture.
 ---
  src/core/renderbackend.cpp |  69 ++++++
- src/core/renderbackend.h   |  54 +++++
- src/core/renderloop.cpp    | 477 ++++++++++++++++++++++++++++++++++---
+ src/core/renderbackend.h   |  54 ++++
+ src/core/renderloop.cpp    | 495 ++++++++++++++++++++++++++++++++++---
  src/core/renderloop.h      |   8 +
  src/core/renderloop_p.h    |  77 ++++++
- 5 files changed, 651 insertions(+), 34 deletions(-)
+ 5 files changed, 669 insertions(+), 34 deletions(-)
 
 diff --git a/src/core/renderbackend.cpp b/src/core/renderbackend.cpp
 index 97cb6bb7eed1..ccda0b88f5e5 100644
@@ -223,7 +223,7 @@ index ca6854c4f2e6..9f1866040d06 100644
  
  /**
 diff --git a/src/core/renderloop.cpp b/src/core/renderloop.cpp
-index af4c5327591e..28be32da17e9 100644
+index af4c5327591e..bf8f87478adf 100644
 --- a/src/core/renderloop.cpp
 +++ b/src/core/renderloop.cpp
 @@ -6,6 +6,7 @@
@@ -234,7 +234,7 @@ index af4c5327591e..28be32da17e9 100644
  #include "options.h"
  #include "renderloop_p.h"
  #include "scene/surfaceitem.h"
-@@ -23,15 +24,355 @@ RenderLoopPrivate *RenderLoopPrivate::get(RenderLoop *loop)
+@@ -23,15 +24,373 @@ RenderLoopPrivate *RenderLoopPrivate::get(RenderLoop *loop)
      return loop->d.get();
  }
  
@@ -270,7 +270,7 @@ index af4c5327591e..28be32da17e9 100644
 +
 +static std::chrono::nanoseconds adaptiveMarginCeiling(std::chrono::nanoseconds refreshDuration)
 +{
-+    return std::max(refreshDuration / 4, 1ns);
++    return std::min<std::chrono::nanoseconds>(std::max(refreshDuration / 4, 1ns), 1ms);
 +}
  
  RenderLoopPrivate::RenderLoopPrivate(RenderLoop *q, BackendOutput *output)
@@ -316,7 +316,7 @@ index af4c5327591e..28be32da17e9 100644
 +
 +static std::chrono::nanoseconds renderBudgetBootstrap(std::chrono::nanoseconds refreshDuration)
 +{
-+    return std::max(refreshDuration / 2, 1ns);
++    return std::min<std::chrono::nanoseconds>(std::max(refreshDuration / 2, 1ns), 2ms);
 +}
 +
 +RenderLoopPrivate::AdaptiveRenderBudgetState &RenderLoopPrivate::adaptiveRenderBudgetState(AdaptiveMarginPath path)
@@ -383,7 +383,7 @@ index af4c5327591e..28be32da17e9 100644
 +            state.budget = target;
 +        } else if (target + renderBudgetHysteresis(refreshDuration) <= state.budget) {
 +            const auto difference = state.budget - target;
-+            state.budget = std::max(target, state.budget - std::max(difference / 4, guard));
++            state.budget = std::max(target, state.budget - std::max(difference / 2, guard));
 +        }
 +
 +        state.largestRenderDuration = 0ns;
@@ -392,6 +392,10 @@ index af4c5327591e..28be32da17e9 100644
 +    };
 +
 +    if (rawDuration <= 0ns) {
++        if (!state.warmedUp) {
++            state.budget = floor;
++            state.warmedUp = true;
++        }
 +        state.windowSampleCount++;
 +        if (state.windowSampleCount >= s_adaptiveRenderBudgetWindowSize) {
 +            closeWindow();
@@ -439,16 +443,30 @@ index af4c5327591e..28be32da17e9 100644
 +    // not being used has to be disarmed here as well; otherwise a flip strands a
 +    // pending wakeup on the timer that armed it and the repaint fires twice.
 +    if (coalescedVrrTimer && LatencyExperiment::vrrRepaintCoalescing()) {
-+        delayedVrrTimer.stop();
 +        const auto foregroundCadence = std::max(foregroundFrameTime, outputRefreshDuration(refreshRate));
 +        const auto currentTime = std::chrono::steady_clock::now().time_since_epoch();
-+        const auto foregroundDeadline = std::max(lastPresentationTimestamp + foregroundCadence, currentTime);
-+        if (s_printDebugInfo) {
-+            lastRepaintDecision = RepaintTelemetryDecision::CadenceDeferred;
-+            lastVrrForegroundCadence = foregroundCadence;
-+            lastVrrFallbackDeadline = foregroundDeadline;
++        const auto foregroundDeadline = lastPresentationTimestamp + foregroundCadence;
++        if (foregroundDeadline > currentTime) {
++            delayedVrrTimer.stop();
++            if (s_printDebugInfo) {
++                lastRepaintDecision = RepaintTelemetryDecision::CadenceDeferred;
++                lastVrrForegroundCadence = foregroundCadence;
++                lastVrrFallbackDeadline = foregroundDeadline;
++            }
++            coalescedVrrTimer->start(foregroundDeadline);
++        } else {
++            // The foreground frame is already overdue (hitch, loading, or FPS dip):
++            // defer with the stock 30 Hz timer so background damage does not fire
++            // immediately before the late game frame or spam high-rate wakeups.
++            coalescedVrrTimer->stop();
++            if (s_printDebugInfo) {
++                lastRepaintDecision = RepaintTelemetryDecision::StockDeferred;
++                lastVrrForegroundCadence = foregroundCadence;
++                lastVrrFallbackDeadline = 0ns;
++            }
++            constexpr std::chrono::milliseconds s_delayVrrTimer = 1'000ms / 30;
++            delayedVrrTimer.start(s_delayVrrTimer, Qt::PreciseTimer, q);
 +        }
-+        coalescedVrrTimer->start(foregroundDeadline);
 +    } else {
 +        if (coalescedVrrTimer) {
 +            coalescedVrrTimer->stop();
@@ -591,7 +609,7 @@ index af4c5327591e..28be32da17e9 100644
  }
  
  void RenderLoopPrivate::scheduleNextRepaint(std::optional<std::chrono::steady_clock::time_point> presentNotBefore)
-@@ -58,8 +399,11 @@ void RenderLoopPrivate::scheduleRepaint(std::chrono::nanoseconds lastTargetTimes
+@@ -58,8 +417,11 @@ void RenderLoopPrivate::scheduleRepaint(std::chrono::nanoseconds lastTargetTimes
      std::chrono::nanoseconds targetTimestamp;
  
      // Estimate when it's a good time to perform the next compositing cycle.
@@ -605,7 +623,7 @@ index af4c5327591e..28be32da17e9 100644
  
      if (presentationMode == PresentationMode::VSync) {
          // normal presentation: pageflips only happen at vblank
-@@ -78,6 +422,7 @@ void RenderLoopPrivate::scheduleRepaint(std::chrono::nanoseconds lastTargetTimes
+@@ -78,6 +440,7 @@ void RenderLoopPrivate::scheduleRepaint(std::chrono::nanoseconds lastTargetTimes
              // if it's been a while since the last frame, the GPU is likely in a low power state and render time will be increased
              // -> take that into account and start compositing very early
              expectedCompositingTime = std::max(vblankInterval - 1us, expectedCompositingTime);
@@ -613,7 +631,7 @@ index af4c5327591e..28be32da17e9 100644
          }
          uint64_t pageflipsInAdvance = std::min<int64_t>(expectedCompositingTime / vblankInterval + 1, maxPendingFrameCount);
  
-@@ -146,8 +491,13 @@ void RenderLoopPrivate::scheduleRepaint(std::chrono::nanoseconds lastTargetTimes
+@@ -146,8 +509,13 @@ void RenderLoopPrivate::scheduleRepaint(std::chrono::nanoseconds lastTargetTimes
      }
  
      lastPresentNotBefore = presentNotBefore;
@@ -627,7 +645,7 @@ index af4c5327591e..28be32da17e9 100644
      compositeTimer.start(nextRenderTimestamp);
  }
  
-@@ -163,16 +513,60 @@ void RenderLoopPrivate::notifyFrameDropped()
+@@ -163,16 +531,60 @@ void RenderLoopPrivate::notifyFrameDropped()
  
  void RenderLoopPrivate::notifyFrameCompleted(std::chrono::nanoseconds timestamp, std::optional<RenderTimeSpan> renderTime, PresentationMode mode, OutputFrame *frame)
  {
@@ -694,7 +712,7 @@ index af4c5327591e..28be32da17e9 100644
      }
  
      Q_ASSERT(pendingFrameCount > 0);
-@@ -181,10 +575,7 @@ void RenderLoopPrivate::notifyFrameCompleted(std::chrono::nanoseconds timestamp,
+@@ -181,10 +593,7 @@ void RenderLoopPrivate::notifyFrameCompleted(std::chrono::nanoseconds timestamp,
      notifyVblank(timestamp);
  
      if (renderTime) {
@@ -706,7 +724,7 @@ index af4c5327591e..28be32da17e9 100644
      }
      const auto now = std::chrono::steady_clock::now().time_since_epoch();
      if (compositeTimer.isActive() && now > lastPresentNotBefore) {
-@@ -223,6 +614,9 @@ void RenderLoop::timerEvent(QTimerEvent *event)
+@@ -223,6 +632,9 @@ void RenderLoop::timerEvent(QTimerEvent *event)
  
  void RenderLoopPrivate::dispatch()
  {
@@ -716,7 +734,7 @@ index af4c5327591e..28be32da17e9 100644
      Q_EMIT q->frameRequested(q);
  }
  
-@@ -276,6 +670,8 @@ void RenderLoop::setRefreshRate(int refreshRate)
+@@ -276,6 +688,8 @@ void RenderLoop::setRefreshRate(int refreshRate)
          return;
      }
      d->refreshRate = refreshRate;
@@ -725,7 +743,7 @@ index af4c5327591e..28be32da17e9 100644
      Q_EMIT refreshRateChanged();
  
      if (d->compositeTimer.isActive()) {
-@@ -293,13 +689,25 @@ void RenderLoop::scheduleRepaint(Item *item, OutputLayer *outputLayer, std::opti
+@@ -293,13 +707,25 @@ void RenderLoop::scheduleRepaint(Item *item, OutputLayer *outputLayer, std::opti
      if (d->preparingNewFrame) {
          return;
      }
@@ -757,7 +775,7 @@ index af4c5327591e..28be32da17e9 100644
  
      const bool vrr = d->presentationMode == PresentationMode::AdaptiveSync || d->presentationMode == PresentationMode::AdaptiveAsync;
      const bool tearing = d->presentationMode == PresentationMode::Async || d->presentationMode == PresentationMode::AdaptiveAsync;
-@@ -314,34 +722,35 @@ void RenderLoop::scheduleRepaint(Item *item, OutputLayer *outputLayer, std::opti
+@@ -314,34 +740,35 @@ void RenderLoop::scheduleRepaint(Item *item, OutputLayer *outputLayer, std::opti
  }
  
  Item *RenderLoop::repaintDriver() const
@@ -807,7 +825,7 @@ index af4c5327591e..28be32da17e9 100644
  }
  
  std::chrono::nanoseconds RenderLoop::lastPresentationTimestamp() const
-@@ -369,7 +778,7 @@ void RenderLoop::setMaxPendingFrameCount(uint32_t maxCount)
+@@ -369,7 +796,7 @@ void RenderLoop::setMaxPendingFrameCount(uint32_t maxCount)
  
  std::chrono::nanoseconds RenderLoop::predictedRenderTime() const
  {

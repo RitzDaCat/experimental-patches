@@ -42,7 +42,7 @@ class AdaptiveMarginController:
 
     @property
     def ceiling_ns(self):
-        return max(self.refresh_ns // 4, 1)
+        return min(max(self.refresh_ns // 4, 1), self.stock_margin_ns)
 
     @property
     def initial_ns(self):

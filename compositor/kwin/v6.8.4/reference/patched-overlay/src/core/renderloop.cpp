@@ -55,7 +55,7 @@ static std::chrono::nanoseconds adaptiveMarginHysteresis(std::chrono::nanosecond
 
 static std::chrono::nanoseconds adaptiveMarginCeiling(std::chrono::nanoseconds refreshDuration)
 {
-    return std::max(refreshDuration / 4, 1ns);
+    return std::min<std::chrono::nanoseconds>(std::max(refreshDuration / 4, 1ns), 1ms);
 }
 
 RenderLoopPrivate::RenderLoopPrivate(RenderLoop *q, BackendOutput *output)
@@ -101,7 +101,7 @@ static std::chrono::nanoseconds renderBudgetCeiling(std::chrono::nanoseconds ref
 
 static std::chrono::nanoseconds renderBudgetBootstrap(std::chrono::nanoseconds refreshDuration)
 {
-    return std::max(refreshDuration / 2, 1ns);
+    return std::min<std::chrono::nanoseconds>(std::max(refreshDuration / 2, 1ns), 2ms);
 }
 
 RenderLoopPrivate::AdaptiveRenderBudgetState &RenderLoopPrivate::adaptiveRenderBudgetState(AdaptiveMarginPath path)
@@ -168,7 +168,7 @@ void RenderLoopPrivate::updateAdaptiveRenderBudget(AdaptiveMarginPath path, std:
             state.budget = target;
         } else if (target + renderBudgetHysteresis(refreshDuration) <= state.budget) {
             const auto difference = state.budget - target;
-            state.budget = std::max(target, state.budget - std::max(difference / 4, guard));
+            state.budget = std::max(target, state.budget - std::max(difference / 2, guard));
         }
 
         state.largestRenderDuration = 0ns;
@@ -177,6 +177,10 @@ void RenderLoopPrivate::updateAdaptiveRenderBudget(AdaptiveMarginPath path, std:
     };
 
     if (rawDuration <= 0ns) {
+        if (!state.warmedUp) {
+            state.budget = floor;
+            state.warmedUp = true;
+        }
         state.windowSampleCount++;
         if (state.windowSampleCount >= s_adaptiveRenderBudgetWindowSize) {
             closeWindow();
@@ -224,16 +228,30 @@ void RenderLoopPrivate::startDelayedVrrTimer(std::chrono::nanoseconds foreground
     // not being used has to be disarmed here as well; otherwise a flip strands a
     // pending wakeup on the timer that armed it and the repaint fires twice.
     if (coalescedVrrTimer && LatencyExperiment::vrrRepaintCoalescing()) {
-        delayedVrrTimer.stop();
         const auto foregroundCadence = std::max(foregroundFrameTime, outputRefreshDuration(refreshRate));
         const auto currentTime = std::chrono::steady_clock::now().time_since_epoch();
-        const auto foregroundDeadline = std::max(lastPresentationTimestamp + foregroundCadence, currentTime);
-        if (s_printDebugInfo) {
-            lastRepaintDecision = RepaintTelemetryDecision::CadenceDeferred;
-            lastVrrForegroundCadence = foregroundCadence;
-            lastVrrFallbackDeadline = foregroundDeadline;
+        const auto foregroundDeadline = lastPresentationTimestamp + foregroundCadence;
+        if (foregroundDeadline > currentTime) {
+            delayedVrrTimer.stop();
+            if (s_printDebugInfo) {
+                lastRepaintDecision = RepaintTelemetryDecision::CadenceDeferred;
+                lastVrrForegroundCadence = foregroundCadence;
+                lastVrrFallbackDeadline = foregroundDeadline;
+            }
+            coalescedVrrTimer->start(foregroundDeadline);
+        } else {
+            // The foreground frame is already overdue (hitch, loading, or FPS dip):
+            // defer with the stock 30 Hz timer so background damage does not fire
+            // immediately before the late game frame or spam high-rate wakeups.
+            coalescedVrrTimer->stop();
+            if (s_printDebugInfo) {
+                lastRepaintDecision = RepaintTelemetryDecision::StockDeferred;
+                lastVrrForegroundCadence = foregroundCadence;
+                lastVrrFallbackDeadline = 0ns;
+            }
+            constexpr std::chrono::milliseconds s_delayVrrTimer = 1'000ms / 30;
+            delayedVrrTimer.start(s_delayVrrTimer, Qt::PreciseTimer, q);
         }
-        coalescedVrrTimer->start(foregroundDeadline);
     } else {
         if (coalescedVrrTimer) {
             coalescedVrrTimer->stop();
