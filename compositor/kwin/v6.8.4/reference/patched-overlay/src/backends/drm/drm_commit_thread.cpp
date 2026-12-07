@@ -110,14 +110,27 @@ DrmCommitThread::DrmCommitThread(DrmGpu *gpu, const QString &name)
                 workStart = wakeupTime;
             }
             optimizeCommits(m_targetPageflipTime);
-            if (!m_commits.front()->isReadyFor(m_targetPageflipTime)) {
+            const auto slop = pageflipSlop();
+            if (!m_commits.front()->isReadyFor(m_targetPageflipTime, slop)) {
                 // no commit is ready yet, reschedule
                 if (s_latencyCaptureEnabled) {
                     m_readinessRetries++;
                 }
                 if (m_vrr || m_tearing || m_commits.front()->isTearing()) {
-                    if (LatencyExperiment::earlyBufferApply() && waitForBuffers(lock) == BufferWaitResult::Ready) {
-                        m_targetPageflipTime = std::max(m_targetPageflipTime, std::chrono::steady_clock::now());
+                    if (LatencyExperiment::earlyBufferApply()) {
+                        const auto waitResult = waitForBuffers(lock);
+                        if (waitResult == BufferWaitResult::Ready) {
+                            m_targetPageflipTime = std::max(m_targetPageflipTime, std::chrono::steady_clock::now());
+                        } else if (waitResult == BufferWaitResult::NoUnreadableBuffers && !m_commits.empty()) {
+                            const auto readyTarget = m_commits.front()->earliestReadyTarget(slop);
+                            if (readyTarget && *readyTarget > m_targetPageflipTime) {
+                                m_targetPageflipTime = *readyTarget;
+                            } else {
+                                m_targetPageflipTime += 50us;
+                            }
+                        } else {
+                            m_targetPageflipTime += 50us;
+                        }
                     } else {
                         m_targetPageflipTime += 50us;
                     }
@@ -313,10 +326,11 @@ void DrmCommitThread::optimizeCommits(TimePoint pageflipTarget)
     if (m_commits.size() <= 1) {
         return;
     }
+    const auto slop = pageflipSlop();
     // merge commits in the front that are already ready (regardless of which planes they modify)
     if (m_commits.front()->areBuffersReadable()) {
-        const auto firstNotReady = std::find_if(m_commits.begin() + 1, m_commits.end(), [pageflipTarget](const auto &commit) {
-            return !commit->isReadyFor(pageflipTarget);
+        const auto firstNotReady = std::find_if(m_commits.begin() + 1, m_commits.end(), [pageflipTarget, slop](const auto &commit) {
+            return !commit->isReadyFor(pageflipTarget, slop);
         });
         if (firstNotReady != m_commits.begin() + 1) {
             auto merged = mergeCommits(std::span(m_commits.begin(), firstNotReady));
@@ -329,8 +343,8 @@ void DrmCommitThread::optimizeCommits(TimePoint pageflipTarget)
     for (auto it = m_commits.begin(); it != m_commits.end();) {
         const auto startIt = it;
         auto &startCommit = *startIt;
-        const auto firstNotSamePlaneNotReady = std::find_if(startIt + 1, m_commits.end(), [&startCommit, pageflipTarget](const auto &commit) {
-            return startCommit->modifiedPlanes() != commit->modifiedPlanes() || !commit->isReadyFor(pageflipTarget);
+        const auto firstNotSamePlaneNotReady = std::find_if(startIt + 1, m_commits.end(), [&startCommit, pageflipTarget, slop](const auto &commit) {
+            return startCommit->modifiedPlanes() != commit->modifiedPlanes() || !commit->isReadyFor(pageflipTarget, slop);
         });
         if (firstNotSamePlaneNotReady == startIt + 1) {
             it++;
@@ -346,7 +360,7 @@ void DrmCommitThread::optimizeCommits(TimePoint pageflipTarget)
         return;
     }
     std::unique_ptr<DrmAtomicCommit> front;
-    if (m_commits.front()->isReadyFor(pageflipTarget)) {
+    if (m_commits.front()->isReadyFor(pageflipTarget, slop)) {
         // can't just move the commit, or merging might drop the last reference
         // to an OutputFrame, which should only happen in the main thread
         front = std::make_unique<DrmAtomicCommit>(*m_commits.front());
@@ -356,7 +370,7 @@ void DrmCommitThread::optimizeCommits(TimePoint pageflipTarget)
     // try to move commits that are ready to the front
     for (auto it = m_commits.begin() + 1; it != m_commits.end();) {
         auto &commit = *it;
-        if (!commit->isReadyFor(pageflipTarget)) {
+        if (!commit->isReadyFor(pageflipTarget, slop)) {
             it++;
             continue;
         }
@@ -474,9 +488,10 @@ DrmCommitThread::BufferWaitResult DrmCommitThread::waitForBuffers(std::unique_lo
     }
     m_waitBuffers.clear();
     std::optional<TimePoint> deadline = maxDeadline;
+    const auto slop = pageflipSlop();
     for (const auto &commit : m_commits) {
         commit->addUnreadableBuffers(m_waitBuffers);
-        const auto readyTarget = commit->earliestReadyTarget();
+        const auto readyTarget = commit->earliestReadyTarget(slop);
         if (readyTarget && *readyTarget > m_targetPageflipTime) {
             deadline = std::min(deadline.value_or(*readyTarget), *readyTarget);
         }
@@ -641,6 +656,14 @@ std::chrono::nanoseconds DrmCommitThread::currentBaseSafetyMargin() const
 std::chrono::nanoseconds DrmCommitThread::currentAdditionalSafetyMargin() const
 {
     return LatencyExperiment::adaptiveSafetyMargin() ? m_commitOverhead.allowance() : m_stockAdditionalSafetyMargin;
+}
+
+std::chrono::nanoseconds DrmCommitThread::pageflipSlop() const
+{
+    if (LatencyExperiment::adaptiveSafetyMargin() && m_minVblankInterval > 0ns) {
+        return std::min<std::chrono::nanoseconds>(DrmAtomicCommit::s_defaultPageflipSlop, std::max(m_minVblankInterval / 16, 1ns));
+    }
+    return DrmAtomicCommit::s_defaultPageflipSlop;
 }
 
 void DrmCommitThread::learnFromPageflip(TimePoint pageflip)

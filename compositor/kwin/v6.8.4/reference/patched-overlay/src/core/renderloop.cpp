@@ -49,7 +49,7 @@ static unsigned int adaptiveWindowSize(unsigned int reference240Hz, unsigned int
 
 static std::chrono::nanoseconds adaptiveMarginFloor(std::chrono::nanoseconds refreshDuration)
 {
-    return std::min<std::chrono::nanoseconds>(std::max(refreshDuration / 256, 1ns), 20us);
+    return std::min<std::chrono::nanoseconds>(std::max(refreshDuration / 512, 1ns), 10us);
 }
 
 static std::chrono::nanoseconds adaptiveMarginGuard(std::chrono::nanoseconds refreshDuration)
@@ -90,7 +90,7 @@ RenderLoopPrivate::RenderLoopPrivate(RenderLoop *q, BackendOutput *output)
 
 static std::chrono::nanoseconds renderBudgetFloor(std::chrono::nanoseconds refreshDuration)
 {
-    return std::min<std::chrono::nanoseconds>(std::max(refreshDuration / 64, 1ns), 65us);
+    return std::min<std::chrono::nanoseconds>(std::max(refreshDuration / 256, 1ns), 20us);
 }
 
 static std::chrono::nanoseconds renderBudgetGuard(std::chrono::nanoseconds refreshDuration)
@@ -134,11 +134,10 @@ void RenderLoopPrivate::resetAdaptiveRenderBudgets()
 
 std::chrono::nanoseconds RenderLoopPrivate::renderPrediction() const
 {
-    const auto stockPrediction = renderJournal.result();
-    const auto &state = adaptiveRenderBudgetState(adaptiveMarginPath(presentationMode));
     if (LatencyExperiment::renderBudgetMode() != 2) {
-        return stockPrediction;
+        return renderJournal.result();
     }
+    const auto &state = adaptiveRenderBudgetState(adaptiveMarginPath(presentationMode));
     if (!state.warmedUp) {
         return renderBudgetBootstrap(outputRefreshDuration(refreshRate));
     }
@@ -218,7 +217,7 @@ void RenderLoopPrivate::updateAdaptiveRenderBudget(AdaptiveMarginPath path, std:
         const auto sampleTarget = targetFor(boundedDuration);
         if (sampleTarget > state.budget) {
             state.emergencyBudget = std::max(state.emergencyBudget, sampleTarget);
-            state.emergencyFramesLeft = s_adaptiveRenderEmergencyFrames;
+            state.emergencyFramesLeft = adaptiveWindowSize(s_adaptiveRenderEmergencyFrames, 2u, refreshDuration);
         }
 
         const auto repeatedTailTarget = targetFor(state.secondLargestRenderDuration);
@@ -635,7 +634,7 @@ void RenderLoopPrivate::notifyFrameCompleted(std::chrono::nanoseconds timestamp,
 
     notifyVblank(timestamp);
 
-    if (renderTime) {
+    if (renderTime && (LatencyExperiment::renderBudgetMode() != 2 || m_debugOutput)) {
         renderJournal.add(stockRenderDuration, timestamp);
     }
     const auto now = std::chrono::steady_clock::now().time_since_epoch();

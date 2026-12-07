@@ -1,4 +1,4 @@
-From 4753a3f6bf56fd0e603bb69a5b7011ab16466200 Mon Sep 17 00:00:00 2001
+From 68b9e5b959723daf77e1567ecef238c4c2e0a6d3 Mon Sep 17 00:00:00 2001
 From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
 Date: Thu, 3 Dec 2026 12:15:00 -0600
 Subject: [PATCH] core/renderloop: add adaptive timing controllers and VRR
@@ -17,15 +17,37 @@ controllers bounded in nanoseconds relative to the output refresh period:
   30 Hz unrelated-damage fallback.
 - OutputFrame phase timestamps for gated bounded latency capture.
 ---
- src/compositor.cpp         |  11 +-
- src/core/renderbackend.cpp |  69 +++++
- src/core/renderbackend.h   |  54 ++++
- src/core/renderloop.cpp    | 548 ++++++++++++++++++++++++++++++++++---
- src/core/renderloop.h      |   8 +
- src/core/renderloop_p.h    |  79 ++++++
- src/scene/surfaceitem.cpp  |  26 +-
- 7 files changed, 752 insertions(+), 43 deletions(-)
+ src/backends/drm/drm_egl_layer_surface.cpp  |   4 +-
+ src/compositor.cpp                          |  11 +-
+ src/core/renderbackend.cpp                  |  69 +++
+ src/core/renderbackend.h                    |  54 ++
+ src/core/renderloop.cpp                     | 549 ++++++++++++++++++--
+ src/core/renderloop.h                       |   8 +
+ src/core/renderloop_p.h                     |  79 +++
+ src/opengl/eglcontext.cpp                   |  26 +
+ src/opengl/eglcontext.h                     |   4 +
+ src/opengl/glrendertimequery.cpp            |   9 +-
+ src/plugins/screencast/screencaststream.cpp |   7 +-
+ src/scene/surfaceitem.cpp                   |  34 +-
+ src/utils/vsyncsource.cpp                   |  15 +
+ src/utils/vsyncsource.h                     |   1 +
+ 14 files changed, 820 insertions(+), 50 deletions(-)
 
+diff --git a/src/backends/drm/drm_egl_layer_surface.cpp b/src/backends/drm/drm_egl_layer_surface.cpp
+index 9c6bb41..fa69430 100644
+--- a/src/backends/drm/drm_egl_layer_surface.cpp
++++ b/src/backends/drm/drm_egl_layer_surface.cpp
+@@ -267,7 +267,9 @@ bool EglGbmLayerSurface::endRendering(const Region &damagedDeviceRegion, OutputF
+         m_surface->compositingTimeQuery->end();
+         frame->addRenderTimeQuery(std::move(m_surface->compositingTimeQuery));
+     }
+-    glFlush();
++    // EGLNativeFence flushes the GL stream after creating the sync object (or
++    // directly when native fences are unsupported), so an extra glFlush() here
++    // would flush twice on every composited frame.
+     EGLNativeFence sourceFence(m_eglBackend->eglDisplayObject());
+     if (!sourceFence.isValid() || s_forcePresentSync) {
+         // llvmpipe doesn't do synchronization properly: https://gitlab.freedesktop.org/mesa/mesa/-/issues/9375
 diff --git a/src/compositor.cpp b/src/compositor.cpp
 index 28151db..e86fa58 100644
 --- a/src/compositor.cpp
@@ -259,7 +281,7 @@ index ca6854c..9f18660 100644
  
  /**
 diff --git a/src/core/renderloop.cpp b/src/core/renderloop.cpp
-index af4c532..ce12f71 100644
+index af4c532..54be4c8 100644
 --- a/src/core/renderloop.cpp
 +++ b/src/core/renderloop.cpp
 @@ -6,6 +6,7 @@
@@ -270,7 +292,7 @@ index af4c532..ce12f71 100644
  #include "options.h"
  #include "renderloop_p.h"
  #include "scene/surfaceitem.h"
-@@ -23,15 +24,386 @@ RenderLoopPrivate *RenderLoopPrivate::get(RenderLoop *loop)
+@@ -23,15 +24,385 @@ RenderLoopPrivate *RenderLoopPrivate::get(RenderLoop *loop)
      return loop->d.get();
  }
  
@@ -300,7 +322,7 @@ index af4c532..ce12f71 100644
 +
 +static std::chrono::nanoseconds adaptiveMarginFloor(std::chrono::nanoseconds refreshDuration)
 +{
-+    return std::min<std::chrono::nanoseconds>(std::max(refreshDuration / 256, 1ns), 20us);
++    return std::min<std::chrono::nanoseconds>(std::max(refreshDuration / 512, 1ns), 10us);
 +}
 +
 +static std::chrono::nanoseconds adaptiveMarginGuard(std::chrono::nanoseconds refreshDuration)
@@ -341,7 +363,7 @@ index af4c532..ce12f71 100644
 +
 +static std::chrono::nanoseconds renderBudgetFloor(std::chrono::nanoseconds refreshDuration)
 +{
-+    return std::min<std::chrono::nanoseconds>(std::max(refreshDuration / 64, 1ns), 65us);
++    return std::min<std::chrono::nanoseconds>(std::max(refreshDuration / 256, 1ns), 20us);
 +}
 +
 +static std::chrono::nanoseconds renderBudgetGuard(std::chrono::nanoseconds refreshDuration)
@@ -385,11 +407,10 @@ index af4c532..ce12f71 100644
 +
 +std::chrono::nanoseconds RenderLoopPrivate::renderPrediction() const
 +{
-+    const auto stockPrediction = renderJournal.result();
-+    const auto &state = adaptiveRenderBudgetState(adaptiveMarginPath(presentationMode));
 +    if (LatencyExperiment::renderBudgetMode() != 2) {
-+        return stockPrediction;
++        return renderJournal.result();
 +    }
++    const auto &state = adaptiveRenderBudgetState(adaptiveMarginPath(presentationMode));
 +    if (!state.warmedUp) {
 +        return renderBudgetBootstrap(outputRefreshDuration(refreshRate));
 +    }
@@ -469,7 +490,7 @@ index af4c532..ce12f71 100644
 +        const auto sampleTarget = targetFor(boundedDuration);
 +        if (sampleTarget > state.budget) {
 +            state.emergencyBudget = std::max(state.emergencyBudget, sampleTarget);
-+            state.emergencyFramesLeft = s_adaptiveRenderEmergencyFrames;
++            state.emergencyFramesLeft = adaptiveWindowSize(s_adaptiveRenderEmergencyFrames, 2u, refreshDuration);
 +        }
 +
 +        const auto repeatedTailTarget = targetFor(state.secondLargestRenderDuration);
@@ -658,7 +679,7 @@ index af4c532..ce12f71 100644
  }
  
  void RenderLoopPrivate::scheduleNextRepaint(std::optional<std::chrono::steady_clock::time_point> presentNotBefore)
-@@ -58,8 +430,12 @@ void RenderLoopPrivate::scheduleRepaint(std::chrono::nanoseconds lastTargetTimes
+@@ -58,8 +429,12 @@ void RenderLoopPrivate::scheduleRepaint(std::chrono::nanoseconds lastTargetTimes
      std::chrono::nanoseconds targetTimestamp;
  
      // Estimate when it's a good time to perform the next compositing cycle.
@@ -673,7 +694,7 @@ index af4c532..ce12f71 100644
  
      if (presentationMode == PresentationMode::VSync) {
          // normal presentation: pageflips only happen at vblank
-@@ -74,10 +450,23 @@ void RenderLoopPrivate::scheduleRepaint(std::chrono::nanoseconds lastTargetTimes
+@@ -74,10 +449,23 @@ void RenderLoopPrivate::scheduleRepaint(std::chrono::nanoseconds lastTargetTimes
          // the first pageflip after the last target
          const uint64_t pageflipsSinceLastToLastTarget = std::max<int64_t>(std::round((lastTargetTimestamp - lastPresentationTimestamp).count() / double(vblankInterval.count())), 0) + 1;
  
@@ -700,7 +721,7 @@ index af4c532..ce12f71 100644
          }
          uint64_t pageflipsInAdvance = std::min<int64_t>(expectedCompositingTime / vblankInterval + 1, maxPendingFrameCount);
  
-@@ -88,8 +477,10 @@ void RenderLoopPrivate::scheduleRepaint(std::chrono::nanoseconds lastTargetTimes
+@@ -88,8 +476,10 @@ void RenderLoopPrivate::scheduleRepaint(std::chrono::nanoseconds lastTargetTimes
              wasTripleBuffering = true;
              doubleBufferingCounter = 0;
          } else if (wasTripleBuffering) {
@@ -713,7 +734,7 @@ index af4c532..ce12f71 100644
                  wasTripleBuffering = false;
              } else if (expectedCompositingTime >= vblankInterval * 0.95) {
                  // also don't switch back if render times are just barely enough for double buffering
-@@ -146,8 +537,14 @@ void RenderLoopPrivate::scheduleRepaint(std::chrono::nanoseconds lastTargetTimes
+@@ -146,8 +536,14 @@ void RenderLoopPrivate::scheduleRepaint(std::chrono::nanoseconds lastTargetTimes
      }
  
      lastPresentNotBefore = presentNotBefore;
@@ -728,7 +749,7 @@ index af4c532..ce12f71 100644
      compositeTimer.start(nextRenderTimestamp);
  }
  
-@@ -163,16 +560,74 @@ void RenderLoopPrivate::notifyFrameDropped()
+@@ -163,16 +559,74 @@ void RenderLoopPrivate::notifyFrameDropped()
  
  void RenderLoopPrivate::notifyFrameCompleted(std::chrono::nanoseconds timestamp, std::optional<RenderTimeSpan> renderTime, PresentationMode mode, OutputFrame *frame)
  {
@@ -809,19 +830,21 @@ index af4c532..ce12f71 100644
      }
  
      Q_ASSERT(pendingFrameCount > 0);
-@@ -181,10 +636,7 @@ void RenderLoopPrivate::notifyFrameCompleted(std::chrono::nanoseconds timestamp,
+@@ -180,11 +634,8 @@ void RenderLoopPrivate::notifyFrameCompleted(std::chrono::nanoseconds timestamp,
+ 
      notifyVblank(timestamp);
  
-     if (renderTime) {
+-    if (renderTime) {
 -        // timings are pretty unpredictable in the sub-millisecond range; this minimum
 -        // ensures that when CPU or GPU power states change, we don't drop any frames
 -        const std::chrono::nanoseconds minimumTime = std::chrono::milliseconds(2);
 -        renderJournal.add(std::max(minimumTime, renderTime->end - renderTime->start), timestamp);
++    if (renderTime && (LatencyExperiment::renderBudgetMode() != 2 || m_debugOutput)) {
 +        renderJournal.add(stockRenderDuration, timestamp);
      }
      const auto now = std::chrono::steady_clock::now().time_since_epoch();
      if (compositeTimer.isActive() && now > lastPresentNotBefore) {
-@@ -223,6 +675,9 @@ void RenderLoop::timerEvent(QTimerEvent *event)
+@@ -223,6 +674,9 @@ void RenderLoop::timerEvent(QTimerEvent *event)
  
  void RenderLoopPrivate::dispatch()
  {
@@ -831,7 +854,7 @@ index af4c532..ce12f71 100644
      Q_EMIT q->frameRequested(q);
  }
  
-@@ -276,6 +731,8 @@ void RenderLoop::setRefreshRate(int refreshRate)
+@@ -276,6 +730,8 @@ void RenderLoop::setRefreshRate(int refreshRate)
          return;
      }
      d->refreshRate = refreshRate;
@@ -840,7 +863,7 @@ index af4c532..ce12f71 100644
      Q_EMIT refreshRateChanged();
  
      if (d->compositeTimer.isActive()) {
-@@ -293,13 +750,25 @@ void RenderLoop::scheduleRepaint(Item *item, OutputLayer *outputLayer, std::opti
+@@ -293,13 +749,25 @@ void RenderLoop::scheduleRepaint(Item *item, OutputLayer *outputLayer, std::opti
      if (d->preparingNewFrame) {
          return;
      }
@@ -872,7 +895,7 @@ index af4c532..ce12f71 100644
  
      const bool vrr = d->presentationMode == PresentationMode::AdaptiveSync || d->presentationMode == PresentationMode::AdaptiveAsync;
      const bool tearing = d->presentationMode == PresentationMode::Async || d->presentationMode == PresentationMode::AdaptiveAsync;
-@@ -314,34 +783,35 @@ void RenderLoop::scheduleRepaint(Item *item, OutputLayer *outputLayer, std::opti
+@@ -314,34 +782,35 @@ void RenderLoop::scheduleRepaint(Item *item, OutputLayer *outputLayer, std::opti
  }
  
  Item *RenderLoop::repaintDriver() const
@@ -922,7 +945,7 @@ index af4c532..ce12f71 100644
  }
  
  std::chrono::nanoseconds RenderLoop::lastPresentationTimestamp() const
-@@ -369,7 +839,7 @@ void RenderLoop::setMaxPendingFrameCount(uint32_t maxCount)
+@@ -369,7 +838,7 @@ void RenderLoop::setMaxPendingFrameCount(uint32_t maxCount)
  
  std::chrono::nanoseconds RenderLoop::predictedRenderTime() const
  {
@@ -1083,8 +1106,126 @@ index 5a65911..7648902 100644
  };
  
  } // namespace KWin
+diff --git a/src/opengl/eglcontext.cpp b/src/opengl/eglcontext.cpp
+index 8603666..be16049 100644
+--- a/src/opengl/eglcontext.cpp
++++ b/src/opengl/eglcontext.cpp
+@@ -115,6 +115,10 @@ EglContext::EglContext(EglDisplay *display, EGLConfig config, ::EGLContext conte
+ EglContext::~EglContext()
+ {
+     (void)makeCurrent();
++    if (!m_timerQueryPool.isEmpty()) {
++        glDeleteQueries(m_timerQueryPool.size(), m_timerQueryPool.constData());
++        m_timerQueryPool.clear();
++    }
+     m_shaderManager.reset();
+     m_streamingBuffer.reset();
+     m_indexBuffer.reset();
+@@ -122,6 +126,28 @@ EglContext::~EglContext()
+     eglDestroyContext(m_display->handle(), m_handle);
+ }
+ 
++GLuint EglContext::takeTimerQuery()
++{
++    if (!m_timerQueryPool.isEmpty()) {
++        return m_timerQueryPool.takeLast();
++    }
++    GLuint query = 0;
++    glGenQueries(1, &query);
++    return query;
++}
++
++void EglContext::recycleTimerQuery(GLuint query)
++{
++    if (!query) {
++        return;
++    }
++    if (m_timerQueryPool.size() < 16) {
++        m_timerQueryPool.append(query);
++    } else {
++        glDeleteQueries(1, &query);
++    }
++}
++
+ bool EglContext::makeCurrent()
+ {
+     if (m_failed) {
+diff --git a/src/opengl/eglcontext.h b/src/opengl/eglcontext.h
+index 3b2fb27..c13c8ca 100644
+--- a/src/opengl/eglcontext.h
++++ b/src/opengl/eglcontext.h
+@@ -105,6 +105,9 @@ public:
+     GLFramebuffer *popFramebuffer();
+     GLFramebuffer *currentFramebuffer();
+ 
++    GLuint takeTimerQuery();
++    void recycleTimerQuery(GLuint query);
++
+     /**
+      * @returns if this context can share OpenGL resources with @param other,
+      *          either through context sharing or being the same context
+@@ -165,6 +168,7 @@ private:
+     std::unique_ptr<GLVertexBuffer> m_streamingBuffer;
+     std::unique_ptr<IndexBuffer> m_indexBuffer;
+     QStack<GLFramebuffer *> m_fbos;
++    QList<GLuint> m_timerQueryPool;
+     uint32_t m_vao = 0;
+     bool m_failed = false;
+ };
+diff --git a/src/opengl/glrendertimequery.cpp b/src/opengl/glrendertimequery.cpp
+index 0844dc2..3b3c6bb 100644
+--- a/src/opengl/glrendertimequery.cpp
++++ b/src/opengl/glrendertimequery.cpp
+@@ -18,8 +18,7 @@ std::unique_ptr<GLRenderTimeQuery> GLRenderTimeQuery::begin(const std::shared_pt
+     if (!context->supportsTimerQueries()) {
+         return nullptr;
+     }
+-    GLuint query = 0;
+-    glGenQueries(1, &query);
++    const GLuint query = context->takeTimerQuery();
+     if (!query) {
+         return nullptr;
+     }
+@@ -52,7 +51,11 @@ GLRenderTimeQuery::~GLRenderTimeQuery()
+         qCWarning(KWIN_OPENGL, "Could not delete render time query because no context is current");
+         return;
+     }
+-    glDeleteQueries(1, &m_gpuProbe.query);
++    if (m_result) {
++        context->recycleTimerQuery(m_gpuProbe.query);
++    } else {
++        glDeleteQueries(1, &m_gpuProbe.query);
++    }
+     if (previousContext && previousContext != context.get()) {
+         (void)previousContext->makeCurrent();
+     }
+diff --git a/src/plugins/screencast/screencaststream.cpp b/src/plugins/screencast/screencaststream.cpp
+index 4667d17..8df93d8 100644
+--- a/src/plugins/screencast/screencaststream.cpp
++++ b/src/plugins/screencast/screencaststream.cpp
+@@ -12,6 +12,7 @@
+ #include "core/drmdevice.h"
+ #include "core/gpumanager.h"
+ #include "core/graphicsbufferallocator.h"
++#include "core/latencyexperiment.h"
+ #include "core/renderbackend.h"
+ #include "core/renderdevice.h"
+ #include "cursor.h"
+@@ -527,7 +528,11 @@ void ScreenCastStream::scheduleRecord(Contents contents)
+ 
+     m_pendingContents |= contents;
+ 
+-    m_vsync->arm(std::chrono::steady_clock::now().time_since_epoch());
++    if (LatencyExperiment::vrrRepaintCoalescing()) {
++        m_vsync->armInterval(std::chrono::steady_clock::now().time_since_epoch());
++    } else {
++        m_vsync->arm(std::chrono::steady_clock::now().time_since_epoch());
++    }
+ }
+ 
+ pw_buffer *ScreenCastStream::dequeueBuffer()
 diff --git a/src/scene/surfaceitem.cpp b/src/scene/surfaceitem.cpp
-index 3d3259c..1ae3f16 100644
+index 3d3259c..c3eb354 100644
 --- a/src/scene/surfaceitem.cpp
 +++ b/src/scene/surfaceitem.cpp
 @@ -5,6 +5,7 @@
@@ -1095,8 +1236,13 @@ index 3d3259c..1ae3f16 100644
  #include "core/pixelgrid.h"
  #include "scene/itemrenderer.h"
  #include "scene/scene.h"
-@@ -278,9 +279,30 @@ std::optional<std::chrono::nanoseconds> SurfaceItem::frameTimeEstimation() const
-     if (std::chrono::steady_clock::now() - *m_lastDamage > 100ms) {
+@@ -275,12 +276,39 @@ std::optional<std::chrono::nanoseconds> SurfaceItem::frameTimeEstimation() const
+     if (!m_accumulatedTimeDiffs) {
+         return std::nullopt;
+     }
+-    if (std::chrono::steady_clock::now() - *m_lastDamage > 100ms) {
++    const auto age = std::chrono::steady_clock::now() - *m_lastDamage;
++    if (age > 100ms) {
          // the surface seems to have stopped rendering entirely
          return std::nullopt;
 -    } else {
@@ -1122,9 +1268,52 @@ index 3d3259c..1ae3f16 100644
 +                maxVal = sample;
 +            }
 +        }
-+        return (sum - minVal - maxVal) / (count - 2);
++        const auto estimated = (sum - minVal - maxVal) / (count - 2);
++        const auto stallCutoff = std::clamp<std::chrono::nanoseconds>(estimated * 4, 33ms, 100ms);
++        if (age > stallCutoff) {
++            return std::nullopt;
++        }
++        return estimated;
 +    }
 +    return *m_accumulatedTimeDiffs / m_lastDamageTimeDiffs.size();
  }
  
  bool SurfaceItem::hasAlphaChannel() const
+diff --git a/src/utils/vsyncsource.cpp b/src/utils/vsyncsource.cpp
+index b3f436f..52a1878 100644
+--- a/src/utils/vsyncsource.cpp
++++ b/src/utils/vsyncsource.cpp
+@@ -51,6 +51,21 @@ void VsyncSource::arm(std::chrono::nanoseconds earliestPresentTime)
+     m_softwareClock.start(m_vblankTimestamp);
+ }
+ 
++void VsyncSource::armInterval(std::chrono::nanoseconds earliestPresentTime)
++{
++    if (m_softwareClock.isActive()) {
++        return;
++    }
++
++    const std::chrono::nanoseconds currentTime(std::chrono::steady_clock::now().time_since_epoch());
++    const std::chrono::nanoseconds vblankInterval(1'000'000'000'000ull / std::max(m_refreshRate, 1));
++    const std::chrono::nanoseconds minNext = m_vblankTimestamp > 0ns ? (m_vblankTimestamp + vblankInterval) : 0ns;
++
++    m_vblankTimestamp = std::max({currentTime, earliestPresentTime, minNext});
++
++    m_softwareClock.start(m_vblankTimestamp);
++}
++
+ void VsyncSource::disarm()
+ {
+     m_softwareClock.stop();
+diff --git a/src/utils/vsyncsource.h b/src/utils/vsyncsource.h
+index c95beda..6fce38f 100644
+--- a/src/utils/vsyncsource.h
++++ b/src/utils/vsyncsource.h
+@@ -28,6 +28,7 @@ public:
+ 
+ public Q_SLOTS:
+     void arm(std::chrono::nanoseconds earliestPresentTime);
++    void armInterval(std::chrono::nanoseconds earliestPresentTime);
+     void disarm();
+ 
+ Q_SIGNALS:

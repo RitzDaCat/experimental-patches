@@ -1,4 +1,4 @@
-From b4c1284f7513f4bf4c717497724a0e70643a0778 Mon Sep 17 00:00:00 2001
+From a9becd6a5fec2e74552aaf4fba2c277fa6a483a1 Mon Sep 17 00:00:00 2001
 From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
 Date: Thu, 3 Dec 2026 12:15:00 -0600
 Subject: [PATCH] compositor: keep linear post-blend offload with a visible
@@ -17,7 +17,8 @@ instead of calling addDeviceRepaint() after newFramePrepared().
  src/compositor.cpp                         | 51 ++++++++++++++--------
  src/core/outputlayer.cpp                   |  5 +++
  src/core/outputlayer.h                     |  6 +++
- 7 files changed, 60 insertions(+), 20 deletions(-)
+ src/scene/workspacescene.cpp               |  3 +-
+ 8 files changed, 62 insertions(+), 21 deletions(-)
 
 diff --git a/src/backends/drm/drm_egl_layer.cpp b/src/backends/drm/drm_egl_layer.cpp
 index f254ae8..a5ca34f 100644
@@ -48,7 +49,7 @@ index c94c78c..b88a96a 100644
      void releaseBuffers() override;
  
 diff --git a/src/backends/drm/drm_egl_layer_surface.cpp b/src/backends/drm/drm_egl_layer_surface.cpp
-index 9c6bb41..ae328eb 100644
+index fa69430..5de8586 100644
 --- a/src/backends/drm/drm_egl_layer_surface.cpp
 +++ b/src/backends/drm/drm_egl_layer_surface.cpp
 @@ -14,6 +14,7 @@
@@ -72,7 +73,7 @@ index 9c6bb41..ae328eb 100644
              .repaint = bufferAgeEnabled ? m_surface->damageJournal.accumulate(slot->age(), Region::infinite()) : Region::infinite(),
          };
      }
-@@ -303,6 +307,11 @@ const std::shared_ptr<ColorDescription> &EglGbmLayerSurface::colorDescription()
+@@ -305,6 +309,11 @@ const std::shared_ptr<ColorDescription> &EglGbmLayerSurface::colorDescription()
      }
  }
  
@@ -204,3 +205,24 @@ index cede427..9c4d79f 100644
      virtual std::optional<OutputLayerBeginFrameInfo> beginFrame(OutputFrame *frame = nullptr) = 0;
      virtual bool endFrame(const Region &renderedDeviceRegion, const Region &damagedDeviceRegion, OutputFrame *frame) = 0;
  
+diff --git a/src/scene/workspacescene.cpp b/src/scene/workspacescene.cpp
+index 2c7d7a3..ef52a65 100644
+--- a/src/scene/workspacescene.cpp
++++ b/src/scene/workspacescene.cpp
+@@ -56,6 +56,7 @@
+ #include "compositor.h"
+ #include "core/backendoutput.h"
+ #include "core/graphicsbufferview.h"
++#include "core/latencyexperiment.h"
+ #include "core/output.h"
+ #include "core/outputlayer.h"
+ #include "core/pixelgrid.h"
+@@ -276,7 +277,7 @@ static bool isCandidate(SurfaceItem *item, const Rect &deviceRect, bool isOpaque
+     if (!info) {
+         return false;
+     }
+-    return isOpaque && info->bitsPerPixel <= 32 && deviceRect.contains(view->deviceRect());
++    return isOpaque && (LatencyExperiment::linearCursorOffload() || info->bitsPerPixel <= 32) && deviceRect.contains(view->deviceRect());
+ }
+ 
+ /**

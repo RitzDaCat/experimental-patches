@@ -121,13 +121,15 @@ public:
     void setAllowedVrrDelay(std::optional<std::chrono::nanoseconds> allowedDelay);
     std::optional<std::chrono::nanoseconds> allowedVrrDelay() const;
 
+    static constexpr std::chrono::nanoseconds s_defaultPageflipSlop = std::chrono::microseconds(500);
+
     std::optional<std::chrono::steady_clock::time_point> targetPageflipTime() const;
     /**
      * The earliest commit thread target at which isReadyFor() no longer waits
      * for this commit's own target time.
      */
-    std::optional<std::chrono::steady_clock::time_point> earliestReadyTarget() const;
-    bool isReadyFor(std::chrono::steady_clock::time_point pageflipTarget) const;
+    std::optional<std::chrono::steady_clock::time_point> earliestReadyTarget(std::chrono::nanoseconds slop = s_defaultPageflipSlop) const;
+    bool isReadyFor(std::chrono::steady_clock::time_point pageflipTarget, std::chrono::nanoseconds slop = s_defaultPageflipSlop) const;
     bool isTearing() const;
 
     /**

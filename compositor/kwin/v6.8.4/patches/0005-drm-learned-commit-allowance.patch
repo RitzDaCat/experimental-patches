@@ -1,4 +1,4 @@
-From 39a4711e02bc6af03c248c755d443c318eb91155 Mon Sep 17 00:00:00 2001
+From c9be6b999e6d0aaac4e2b4f7f93b052d992d77b9 Mon Sep 17 00:00:00 2001
 From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
 Date: Thu, 3 Dec 2026 12:15:00 -0600
 Subject: [PATCH] backends/drm: learn commit safety allowance from page-flip

@@ -9,11 +9,11 @@
 #include "core/graphicsbuffer.h"
 #include "core/region.h"
 #include "surface.h"
+#include "utils/precisetimer.h"
 // Qt
 #include <QHash>
 #include <QList>
 #include <QPointer>
-#include <QTimer>
 // Wayland
 #include "qwayland-server-wayland.h"
 // C++
@@ -220,7 +220,7 @@ public:
     ExtBackgroundEffectSurfaceV1 *extBackgroundeffect = nullptr;
     CommitTimingSurfaceV1 *commitTiming = nullptr;
 
-    QTimer fallbackTimer;
+    std::unique_ptr<PreciseTimer> fallbackTimer;
     std::chrono::nanoseconds fifoRefreshRate = std::chrono::nanoseconds(1'000'000'000) / 20;
 
     struct

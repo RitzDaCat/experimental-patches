@@ -271,7 +271,9 @@ bool EglGbmLayerSurface::endRendering(const Region &damagedDeviceRegion, OutputF
         m_surface->compositingTimeQuery->end();
         frame->addRenderTimeQuery(std::move(m_surface->compositingTimeQuery));
     }
-    glFlush();
+    // EGLNativeFence flushes the GL stream after creating the sync object (or
+    // directly when native fences are unsupported), so an extra glFlush() here
+    // would flush twice on every composited frame.
     EGLNativeFence sourceFence(m_eglBackend->eglDisplayObject());
     if (!sourceFence.isValid() || s_forcePresentSync) {
         // llvmpipe doesn't do synchronization properly: https://gitlab.freedesktop.org/mesa/mesa/-/issues/9375

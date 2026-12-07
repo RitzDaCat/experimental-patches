@@ -5,7 +5,7 @@ import pytest
 
 import support
 
-pytestmark = pytest.mark.feature("adaptive-render-budget", 38)
+pytestmark = pytest.mark.feature("adaptive-render-budget", 39)
 
 
 class AdaptiveRenderBudgetControllerTest(unittest.TestCase):
@@ -32,12 +32,13 @@ class AdaptiveRenderBudgetControllerTest(unittest.TestCase):
 
     def test_bounds_scale_from_refresh_duration(self):
         sixty = AdaptiveRenderBudgetController(1_000_000_000 // 60)
-        self.assertEqual(sixty.floor_ns, 65_000)
+        self.assertEqual(sixty.floor_ns, 20_000)
         self.assertEqual(sixty.guard_ns, 8_000)
         self.assertEqual(sixty.hysteresis_ns, 32_000)
         self.assertEqual(sixty.ceiling_ns, sixty.refresh_ns * 2)
         self.assertEqual(sixty.bootstrap_ns, 2_000_000)
         self.assertEqual(sixty.effective_window_size, 32)
+        self.assertEqual(sixty.effective_emergency_frames, 2)
         self.assertLessEqual(self.controller.floor_ns, sixty.floor_ns)
 
     def test_clean_warmup_uses_observed_tail_not_static_floor(self):

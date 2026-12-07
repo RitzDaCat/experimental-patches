@@ -374,19 +374,17 @@ std::optional<std::chrono::steady_clock::time_point> DrmAtomicCommit::targetPage
     return m_targetPageflipTime;
 }
 
-static constexpr auto s_pageflipSlop = 500us;
-
-std::optional<std::chrono::steady_clock::time_point> DrmAtomicCommit::earliestReadyTarget() const
+std::optional<std::chrono::steady_clock::time_point> DrmAtomicCommit::earliestReadyTarget(std::chrono::nanoseconds slop) const
 {
     if (!m_targetPageflipTime) {
         return std::nullopt;
     }
-    return *m_targetPageflipTime - s_pageflipSlop;
+    return *m_targetPageflipTime - slop;
 }
 
-bool DrmAtomicCommit::isReadyFor(std::chrono::steady_clock::time_point pageflipTarget) const
+bool DrmAtomicCommit::isReadyFor(std::chrono::steady_clock::time_point pageflipTarget, std::chrono::nanoseconds slop) const
 {
-    return (!m_targetPageflipTime || pageflipTarget + s_pageflipSlop >= *m_targetPageflipTime) && areBuffersReadable();
+    return (!m_targetPageflipTime || pageflipTarget + slop >= *m_targetPageflipTime) && areBuffersReadable();
 }
 
 bool DrmAtomicCommit::isTearing() const

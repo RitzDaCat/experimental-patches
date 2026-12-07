@@ -422,11 +422,8 @@ SurfaceInterface::SurfaceInterface(CompositorInterface *compositor, wl_resource 
         d->serverScale = d->client->scaleOverride();
     });
 
-    d->fallbackTimer.setSingleShot(true);
-    d->fallbackTimer.setTimerType(Qt::PreciseTimer);
-    connect(&d->fallbackTimer, &QTimer::timeout, this, &SurfaceInterface::handleCommitFallback);
     connect(this, &SurfaceInterface::waitingOnCommitTiming, this, [this]() {
-        if (!d->fallbackTimer.isActive()) {
+        if (!d->fallbackTimer || !d->fallbackTimer->isActive()) {
             updateCommitFallback();
         }
     });
@@ -1272,17 +1269,24 @@ void SurfaceInterface::updateCommitFallback()
 {
     const auto timing = requestedTimingOfNextCommit();
     if (!timing && !hasFifoBarrier()) {
-        d->fallbackTimer.stop();
+        if (d->fallbackTimer) {
+            d->fallbackTimer->stop();
+        }
         return;
     }
-    std::chrono::nanoseconds duration{0};
+    const auto now = std::chrono::steady_clock::now().time_since_epoch();
+    std::chrono::nanoseconds deadline = now;
     if (timing) {
-        duration = std::max(duration, *timing - std::chrono::steady_clock::now());
+        deadline = std::max(deadline, timing->time_since_epoch());
     }
     if (hasFifoBarrier()) {
-        duration = std::max(duration, d->fifoRefreshRate);
+        deadline = std::max(deadline, now + d->fifoRefreshRate);
     }
-    d->fallbackTimer.start(std::chrono::ceil<std::chrono::milliseconds>(duration));
+    if (!d->fallbackTimer) {
+        d->fallbackTimer = std::make_unique<PreciseTimer>();
+        connect(d->fallbackTimer.get(), &PreciseTimer::timeout, this, &SurfaceInterface::handleCommitFallback);
+    }
+    d->fallbackTimer->start(deadline);
 }
 
 Transaction *SurfaceInterface::lastTransaction() const
@@ -1349,7 +1353,9 @@ void SurfaceInterface::clearFifoBarrier(std::optional<std::chrono::nanoseconds> 
 
 void SurfaceInterface::handleCommitFallback()
 {
-    d->fallbackTimer.stop();
+    if (d->fallbackTimer) {
+        d->fallbackTimer->stop();
+    }
     d->current->fifoBarrier = false;
     if (d->firstTransaction) {
         d->firstTransaction->tryApply(std::chrono::steady_clock::now());

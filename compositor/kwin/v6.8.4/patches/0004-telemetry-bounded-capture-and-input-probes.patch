@@ -1,4 +1,4 @@
-From 93ef77c4668ffd2fe8e4b13bfc9b8b1ad3046562 Mon Sep 17 00:00:00 2001
+From ab26e01ced4ad89174c86c2c6e62ba8a86af5301 Mon Sep 17 00:00:00 2001
 From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
 Date: Thu, 3 Dec 2026 12:15:00 -0600
 Subject: [PATCH] telemetry: add exact-kernel-gated bounded capture and input

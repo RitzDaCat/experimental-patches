@@ -276,7 +276,8 @@ std::optional<std::chrono::nanoseconds> SurfaceItem::frameTimeEstimation() const
     if (!m_accumulatedTimeDiffs) {
         return std::nullopt;
     }
-    if (std::chrono::steady_clock::now() - *m_lastDamage > 100ms) {
+    const auto age = std::chrono::steady_clock::now() - *m_lastDamage;
+    if (age > 100ms) {
         // the surface seems to have stopped rendering entirely
         return std::nullopt;
     }
@@ -300,7 +301,12 @@ std::optional<std::chrono::nanoseconds> SurfaceItem::frameTimeEstimation() const
                 maxVal = sample;
             }
         }
-        return (sum - minVal - maxVal) / (count - 2);
+        const auto estimated = (sum - minVal - maxVal) / (count - 2);
+        const auto stallCutoff = std::clamp<std::chrono::nanoseconds>(estimated * 4, 33ms, 100ms);
+        if (age > stallCutoff) {
+            return std::nullopt;
+        }
+        return estimated;
     }
     return *m_accumulatedTimeDiffs / m_lastDamageTimeDiffs.size();
 }

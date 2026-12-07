@@ -29,7 +29,7 @@ class AdaptiveRenderBudgetController:
 
     @property
     def floor_ns(self):
-        return min(max(self.refresh_ns // 64, 1), 65_000)
+        return min(max(self.refresh_ns // 256, 1), 20_000)
 
     @property
     def guard_ns(self):
@@ -55,6 +55,11 @@ class AdaptiveRenderBudgetController:
     @property
     def emergency_frames(self):
         return max(self.window_size // 16, 1)
+
+    @property
+    def effective_emergency_frames(self):
+        scaled = (self.emergency_frames * 4_166_667) // self.refresh_ns
+        return min(max(scaled, 2), self.emergency_frames)
 
     def reset(self):
         self.states = {path: RenderBudgetState() for path in PATHS}
@@ -115,7 +120,7 @@ class AdaptiveRenderBudgetController:
             sample_target = self._target(bounded)
             if sample_target > state.budget_ns:
                 state.emergency_ns = max(state.emergency_ns, sample_target)
-                state.emergency_frames_left = self.emergency_frames
+                state.emergency_frames_left = self.effective_emergency_frames
 
             repeated_target = self._target(state.second_largest_ns)
             if repeated_target > state.budget_ns:

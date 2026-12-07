@@ -5,7 +5,7 @@ import pytest
 
 import support
 
-pytestmark = pytest.mark.feature("adaptive-margin", 38)
+pytestmark = pytest.mark.feature("adaptive-margin", 39)
 
 
 class AdaptiveMarginControllerTest(unittest.TestCase):
@@ -22,10 +22,11 @@ class AdaptiveMarginControllerTest(unittest.TestCase):
     # the tests tautological: changing `// 2` to `// 4` in the model changed the
     # expectation with it and the suite stayed green, so the decay rate -- the
     # exact regression these guard -- was unguarded. At 240 Hz the defaults are
-    # ceiling 1_000_000 ns, floor 16_276 ns, guard 2_034 ns, and the margin
-    # starts at the 1_000_000 ns stock allowance, so one clean window decays by
-    # (1_000_000 - 16_276) // 2 = 491_862 ns to 508_138 ns.
-    ONE_CLEAN_WINDOW_MARGIN_NS = 508_138
+    # ceiling 1_000_000 ns, floor 8_138 ns, guard 2_034 ns, and the margin
+    # starts at the 1_000_000 ns stock allowance, so a clean 10_000 ns window
+    # targets 12_034 ns and decays by (1_000_000 - 12_034) // 2 = 493_983 ns to
+    # 506_017 ns.
+    ONE_CLEAN_WINDOW_MARGIN_NS = 506_017
 
     def test_constants_match_the_compositor(self):
         # The model restates renderloop.cpp. A constant changed there alone
@@ -69,7 +70,8 @@ class AdaptiveMarginControllerTest(unittest.TestCase):
         for _ in range(32):
             self.feed_window()
         state = self.controller.states["vsync"]
-        self.assertLessEqual(state.margin_ns, self.controller.floor_ns + self.controller.hysteresis_ns)
+        target_ns = max(10_000 + self.controller.guard_ns, self.controller.floor_ns)
+        self.assertLessEqual(state.margin_ns, target_ns + self.controller.hysteresis_ns)
         baseline = state.margin_ns
         self.feed_window(values=[500_000] + [10_000] * 255)
         self.assertEqual(state.margin_ns, baseline)
@@ -99,7 +101,7 @@ class AdaptiveMarginControllerTest(unittest.TestCase):
         # earlier than stock even after external stalls.
         sixty = AdaptiveMarginController(1_000_000_000 // 60)
         self.assertEqual(sixty.ceiling_ns, 1_000_000)
-        self.assertEqual(sixty.floor_ns, 20_000)
+        self.assertEqual(sixty.floor_ns, 10_000)
         self.assertEqual(sixty.guard_ns, 4_000)
         self.assertEqual(sixty.hysteresis_ns, 8_000)
         self.assertEqual(sixty.effective_window_size, 64)

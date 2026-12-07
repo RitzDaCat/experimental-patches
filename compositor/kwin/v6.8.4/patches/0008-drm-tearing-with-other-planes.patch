@@ -1,4 +1,4 @@
-From 1160d7319ecfe6968674e4f23f6c749752523482 Mon Sep 17 00:00:00 2001
+From ad52f242e2a3fec2e00afdac951e6bb6c7900187 Mon Sep 17 00:00:00 2001
 From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
 Date: Thu, 3 Dec 2026 12:15:00 -0600
 Subject: [PATCH] backends/drm: tear with cursor plane enabled and guard OLUT

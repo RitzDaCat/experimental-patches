@@ -1,7 +1,7 @@
 pkgname=kwin
 pkgver=6.8.4
 pkgrel=${KWIN_LATENCY_PKGREL:-1.1}
-_kwin_latency_revision=38
+_kwin_latency_revision=39
 pkgdesc="KWin $pkgver latency experiment revision $_kwin_latency_revision"
 xdata=("kwin-latency-revision=$_kwin_latency_revision"
        "kwin-latency-base=$pkgver-$pkgrel")
@@ -98,13 +98,13 @@ source=(https://download.kde.org/stable/plasma/$pkgver/$pkgname-$pkgver.tar.xz
 sha256sums=('f5aab060c861f0961b747585da631d7bd781052d5096335af2afbec535daad2b'
             'c4b755024993eb5d96602a3bc85afe2651d90ef934568a7aefbb47341bbdf85c'
             '743a8ac4e9d6b7586f8dcbeff7d8334830218e961743355857d45ac11ac78daa'
-            '3c1a809ccef1786356c2a3b8c4ba59df651813dfa5d29b4a0f5dedc87b6ee894'
-            '49ab89a03b435f98f405bdd0080043a9012b11b85673a3537e6d08b7876cfe58'
-            '6346ad13ca8010a969b5825f5d8f6fad714fef687aa34cefdc7831e7b92f2a5d'
-            '7bf4f1591fafe1efa07509d76544e67c9e94cacb7933f1e22b551f40fe6030e6'
-            'fd89344ea677238ed58ec8ba6666d617fc223927b478b8fe6934f5472c9b37eb'
-            '97b3084e32fe44b1d83d13095f414a496df000598e2d0801bc1ea5fe4f933083'
-            '18c700146b9564a12078465cc1413f37eb87b59ac25eb0fd49683ffd68b1a4e0'
+            'e9d9ffd9ccd6da0ed704a8fc729f93ba8191a6656ae671bec4ab153d78bd197c'
+            'c6bc6a8da583fa485871b78afb7634992ee6d160d6ef554479a056604c0d458f'
+            '529f15cc0f7cfe4918856aaa6a0a03a3edf1e21ad8efc71af079d449413b767e'
+            'f37df971eb750a3ffb08bfee8af36b63008b8e7aa043187f45a8d3ff2ecde578'
+            '1734bba3fa4b6139d68db6c96957f27bb7751630dd4f04365bf94da8c4a2954e'
+            '5845fdb65164287a0bf0359e8cee2b1cef3d184edc7810ae157558af3880dad5'
+            '123fb0b3288ff97daafd61dbc5ad9d52908101b5bb957d234f408658bef729cc'
             '69f4bd62c518a9e9a8ec3fe91a09a41110611f5e85c24be730ee96ad183d7fa6'
             'f4985ea8c057dce5e48ff25f1a3c4df90873804dc7e8d158a3599637e97ff291'
             'f1d40339eece7fede77b769fb52a0a6e0b05b9d57c2cd8d8e8c46f562c1370ea'

@@ -327,10 +327,15 @@ void SurfaceItemWayland::handleFramePainted(SceneView *view, LogicalOutput *outp
         return;
     }
     const bool zeroCopy = view && view->presentationIsZeroCopy(this);
-    // A visible cursor stays off this path: a commit that waits for the client
-    // would hold back cursor plane updates queued behind it.
+    // On VRR, DrmCommitThread::optimizeCommits() promotes ready cursor commits
+    // ahead of an unready primary commit and waits via waitForBuffers(delayedTarget)
+    // without stealing the flip slot early. Keep the cursor guard only on non-VRR
+    // async tearing where cursor commits have no VRR delay.
+    const bool vrr = frame && (frame->presentationMode() == PresentationMode::AdaptiveSync
+                               || frame->presentationMode() == PresentationMode::AdaptiveAsync);
+    const bool cursorBlocksEarlyApply = !vrr && output && Cursors::self()->currentCursor()->isOnOutput(output);
     m_surface->setEarlyApplyAllowed(zeroCopy && frame && frame->presentationMode() != PresentationMode::VSync
-                                    && output && !Cursors::self()->currentCursor()->isOnOutput(output) && !isCompositedElsewhere(view));
+                                    && output && !cursorBlocksEarlyApply && !isCompositedElsewhere(view));
     if (frame) {
         // FIXME make frame always valid
         if (auto feedback = m_surface->presentationFeedback()) {

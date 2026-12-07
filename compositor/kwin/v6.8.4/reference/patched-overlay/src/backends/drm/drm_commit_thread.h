@@ -88,6 +88,7 @@ private:
     void handlePing();
     std::chrono::nanoseconds currentBaseSafetyMargin() const;
     std::chrono::nanoseconds currentAdditionalSafetyMargin() const;
+    std::chrono::nanoseconds pageflipSlop() const;
     void learnFromPageflip(TimePoint pageflip);
     // the capture row of the commit that submit() has just sent
     PendingCommitTelemetry commitTelemetry(const DrmAtomicCommit &commit, TimePoint submitStart, TimePoint submitEnd, uint64_t queueDepth);

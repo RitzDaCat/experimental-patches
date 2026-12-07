@@ -30,7 +30,7 @@ class AdaptiveMarginController:
 
     @property
     def floor_ns(self):
-        return min(max(self.refresh_ns // 256, 1), 20_000)
+        return min(max(self.refresh_ns // 512, 1), 10_000)
 
     @property
     def guard_ns(self):
