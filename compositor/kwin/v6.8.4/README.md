@@ -7,7 +7,7 @@ so a frame carries fresher input.**
 
 ![Status: experimental](https://img.shields.io/badge/status-experimental-c98200)
 ![KWin package: 6.8.4-1.1](https://img.shields.io/badge/KWin_package-6.8.4--1.1-0969da)
-![Experiment revision: 37](https://img.shields.io/badge/experiment_revision-37-8250df)
+![Experiment revision: 39](https://img.shields.io/badge/experiment_revision-39-8250df)
 ![Tests: passing](https://img.shields.io/badge/tests-passing-1f883d)
 ![Platform: Arch Linux](https://img.shields.io/badge/platform-Arch_Linux-1793d1)
 
@@ -31,7 +31,7 @@ project replaces that allowance with a reserve learned per output and per
 presentation path, so the compositor stops overshooting and can be scheduled
 later.
 
-The current release is revision 37 on KWin 6.8.4 (`6.8.4-1.1` on CachyOS,
+The current release is revision 39 on KWin 6.8.4 (`6.8.4-1.1` on CachyOS,
 `6.8.4-1` on vanilla Arch — `install.sh` and `kwin-latencyctl build` match the
 configured repository `pkgrel` automatically). It builds and all patched-path
 C++ and Python tests pass.
@@ -178,13 +178,13 @@ controlled by environment variables:
 | --- | --- | --- |
 | `0001` | Core gate & policy | Exact-kernel fail-closed gate reading root-owned `/etc/kwin-latency/allowed-kernel` (overridable by `KWIN_COMPOSITOR_EXPERIMENT_KERNEL_RELEASE`), plus live `KConfigWatcher` `[LatencyExperiment]` group (`Enabled` and per-feature keys). |
 | `0002` | `PreciseTimer` | Unconditionally clamps non-positive deadlines to 1 ns (instead of disarming/aborting) and skips redundant `timerfd_settime`/`read` syscalls when already inactive. |
-| `0003` | `RenderLoop` scheduling | Per-output, per-path (VSync, adaptive sync, async, adaptive async) adaptive wake reserve starting at stock 1 ms, per-path adaptive render budget, and VRR cadence-aligned unrelated-damage coalescing (`SchedulerMarginMode` / `KWIN_ADAPTIVE_COMPOSITOR_MARGIN`, `RenderBudgetMode` / `KWIN_ADAPTIVE_RENDER_BUDGET`, `VrrRepaintCoalescing` / `KWIN_VRR_REPAINT_COALESCING`, `SchedulerMarginUs` / `KWIN_COMPOSITOR_SCHEDULING_MARGIN_US`). |
+| `0003` | `RenderLoop` scheduling | Per-output, per-path (VSync, adaptive sync, async, adaptive async) adaptive wake reserve (`min(R/512, 10 us)` floor, `/2` descent, time-normalized windows), per-path adaptive render budget (`min(R/256, 20 us)` floor, `500 ms` cold-wake budget, 4-frame triple-buffer exit, stock `renderJournal` bypass), VRR cadence-aligned unrelated-damage coalescing (16-sample trimmed mean, dynamic stall cutoff, capped VRR cursor delay), phase-free `VsyncSource::armInterval()` for PipeWire/Sunshine screencasts, 16-handle `EglContext` GL timer query pool, and duplicate `glFlush()` removal (`SchedulerMarginMode` / `KWIN_ADAPTIVE_COMPOSITOR_MARGIN`, `RenderBudgetMode` / `KWIN_ADAPTIVE_RENDER_BUDGET`, `VrrRepaintCoalescing` / `KWIN_VRR_REPAINT_COALESCING`, `SchedulerMarginUs` / `KWIN_COMPOSITOR_SCHEDULING_MARGIN_US`). |
 | `0004` | Telemetry & probes | Exact-kernel-gated, default-off bounded capture mode (`KWIN_LATENCY_CAPTURE=1`, or standalone `KWIN_INPUT_LATENCY_TELEMETRY=1`) recording correlated compositor, DRM, cold DRM color-matching, and libinput queue timing in nanoseconds. |
-| `0005` | DRM commit allowance | Learns per-output DRM commit allowance (`DrmSafetyMargin`) from fixed-refresh page-flip outcomes with stock `vblank + 1 ms` as ceiling and `R/2048` floor (`AdaptiveSafetyMargin` / `KWIN_ADAPTIVE_DRM_SAFETY_MARGIN`). |
+| `0005` | DRM commit allowance | Learns per-output DRM commit allowance (`DrmSafetyMargin`, time-normalized windows, `5 us` guard / `25 us` headroom caps) and outlier-resistant `DrmCommitOverhead` (`250 us` cold start, warms on commit #1, 8-commit emergency shield, 2nd-peak window), with interruptible absolute `CLOCK_MONOTONIC` commit-thread waits (`AdaptiveSafetyMargin` / `KWIN_ADAPTIVE_DRM_SAFETY_MARGIN`). |
 | `0006` | NVIDIA output LUT & sRGB | Programs NVIDIA's `NV_CRTC_REGAMMA_TF`/`_DIVISOR`/`_LUT` in place of `GAMMA_LUT` for exact near-black PQ encoding (`NvidiaOutputLut` / `KWIN_NVIDIA_OUTPUT_LUT`; CRTC attachment chosen at startup), plus inverse-sRGB linear-segment round-trip test coverage. |
-| `0007` | Linear cursor offload | Keeps linear blending (and NVIDIA Lite direct scanout) active while the hardware cursor is visible (`LinearCursorOffload` / `KWIN_LINEAR_CURSOR_OFFLOAD`). |
+| `0007` | Linear cursor offload | Keeps linear blending, NVIDIA Lite direct scanout, and opaque fullscreen >32 bpp (FP16 HDR) direct scanout active while the hardware cursor is visible (`LinearCursorOffload` / `KWIN_LINEAR_CURSOR_OFFLOAD`). |
 | `0008` | Tearing with other planes | Keeps cursor and overlay planes enabled during tearing and decides async presentation per commit, with CRTC color-pipeline change tracking and safety-margin exclusion on demoted commits (`TearingWithOtherPlanes` / `KWIN_TEARING_WITH_OTHER_PLANES`). |
-| `0009` | Early buffer apply | For a lone directly-scanned-out tearing/VRR Wayland surface with explicit sync, no cursor on the output, and no secondary consumer/screencast, exports the acquire fence and applies immediately on commit, moving the fence wait to the DRM commit thread via `ppoll()` (`EarlyBufferApply` / `KWIN_EARLY_BUFFER_APPLY`). |
+| `0009` | Early buffer apply | Applies a lone directly-scanned-out tearing/VRR Wayland surface (explicit sync, including VRR with a visible hardware cursor; non-VRR async still requires no cursor on output) immediately on commit, moves acquire-fence and VRR cursor-delay waits to event-driven `ppoll()` on the DRM commit thread, jumps directly to `earliestReadyTarget()`, scales `pageflipSlop` to `min(500 us, R/16)`, and replaces whole-ms `SurfaceInterface` `fallbackTimer` with lazy `PreciseTimer` (`EarlyBufferApply` / `KWIN_EARLY_BUFFER_APPLY`). |
 
 Cross-output scheduling, input behaviour, and kernel scheduling policy are
 deliberately unchanged.
@@ -222,9 +222,9 @@ off. Turning it off and on, per game or per session, applies live through
 | VRR unrelated-damage fallback | Cadence aligned; foreground damage stays immediate | Stock 30 Hz fallback |
 | DRM commit allowance | Learned from page-flip outcomes, stock as the ceiling | Stock vblank time plus 1 ms |
 | NVIDIA output LUT | Uses `NV_CRTC_REGAMMA_TF`/`_DIVISOR`/`_LUT` for PQ encoding (CRTC binding chosen at startup) | Startup off / kernel mismatch: stock `GAMMA_LUT`; live toggle off: uniform `NV_CRTC_REGAMMA_LUT` |
-| Linear cursor offload | Keeps linear blend and direct scanout while hardware cursor shows | Stock gamma 2.2 fallback |
+| Linear cursor offload | Keeps linear blend, NVIDIA Lite, and FP16 HDR direct scanout active while hardware cursor shows | Stock gamma 2.2 fallback |
 | Tearing while another plane updates | Decided per commit; frames that touch only the game's plane tear | Stock: no tearing while the cursor plane is in use |
-| Early buffer apply | A lone directly-scanned-out tearing/VRR surface (no cursor, explicit sync) is applied on commit; DRM commit thread waits via `ppoll()` | Stock: transaction waits on the main thread until the acquire fence signals before applying |
+| Early buffer apply | A lone directly-scanned-out tearing/VRR surface (explicit sync; VRR works with visible cursor) is applied on commit; DRM commit thread waits via event-driven `ppoll()`, with `PreciseTimer` fallback and refresh-scaled `pageflipSlop` | Stock: transaction waits on the main thread until the acquire fence signals before applying |
 | DRM plane colour pipelines | Off unless `KWIN_DRM_USE_COLOR_PIPELINE=1` (stock switch) | Off unless `KWIN_DRM_USE_COLOR_PIPELINE=1` |
 | Bounded compositor, DRM, and input capture | Disabled unless staged with `--capture` | Disabled |
 
@@ -389,6 +389,7 @@ archive hash, the file boundary, and the comparison commands.
 
 | Document | Covers |
 | --- | --- |
+| [REV38_39_MAGIC_NUMBER_AUDIT](docs/REV38_39_MAGIC_NUMBER_AUDIT.md) | Static timing constants replaced in revisions 38–39 across `RenderLoop`, DRM, screencast, GL, and Wayland |
 | [CAKE_COMPOSITOR_DESIGN](docs/CAKE_COMPOSITOR_DESIGN_2026-07-15.md) | Controller design and acceptance gates |
 | [ADAPTIVE_RENDER_BUDGET](docs/ADAPTIVE_RENDER_BUDGET.md) | Timing formulas, state machine, fallback boundary |
 | [ULTRA_LOW_LATENCY_STACK_V3_9](docs/ULTRA_LOW_LATENCY_STACK_V3_9.md) | Original rev 3.9 cadence-coalescing and multi-output design note |
@@ -402,7 +403,7 @@ archive hash, the file boundary, and the comparison commands.
 
 | Document | Covers |
 | --- | --- |
-| [KWIN_NVIDIA_REFERENCE_MAP](docs/KWIN_NVIDIA_REFERENCE_MAP.md) | Colour and frame timing diagrams for KWin 6.8.4 revision 37 and NVIDIA 620.73.04 |
+| [KWIN_NVIDIA_REFERENCE_MAP](docs/KWIN_NVIDIA_REFERENCE_MAP.md) | Colour and frame timing diagrams for KWin 6.8.4 revision 39 and NVIDIA 620.73.04 / 620.85.02 |
 | [HDR_SDR_COLOR_PIPELINE_AUDIT](docs/HDR_SDR_COLOR_PIPELINE_AUDIT.md) | Historical KWin 6.7.3 / NVIDIA 610.43.03 HDR/SDR math audit and inverse-sRGB defect |
 | [NVIDIA_FENCE_AND_COMMIT_QUEUE](docs/NVIDIA_FENCE_AND_COMMIT_QUEUE.md) | Historical KWin 6.7.3 / NVIDIA 610.43.03 explicit-fence and commit-queue audit |
 | [NVIDIA_SDR_HDR_DIRECT_SCANOUT_UPSTREAM_REPORT](docs/NVIDIA_SDR_HDR_DIRECT_SCANOUT_UPSTREAM_REPORT_2026-07-22.md) | Reproduction, matcher failure, upstream relationship |

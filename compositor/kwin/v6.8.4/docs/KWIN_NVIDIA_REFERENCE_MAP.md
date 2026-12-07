@@ -11,7 +11,7 @@ is the current one.
 
 | Component | Version | Source read |
 | --- | --- | --- |
-| KWin | 6.8.4 plus this repository's series, revision 37 | upstream `v6.8.4` (`0cfbdfe0`, incorporating `19404161`, `47f03822`, `4881e5cd`, `d645dc2d`) + consolidated patches `0001`–`0009` |
+| KWin | 6.8.4 plus this repository's series, revision 39 | upstream `v6.8.4` (`0cfbdfe0`, incorporating `19404161`, `47f03822`, `4881e5cd`, `d645dc2d`) + consolidated patches `0001`–`0009` |
 | NVIDIA | open kernel modules 620.73.04 | `/usr/src/nvidia-620.73.04` (`kernel-open/nvidia-drm`, `src/nvidia-modeset`) |
 | Kernel | 7.3.5-2-cachyos (capture baseline) | |
 | GPU | GeForce RTX 4090 | |
@@ -19,7 +19,9 @@ is the current one.
 
 KWin `path:line` anchors below were recorded against the revision 30 tree (before
 the 27-patch to 9-patch consolidation); patch identifiers (`0001`–`0009`) and
-behavioral descriptions reflect revision 35. Each KWin row says whether the code
+behavioral descriptions reflect revisions 35–39 (see
+[REV38_39_MAGIC_NUMBER_AUDIT.md](REV38_39_MAGIC_NUMBER_AUDIT.md) for the rev
+38–39 timing-constant replacements). Each KWin row says whether the code
 is upstream (U) or from a patch in this series (`0001`–`0009`). NVIDIA locations
 are relative to `/usr/src/nvidia-620.73.04`.
 

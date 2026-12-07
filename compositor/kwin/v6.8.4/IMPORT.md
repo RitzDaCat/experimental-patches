@@ -62,27 +62,26 @@ The files required to build, verify, install, activate, compare, capture and
 recover are included in this directory. The development repository is not a
 tester dependency.
 
-The public base is KWin 6.8.3, archive SHA-256
-`fd5cb783f220ea4526a9afee2f72b582c3e87ef7f91b19bc5c7a6662ffe7fbdc`.
-The package recipe downloads that public release, the two upstream
-distribution patches and distribution dependencies; all patches and package
-helper scripts are supplied locally.
+The public base is KWin 6.8.4, archive SHA-256
+`f5aab060c861f0961b747585da631d7bd781052d5096335af2afbec535daad2b`.
+The package recipe downloads that public release and distribution dependencies
+(no distribution patches are required on 6.8.4); all patches and package helper
+scripts are supplied locally.
 
 Standalone adaptations:
 
 - The patches are byte-identical to the development repository's; every one
-  applies with no fuzz to the 6.8.3 tarball after the two distribution
-  patches. The package recipe and the source-reference verification forbid
-  fuzzy matching. `patches/base.sha256` records the touched files after the
-  distribution patches, which `patches/base.json` lists.
-- `PKGBUILD` supports both CachyOS (`6.8.3-3.1` in `cachyos-extra-znver4`) and
-  vanilla Arch (`6.8.3-3` in `extra`) via `KWIN_LATENCY_PKGREL` (which
+  applies with no fuzz to the 6.8.4 tarball. The package recipe and the
+  source-reference verification forbid fuzzy matching. `patches/base.sha256`
+  records the pristine touched files, which `patches/base.json` lists.
+- `PKGBUILD` supports both CachyOS (`6.8.4-1.1` in `cachyos-extra-znver4`) and
+  vanilla Arch (`6.8.4-1` in `extra`) via `KWIN_LATENCY_PKGREL` (which
   `install.sh` derives automatically from the installed `kwin` package).
   `install.sh` still enforces exact version equality with the repository
   package at install time; future upstream or distribution updates need a
   recipe update before testing.
 - Source-only verification without a built package runs
-  `bash scripts/verify_reference_sources.sh` (9-patch series and 53-file
+  `bash scripts/verify_reference_sources.sh` (9-patch series and 58-file
   overlay against the hash-pinned public archive), `./scripts/test-full -q`
   (Python tests, requiring `python-pytest` and `python-pytest-xdist`, cache
   disabled), and `python3 scripts/generate_readme_graphs.py --check`.
@@ -100,9 +99,9 @@ Standalone adaptations:
 
 The copied dated research documents describe their original observations and
 may cover older bases. The current build base and experiment revision are
-specified by `PKGBUILD` and `artifacts/RELEASE`. Revision 35 was compiled in
-full against KWin 6.8.3 and its patched C++ Qt and Python tests pass; no
-revision 35 package has been installed or visually tested on a live desktop yet.
+specified by `PKGBUILD` and `artifacts/RELEASE`. Revision 39 was compiled in
+full against KWin 6.8.4, its patched C++ Qt and Python tests pass, and it has
+been installed and booted on `7.3.8-1-cachyos` / NVIDIA `620.85.02`.
 
 Synced to revision 35 (`81fcbbadd373dd0006041778800dda4d810344de`) on 2026-12-03 via `sync_mirror.py`: consolidated the 27-patch stack into 9 orthogonal subsystem patches (0001-0009), replaced the compiled-in kernel gate with root-owned `/etc/kwin-latency/allowed-kernel` and `kwin-latencyctl regate`, gated `NvidiaOutputLut` and `LinearCursorOffload` behind `LatencyExperiment`, added dynamic Arch/CachyOS `KWIN_LATENCY_PKGREL` support and `artifacts/LOCAL_RELEASE`, synced `artifacts/RELEASE` to rev 35, and fixed DRM/RenderLoop edge cases.
 
@@ -111,3 +110,7 @@ Synced to revision 35 (`62aad9f118158803f35d5fff773e19e1fc3685a0`) on 2026-12-03
 Synced to revision 36 (`987ae09e5b8d4039e1edc5baa2672272b62d57b1`) on 2026-12-06: Rebase KWin series onto 6.8.4 (Arch 6.8.4-1 / CachyOS 6.8.4-1.1), dropping merged 6.8.3-3 input patches and simplifying 0009 onto upstream 4881e5cd.
 
 Synced to revision 37 (`5b98cc42270fc98691933407081d868622289b0a`) on 2026-12-06: Pareto-harden revision 37: cap 0003 margin/bootstrap at stock, faster render-budget decay, overdue VRR stock fallback, 0005 clean-window ratchet relaxation, 0007 identity color short-circuit, 0008 stationary-cursor single TEST_ONLY cache, and 0009 signaled-fence fast path.
+
+Synced to revision 38 (`b006ced`) on 2026-12-06: Eliminate remaining KWin timing magic numbers: event-driven `ppoll()` VRR cursor delay (`0009`), outlier-resistant `DrmCommitOverhead` and interruptible `CLOCK_MONOTONIC` waits (`0005`), wall-clock `500 ms` cold-wake budget, 4-frame triple-buffering exit, 16-sample trimmed-mean frame estimation, capped VRR cursor delay, overdue VRR defer by one measured cadence, time-normalized windows, and `/2` wake-margin descent (`0003`).
+
+Synced to revision 39 (`60d320c`, docs `fa67f1d`) on 2026-12-07: Phase-free `VsyncSource::armInterval()` for PipeWire/Sunshine screencasts, 16-handle `EglContext` GL timer query pool, duplicate `glFlush()` removal, stock `renderJournal` bypass, lowered adaptive floors (`min(R/512, 10 us)` wake / `min(R/256, 20 us)` render), dynamic frame-estimation stall cutoff (`0003`); FP16 HDR direct scanout with cursor offload (`0007`); lazy `PreciseTimer` `fallbackTimer`, refresh-scaled `pageflipSlop`, direct `earliestReadyTarget()` jump, and `EarlyBufferApply` with visible cursor on VRR (`0009`).

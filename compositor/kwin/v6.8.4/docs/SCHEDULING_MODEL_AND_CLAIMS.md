@@ -62,7 +62,7 @@ tightens the stalled/transition ceiling without delaying the game path.
 | Instrumented timerfd capture | Precise wake delivery and raw per-output timing distributions | Input-to-photon latency without an external measurement device |
 | Legacy offline v2 replay | Controller behavior on the captured wake distribution | A live v2 result or a universal margin target |
 | Reference-model tests | Refresh scaling, reset behavior, path isolation, and outlier handling | Real GPU, KMS, VRR, or game stability |
-| Patch `0003` source and model (rev 35) | The foreground branch is immediate and the fallback is phase/cadence derived | A measured gaming-latency reduction before A/B testing |
+| Patch `0003` source and model (rev 39) | The foreground branch is immediate and the fallback is phase/cadence derived | A measured gaming-latency reduction before A/B testing |
 
 At 240 Hz, one display interval is 4.17 ms. At 480 FPS, one game-render interval
 is 2.08 ms. A later compositor wake can reduce buffer age or occasionally allow

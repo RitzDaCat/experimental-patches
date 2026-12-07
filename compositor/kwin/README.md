@@ -1,8 +1,9 @@
 # KWin
 
 Current target: KWin 6.8.4 (`6.8.4-1` on Arch, `6.8.4-1.1` on CachyOS), revision
-37. All 9 consolidated subsystem patches apply with zero fuzz, the patched KWin
-compiles, and all patched C++ Qt and Python tests pass. See the
+39. All 9 consolidated subsystem patches apply with zero fuzz, the patched KWin
+compiles, all patched C++ Qt and Python tests pass, and rev 39 is booted on
+`7.3.8-1-cachyos` / NVIDIA `620.85.02`. See the
 [compatibility matrix](../../compatibility/).
 
 The complete [KWin 6.8.4 bundle](v6.8.4/) is included here: all 9 consolidated
@@ -83,10 +84,10 @@ is kernel-gated and default-off unless `KWIN_LATENCY_CAPTURE=1` or
 | --- | --- | --- |
 | 1 | `0001-core-latency-experiment-gate-and-policy` | Exact-kernel fail-closed gate via root-owned `/etc/kwin-latency/allowed-kernel` (overridable by env) plus live `KConfigWatcher` `[LatencyExperiment]` policy switch |
 | 2 | `0002-utils-precisetimer-clamping-and-idle-syscalls` | Unconditional: clamps non-positive timer deadlines to 1 ns and skips `timerfd` syscalls when stopping an already-inactive timer |
-| 3 | `0003-core-renderloop-adaptive-timing-and-vrr-coalescing` | Per-output, per-path adaptive wake reserve (starting at stock 1 ms), adaptive render budget, and VRR cadence-aligned unrelated-damage coalescing |
+| 3 | `0003-core-renderloop-adaptive-timing-and-vrr-coalescing` | Per-output, per-path adaptive wake reserve (`min(R/512, 10 us)` floor, `/2` descent, time-normalized windows), adaptive render budget (`min(R/256, 20 us)` floor, `500 ms` cold-wake budget, 4-frame triple-buffer exit, stock `renderJournal` bypass), VRR cadence-aligned coalescing (16-sample trimmed mean, dynamic stall cutoff, capped VRR cursor delay), phase-free screencast `armInterval()`, 16-handle GL timer query pool, and duplicate `glFlush()` removal |
 | 4 | `0004-telemetry-bounded-capture-and-input-probes` | Exact-kernel-gated, env-opt-in (`KWIN_LATENCY_CAPTURE=1` / `KWIN_INPUT_LATENCY_TELEMETRY=1`) bounded capture of compositor, DRM, colour pipeline, and libinput queue timing |
-| 5 | `0005-drm-learned-commit-allowance` | Learns per-output DRM commit allowance (`DrmSafetyMargin`) from fixed-refresh page-flip outcomes with stock `vblankTime + 1 ms` ceiling (`AdaptiveSafetyMargin`) |
+| 5 | `0005-drm-learned-commit-allowance` | Learns per-output DRM commit allowance (`DrmSafetyMargin`, time-normalized windows, `5 us` guard / `25 us` headroom caps) and outlier-resistant `DrmCommitOverhead` (`250 us` cold start, warms on commit #1, 8-commit emergency shield, 2nd-peak window), with interruptible absolute `CLOCK_MONOTONIC` commit-thread waits (`AdaptiveSafetyMargin`) |
 | 6 | `0006-drm-nvidia-output-lut` | Programs NVIDIA `NV_CRTC_REGAMMA_TF`/`_DIVISOR`/`_LUT` for exact near-black PQ encoding (`NvidiaOutputLut`, bound at CRTC startup), plus inverse-sRGB round-trip test coverage |
-| 7 | `0007-compositor-linear-offload-with-cursor` | Keeps linear blending and NVIDIA Lite direct scanout active while the hardware cursor is visible (`LinearCursorOffload`) |
+| 7 | `0007-compositor-linear-offload-with-cursor` | Keeps linear blending, NVIDIA Lite direct scanout, and opaque fullscreen >32 bpp (FP16 HDR) direct scanout active while the hardware cursor is visible (`LinearCursorOffload`) |
 | 8 | `0008-drm-tearing-with-other-planes` | Keeps cursor/overlay planes enabled during tearing, decides async presentation per commit, tracks CRTC colour state, and excludes cursor-demoted frames from training `DrmSafetyMargin` (`TearingWithOtherPlanes`) |
-| 9 | `0009-wayland-early-buffer-apply` | Applies a lone directly-scanned-out tearing/VRR surface (explicit sync, no cursor) before its acquire fence signals and waits via `ppoll()` on the DRM commit thread (`EarlyBufferApply`) |
+| 9 | `0009-wayland-early-buffer-apply` | Applies a lone directly-scanned-out tearing/VRR surface (explicit sync; VRR works with visible cursor) before its acquire fence signals, waits via event-driven `ppoll()` for fences and VRR cursor delay, jumps directly to `earliestReadyTarget()`, scales `pageflipSlop` to `min(500 us, R/16)`, and replaces whole-ms `fallbackTimer` with lazy `PreciseTimer` (`EarlyBufferApply`) |

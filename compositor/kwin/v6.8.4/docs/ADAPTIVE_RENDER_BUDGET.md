@@ -1,6 +1,6 @@
 # Refresh-relative compositor timing controller
 
-Patch `0003` (revision 35; originally designed in revision 3.8) provides an
+Patch `0003` (revision 39; originally designed in revision 3.8) provides an
 exact-kernel-gated controller for the two timing terms KWin learns inside each
 output's `RenderLoop`: render prediction and timer wake reserve. The live
 policy has no fixed millisecond tuning constant. All durations are stored and
@@ -48,11 +48,11 @@ are:
 
 | Term | Formula |
 | --- | ---: |
-| Wake floor | `max(R / 256, 1 ns)` |
+| Wake floor | `max(min(R / 512, 10 us), 1 ns)` |
 | Wake guard | `max(R / 2048, 1 ns)` |
 | Wake hysteresis | `max(R / 1024, 1 ns)` |
 | Wake ceiling | `max(R / 4, 1 ns)` |
-| Render floor | `max(R / 64, 1 ns)` |
+| Render floor | `max(min(R / 256, 20 us), 1 ns)` |
 | Render guard | `max(R / 1024, 1 ns)` |
 | Render hysteresis | `max(R / 256, 1 ns)` |
 | First-frame render bootstrap | `max(R / 2, 1 ns)` |
@@ -62,11 +62,12 @@ Example values, rounded only for display:
 
 | Output mode | Wake floor | Wake guard | Wake ceiling | Render floor | Render guard | First-frame bootstrap |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 240 Hz | 16.3 us | 2.0 us | 1.042 ms | 65.1 us | 4.1 us | 2.083 ms |
-| 60 Hz | 65.1 us | 8.1 us | 4.167 ms | 260.4 us | 16.3 us | 8.333 ms |
+| 240 Hz | 8.1 us | 2.0 us | 1.042 ms | 16.3 us | 4.1 us | 2.083 ms |
+| 60 Hz | 10.0 us | 8.1 us | 4.167 ms | 20.0 us | 16.3 us | 8.333 ms |
 
-The displayed millisecond values are results of the refresh formulas, not
-constants embedded in the controller.
+The displayed microsecond/millisecond values at 240 Hz are results of the refresh
+formulas; the 10 us wake floor and 20 us render floor caps keep low-refresh
+displays from carrying oversized floors.
 
 ## Render-budget update
 
@@ -78,26 +79,34 @@ recovery behavior. Exact-gated live mode never applies that floor:
 
 1. Before the first measured composited frame, use `R / 2`.
 2. Adopt the first raw span plus the refresh-derived guard.
-3. Track the largest and second-largest values in a 128-sample window using a
-   fixed array-free state record.
+3. Track the largest and second-largest values in a time-normalized window
+   (`128` samples @ 240 Hz, `32` samples @ 60 Hz) using a fixed array-free state
+   record.
 4. Use the second-largest value as the persistent tail estimate, rejecting one
    isolated spike per window.
-5. Give a new single overrun an emergency reserve for eight completed frames
-   (composited or direct scanout).
+5. Give a new single overrun an emergency reserve for a time-normalized window
+   (`8` completed frames @ 240 Hz, `2` @ 60 Hz, composited or direct scanout).
 6. If a second high observation arrives, raise the persistent budget
    immediately.
 7. After a clean window, remove one quarter of the excess, but at least one
    refresh-derived guard.
+
+When `RenderBudgetMode == 2` and debug output is disabled, the redundant stock
+`renderJournal.add()`/`result()` work is skipped. After `> 500 ms` of wall-clock
+idle time, the loop uses the measured `coldWakeRenderBudget` instead of a
+full-frame early wake, and triple buffering exits in `4` frames once render
+duration stays below `0.85 * vblankInterval`.
 
 The hot update contains bounded integer arithmetic and comparisons. It performs
 no allocation, sorting, locking, file I/O, environment lookup, or clock read.
 
 ## Wake-margin update
 
-The wake controller uses a 256-sample, second-largest-tail policy with
-external-stall rejection, starting each path at stock's 1 ms allowance (clamped
-to the refresh-derived floor and ceiling) rather than fixed millisecond bounds.
-Clean-window descent is proportional rather than a fixed time step.
+The wake controller uses a time-normalized (`256` samples @ 240 Hz, `64` @
+60 Hz), second-largest-tail policy with external-stall rejection, starting each
+path at stock's 1 ms allowance (clamped to the refresh-derived floor and
+ceiling) rather than fixed millisecond bounds. Clean-window descent removes half
+(`/ 2`) of the excess per clean window rather than a fixed time step.
 
 ## Modes and kernel gate
 

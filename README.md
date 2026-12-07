@@ -34,13 +34,18 @@ Current pass, 2026-12-06:
   to `173f6b3d22fc` (Cake `1.4.5-exp`).
 - `wine-cachyos` and `proton-cachyos` remain pinned at `cachyos_11.0_release/dev`
   (`5495ac832164` / `c41548ad54ea`, 2026-12-03 check).
-- KWin is rebased onto `6.8.4` (revision 37, 9 consolidated subsystem patches),
+- KWin is on `6.8.4` (revision 39, 9 consolidated subsystem patches),
   supporting both Arch (`6.8.4-1`) and CachyOS (`6.8.4-1.1`) via dynamic
   `pkgrel`, using root-owned `/etc/kwin-latency/allowed-kernel` with
   `./bin/kwin-latencyctl regate` (no KWin rebuild needed on kernel updates),
-  simplifying patch `0009` onto upstream `4881e5cd`, Pareto-hardening
-  controllers and hot paths (`0003`/`0005`/`0007`/`0008`/`0009`), and passing
-  all patched C++ Qt and Python tests.
+  replacing remaining hardcoded timing constants and polling loops across
+  `0003`/`0005`/`0007`/`0009` (revs 38–39: outlier-resistant `DrmCommitOverhead`,
+  event-driven `ppoll()` VRR cursor delay, phase-free screencast `armInterval()`,
+  GL timer query pool, lazy `PreciseTimer` fallback, refresh-scaled
+  `pageflipSlop`, lowered adaptive floors, FP16 HDR direct scanout with cursor
+  offload, and `EarlyBufferApply` with visible cursor on VRR), passing all
+  patched C++ Qt and Python tests, and booted on `7.3.8-1-cachyos` / NVIDIA
+  `620.85.02`.
 - There is no published CachyOS 7.4 tag yet.
 
 See the [compatibility matrix](compatibility/) and the
@@ -72,7 +77,7 @@ Before you test, make sure that:
 | Kernel | [sched-ext upstream candidates](kernel/sched-ext/upstream/) | CachyOS 7.2.9-1 (archival) | the two measured wins (bitops kfuncs, lean idle), each standalone, for review | archival 7.2 snapshot; each applies and compiles alone; not for testers: no identity patch |
 | Scheduler | [scx_cake release identity](scheduler/scx-cake/v1.4.3/) | scx-scheds 1.1.5, Cake 1.4.3 | Arch/CachyOS release source (already consumes kernel patches 1 and 4; falls back on stock kernels); identity patch only | applies with zero fuzz; refreshed series not built |
 | Scheduler | [scx_cake nightly identity](scheduler/scx-cake/nightly/) | public scx_cake-nightly 173f6b3d22fc, Cake 1.4.5 | post-1.4.3 Cake work; consumes kernel patches 1 and 4 (Cake >= 1.4.1 replaces Patch 2 with a private BPF idle word); falls back on stock kernels | applies with zero fuzz; refreshed series not built |
-| Compositor | [kwin](compositor/kwin/) | KWin 6.8.4 (Arch `6.8.4-1` / CachyOS `6.8.4-1.1`) | the compositor wakes later and more precisely | 9 consolidated subsystem patches (rev 37) with installer, `regate`, policy switch, capture and rollback tools; C++ and Python tests pass; no input-to-photon gain shown |
+| Compositor | [kwin](compositor/kwin/) | KWin 6.8.4 (Arch `6.8.4-1` / CachyOS `6.8.4-1.1`) | the compositor wakes later and more precisely | 9 consolidated subsystem patches (rev 39) with installer, `regate`, policy switch, capture and rollback tools; C++ and Python tests pass; booted on `7.3.8-1-cachyos` / NVIDIA `620.85.02`; no physical input-to-photon measurement yet |
 | Audio | [goxlr-utility](audio/goxlr-utility/v1.2.4/) | v1.2.4 | no buffer allocation per sampler read | builds and `--version` verified (debug); not tested live with hardware |
 | Wine | [wine](wine/cachyos-11.0-20261203/) | CachyOS Proton 11.0 dev 2026-12-03 (`5495ac83`) | in-process raw mouse input; render audio paced by the PipeWire graph; shorter XAudio2 output queue | rebased onto `5495ac83`; all 8 patches apply cleanly; earlier base measured with synthetic harnesses |
 | Proton | [proton-cachyos build](proton/proton-cachyos/cachyos-11.0-20261203/) | proton-cachyos dev `c41548ad` | builds a Steam Proton package with the Wine set | updated for `c41548ad` / Wine `5495ac83`; not yet rebuilt on this base |
