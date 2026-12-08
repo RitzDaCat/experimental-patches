@@ -9,6 +9,7 @@
 #include "drm_egl_layer.h"
 #include "core/colorpipeline.h"
 #include "core/iccprofile.h"
+#include "core/latencyexperiment.h"
 #include "core/renderdevice.h"
 #include "drm_backend.h"
 #include "drm_buffer.h"
@@ -55,6 +56,10 @@ std::optional<OutputLayerBeginFrameInfo> EglGbmLayer::beginFrame(OutputFrame *fr
     m_scanoutBuffer.reset();
     const bool tearing = frame && (frame->presentationMode() == PresentationMode::Async || frame->presentationMode() == PresentationMode::AdaptiveAsync);
     const auto formats = tearing && !supportedAsyncDrmFormats().isEmpty() ? supportedAsyncDrmFormats() : supportedDrmFormats();
+    const bool linearCompositedLayer = LatencyExperiment::directScanoutFirst()
+        && m_type != OutputLayerType::CursorOnly
+        && drmOutput()->layerBlendingColor()->transferFunction().type == TransferFunction::linear;
+    const auto effectiveTradeoff = linearCompositedLayer ? BackendOutput::ColorPowerTradeoff::PreferAccuracy : drmOutput()->colorPowerTradeoff();
     return m_surface.startRendering(targetRect().size(),
                                     drmOutput()->transform().combine(OutputTransform::FlipY),
                                     formats,
@@ -64,7 +69,7 @@ std::optional<OutputLayerBeginFrameInfo> EglGbmLayer::beginFrame(OutputFrame *fr
                                     drmOutput()->wireColor(drmOutput()->nextState()),
                                     drmOutput()->wireTransfer(drmOutput()->nextState()),
                                     drmOutput()->scale(),
-                                    drmOutput()->colorPowerTradeoff(),
+                                    effectiveTradeoff,
                                     drmOutput()->needsShadowBuffer(),
                                     m_requiredAlphaBits);
 }
@@ -80,7 +85,11 @@ bool EglGbmLayer::preparePresentationTest()
         return false;
     }
     m_scanoutBuffer.reset();
-    return m_surface.renderTestBuffer(targetRect().size(), supportedDrmFormats(), drmOutput()->nextState().colorPowerTradeoff, m_requiredAlphaBits) != nullptr;
+    const bool linearCompositedLayer = LatencyExperiment::directScanoutFirst()
+        && m_type != OutputLayerType::CursorOnly
+        && drmOutput()->layerBlendingColor()->transferFunction().type == TransferFunction::linear;
+    const auto effectiveTradeoff = linearCompositedLayer ? BackendOutput::ColorPowerTradeoff::PreferAccuracy : drmOutput()->nextState().colorPowerTradeoff;
+    return m_surface.renderTestBuffer(targetRect().size(), supportedDrmFormats(), effectiveTradeoff, m_requiredAlphaBits) != nullptr;
 }
 
 bool EglGbmLayer::hasStaleColor() const
@@ -109,18 +118,25 @@ DirectScanoutCheckResult EglGbmLayer::earlyScanoutCheckResult()
         // the hardware to some buffer format we can't switch away from
         return DirectScanoutCheckResult::ModesetPending;
     }
-    if (drmOutput()->needsShadowBuffer()) {
+    if (drmOutput()->needsShadowBuffer() && !drmOutput()->hasActiveDirectScanoutPlaneMatrixOffload()) {
         // while there are cases where this could still work (if the client prepares the buffer to match the output exactly)
         // it's likely not worth making this code more complicated to handle those edge cases
         return DirectScanoutCheckResult::ShadowBufferRequired;
     }
     if (!m_colorPipeline.isIdentity()) {
-        if (!m_plane || drmOutput()->colorPowerTradeoff() == BackendOutput::ColorPowerTradeoff::PreferAccuracy) {
+        const bool allowAccurateVendorOffload = LatencyExperiment::directScanoutFirst()
+            && LatencyExperiment::nvidiaOutputLut()
+            && m_plane
+            && !m_plane->vendorColorPipelines().isEmpty();
+        if (!m_plane || (drmOutput()->colorPowerTradeoff() == BackendOutput::ColorPowerTradeoff::PreferAccuracy && !allowAccurateVendorOffload)) {
             return DirectScanoutCheckResult::ColorPipelineUnsupported;
         }
         const auto pipelines = m_plane->colorPipelines();
+        const auto vendorPipelines = m_plane->vendorColorPipelines();
         const bool match = std::ranges::any_of(pipelines, [this](DrmColorOp *colorop) {
             return colorop->colorOp()->matchPipeline(gpu(), m_colorPipeline);
+        }) || std::ranges::any_of(vendorPipelines, [this](DrmAbstractColorOp *colorop) {
+            return colorop->matchPipeline(gpu(), m_colorPipeline);
         });
         if (!match) {
             return DirectScanoutCheckResult::ColorPipelineUnsupported;
@@ -128,8 +144,18 @@ DirectScanoutCheckResult EglGbmLayer::earlyScanoutCheckResult()
     }
     // kernel documentation says that
     // "Devices that don’t support subpixel plane coordinates can ignore the fractional part."
-    // so we need to make sure that doesn't cause a difference vs the composited result
-    if (sourceRect() != sourceRect().toRect()) {
+    // so we need to make sure that doesn't cause a difference vs the composited result.
+    // Under DirectScanoutFirst, tolerate sub-0.01 px float rounding noise from fractional scaling.
+    const RectF src = sourceRect();
+    const Rect snapped = src.toRect();
+    const bool sourceAligned = LatencyExperiment::directScanoutFirst()
+        ? (snapped.width() > 0 && snapped.height() > 0
+           && std::abs(src.x() - snapped.x()) <= 0.01
+           && std::abs(src.y() - snapped.y()) <= 0.01
+           && std::abs(src.width() - snapped.width()) <= 0.01
+           && std::abs(src.height() - snapped.height()) <= 0.01)
+        : (src == snapped);
+    if (!sourceAligned) {
         return DirectScanoutCheckResult::FractionalSourceRect;
     }
     if (offloadTransform() != OutputTransform::Kind::Normal) {

@@ -81,7 +81,7 @@ Standalone adaptations:
   package at install time; future upstream or distribution updates need a
   recipe update before testing.
 - Source-only verification without a built package runs
-  `bash scripts/verify_reference_sources.sh` (9-patch series and 58-file
+  `bash scripts/verify_reference_sources.sh` (9-patch series and 78-file
   overlay against the hash-pinned public archive), `./scripts/test-full -q`
   (Python tests, requiring `python-pytest` and `python-pytest-xdist`, cache
   disabled), and `python3 scripts/generate_readme_graphs.py --check`.
@@ -99,9 +99,11 @@ Standalone adaptations:
 
 The copied dated research documents describe their original observations and
 may cover older bases. The current build base and experiment revision are
-specified by `PKGBUILD` and `artifacts/RELEASE`. Revision 39 was compiled in
+specified by `PKGBUILD` and `artifacts/RELEASE`. Revision 42 was compiled in
 full against KWin 6.8.4, its patched C++ Qt and Python tests pass, and it has
-been installed and booted on `7.3.8-1-cachyos` / NVIDIA `620.85.02`.
+been installed, booted, and live-verified (zero-copy SDR-on-HDR direct scanout
+with VRR and hardware cursor/overlays active) on `7.3.8-1-cachyos` / NVIDIA
+`620.85.02`.
 
 Synced to revision 35 (`81fcbbadd373dd0006041778800dda4d810344de`) on 2026-12-03 via `sync_mirror.py`: consolidated the 27-patch stack into 9 orthogonal subsystem patches (0001-0009), replaced the compiled-in kernel gate with root-owned `/etc/kwin-latency/allowed-kernel` and `kwin-latencyctl regate`, gated `NvidiaOutputLut` and `LinearCursorOffload` behind `LatencyExperiment`, added dynamic Arch/CachyOS `KWIN_LATENCY_PKGREL` support and `artifacts/LOCAL_RELEASE`, synced `artifacts/RELEASE` to rev 35, and fixed DRM/RenderLoop edge cases.
 
@@ -116,3 +118,7 @@ Synced to revision 38 (`b006ced`) on 2026-12-06: Eliminate remaining KWin timing
 Synced to revision 39 (`60d320c`, docs `fa67f1d`) on 2026-12-07: Phase-free `VsyncSource::armInterval()` for PipeWire/Sunshine screencasts, 16-handle `EglContext` GL timer query pool, duplicate `glFlush()` removal, stock `renderJournal` bypass, lowered adaptive floors (`min(R/512, 10 us)` wake / `min(R/256, 20 us)` render), dynamic frame-estimation stall cutoff (`0003`); FP16 HDR direct scanout with cursor offload (`0007`); lazy `PreciseTimer` `fallbackTimer`, refresh-scaled `pageflipSlop`, direct `earliestReadyTarget()` jump, and `EarlyBufferApply` with visible cursor on VRR (`0009`).
 
 Synced to revision 40 (`c84da7f`) on 2026-12-07: Non-blocking `GL_QUERY_RESULT_AVAILABLE` check in `GLRenderTimeQuery::query()` and duplicate `steady_clock::now()` removal in `RenderLoop` (`0003`); split-lock `LibInput::Connection` (`handleEvent()`/`processEvents()`) with immediate Wayland client socket flush, duplicate `steady_clock::now()` removal in `DrmCommitThread::addCommit()`, and single-surface `Transaction::apply()` sort skip (`0009`).
+
+Synced to revision 41 on 2026-12-07: NVIDIA vendor plane color pipeline (`NV_PLANE_DEGAMMA_TF`/`_LUT`/`_MULTIPLIER` + `NV_PLANE_BLEND_CTM`, `Vendor FP Lite` + `Vendor Lite`, `NvidiaVendorOutputClampOp`, `ColorPipeline::addMatrix()` `ColorClamp` commuting, `DrmOutput::setPostBlendPipeline()` vendor pipeline support, and `DrmTest::testNvidiaVendorPlaneColorPipeline`) in `0006` + primary-plane color transition tracking (`isPrimaryColorChanged()`) in `0008`, enabling SDR/FP16/PQ-on-HDR direct scanout without requiring `nvidia_drm.color_pipeline=1` / `KWIN_DRM_USE_COLOR_PIPELINE=1`.
+
+Synced to revision 42 (`120910a`) on 2026-12-07: Direct-scanout-first compositor engine (`DirectScanoutFirst` / `KWIN_DIRECT_SCANOUT_FIRST` in `0001`): NVIDIA Vendor Full ICtCp TMO hardware offload (`NV_PLANE_LMS_CTM` → `CSC0LUT` → `NV_PLANE_LMS_TO_ITP_CTM` [R↔G swap] → `NV_PLANE_TMO_LUT` → `NV_PLANE_ITP_TO_LMS_CTM` [R↔G swap] → `CSC1LUT` → `NV_PLANE_BLEND_CTM`), `PreferAccuracy` exact PQ VSS offload, and MHC2 ICC split offload in `0006`; multi-monitor exclusively-bound per-CRTC hardware `Overlay` planes (`recommendsOverlayUse()=true`, `AB4H` FP16 linear overlays/underlays), per-output `blocksDirectScanoutOnOutput()` across `ScreenTransform`/`DimInactive`/`ScreenEdge`/`ShakeCursor`/`StartupFeedback`, opaque fullscreen normalization, sub-0.01 px fractional `sourceRect` epsilon, proactive sticky `dmabufFeedbackV1` scanout tranches, and zero-overhead GL/scene/color-pipeline bypass in `0007`; validated steady-state `DrmPipeline::testPresent()` cache (skipping `DRM_MODE_ATOMIC_TEST_ONLY` on FB-only dmabuf flips with automatic state/color/format/stride/`modesetEpoch`/`failedCommitEpoch` invalidation) and 3 new `testMockDrm` tests (`testNvidiaVendorPlaneTmoPipeline`, `testMultiMonitorDedicatedOverlayAssignment`, `testSteadyStatePresentCacheAndSourceRectEpsilon`) in `0008`. Booted and live-verified on `7.3.8-1-cachyos` / NVIDIA `620.85.02` (RTX 4090, 20/20 `pmon` samples at 0% compositor SM in fullscreen SDR WoW on 4K@240 Hz HDR DP-2 with VRR and active vendor plane LUT/CTM).

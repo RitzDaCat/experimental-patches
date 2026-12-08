@@ -13,6 +13,7 @@
 
 #include <QObject>
 #include <QThread>
+#include <atomic>
 #include <condition_variable>
 #include <fstream>
 #include <memory>
@@ -52,6 +53,7 @@ public:
      */
     std::chrono::nanoseconds pageFlipped(std::chrono::nanoseconds timestamp);
     bool pageflipsPending();
+    uint64_t failedCommitEpoch() const;
 
 private:
     struct PendingCommitTelemetry
@@ -135,6 +137,7 @@ private:
     uint64_t m_latencySequence = 0;
     uint64_t m_readinessRetries = 0;
     uint64_t m_latencyRowsSinceFlush = 0;
+    std::atomic<uint64_t> m_failedCommitEpoch{0};
 };
 
 }

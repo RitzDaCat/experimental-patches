@@ -133,6 +133,9 @@ private:
         uint32_t fbId = 0;
         uint32_t format = 0;
         uint64_t modifier = 0;
+        QSize bufferSize;
+        int planeCount = 0;
+        uint32_t pitch0 = 0;
         OutputTransform transform;
         Rect sourceRect;
         Rect targetRect;
@@ -149,19 +152,22 @@ private:
     {
         DrmCrtc *crtc = nullptr;
         std::shared_ptr<DrmConnectorMode> mode;
-        bool vrr = false;
+        PresentationMode presentationMode = PresentationMode::VSync;
+        DrmConnector::DrmContentType contentType = DrmConnector::DrmContentType::Graphics;
         ColorPipeline crtcColorPipeline;
         std::vector<TestedLayerState> layers;
 
         bool operator==(const TestedFullState &) const = default;
     };
 
-    std::optional<TestedFullState> currentFullState() const;
+    std::optional<TestedFullState> currentFullState(bool matchNonPrimaryByFormat) const;
 
     // atomic modesetting only
     std::expected<void, OutputError> prepareAtomicCommit(DrmAtomicCommit *commit, CommitMode mode, const std::shared_ptr<OutputFrame> &frame);
     bool isTearingPending() const;
     bool isCrtcColorChanged() const;
+    bool isPrimaryColorChanged() const;
+    DrmPipelineLayer *primaryLayer() const;
     std::expected<void, OutputError> prepareAtomicModeset(DrmAtomicCommit *commit);
     std::expected<void, OutputError> prepareAtomicPresentation(DrmAtomicCommit *commit, const std::shared_ptr<OutputFrame> &frame);
     std::expected<void, OutputError> prepareAtomicPlane(DrmAtomicCommit *commit, DrmPlane *plane, DrmPipelineLayer *layer, const std::shared_ptr<OutputFrame> &frame);
@@ -175,7 +181,12 @@ private:
     ColorPipeline m_currentLegacyGamma;
     DrmCrtc *m_presentedCrtcColorCrtc = nullptr;
     std::optional<ColorPipeline> m_presentedCrtcColorPipeline;
+    DrmPlane *m_presentedPrimaryColorPlane = nullptr;
+    std::optional<ColorPipeline> m_presentedPrimaryColorPipeline;
     std::optional<TestedFullState> m_testedFullState;
+    std::optional<TestedFullState> m_validatedPresentState;
+    uint64_t m_validatedFailedEpoch = 0;
+    uint64_t m_validatedModesetEpoch = 0;
 
     struct State
     {

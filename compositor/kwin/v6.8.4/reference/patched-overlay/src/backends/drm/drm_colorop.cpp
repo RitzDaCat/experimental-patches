@@ -1456,4 +1456,451 @@ bool DrmColorOp::updateProperties()
     Q_UNREACHABLE();
 }
 
+NvidiaVendorDegammaTfColorOp::NvidiaVendorDegammaTfColorOp(DrmAbstractColorOp *next, DrmEnumProperty<NvidiaPlaneDegammaTransferFunction> *prop)
+    : DrmAbstractColorOp(next, Feature::Bypass, QStringLiteral("NVIDIA vendor degamma TF"))
+    , m_prop(prop)
+{
+}
+
+std::optional<DrmAbstractColorOp::Priority> NvidiaVendorDegammaTfColorOp::colorOpPreference(const ColorOp::Operation &op)
+{
+    if (const auto tf = std::get_if<ColorTransferFunction>(&op)) {
+        if (tf->tf.type == TransferFunction::PerceptualQuantizer && m_prop->hasEnum(NvidiaPlaneDegammaTransferFunction::PQ)) {
+            return Priority::High;
+        }
+    }
+    return std::nullopt;
+}
+
+void NvidiaVendorDegammaTfColorOp::program(DrmAtomicCommit *commit, const std::deque<ColorOp::Operation> &operations)
+{
+    Q_UNUSED(operations);
+    commit->addEnum(*m_prop, NvidiaPlaneDegammaTransferFunction::PQ);
+}
+
+void NvidiaVendorDegammaTfColorOp::bypass(DrmAtomicCommit *commit)
+{
+    commit->addEnum(*m_prop, NvidiaPlaneDegammaTransferFunction::Default);
+}
+
+std::optional<DrmAbstractColorOp::Scaling> NvidiaVendorDegammaTfColorOp::outputScaling(const ColorOp &op) const
+{
+    const auto tf = std::get_if<ColorTransferFunction>(&op.operation);
+    if (!tf || tf->tf.type != TransferFunction::PerceptualQuantizer) {
+        return std::nullopt;
+    }
+    // nvidia-drm normalizes the vendor PQ VSS EOTF to [0, 1] (1.0 == 10,000 nits)
+    if (qFuzzyIsNull(tf->tf.minLuminance) && qFuzzyCompare(tf->tf.maxLuminance, 1.0)) {
+        return std::nullopt;
+    }
+    QMatrix4x4 invMat;
+    invMat.translate(tf->tf.minLuminance, tf->tf.minLuminance, tf->tf.minLuminance);
+    invMat.scale(tf->tf.maxLuminance - tf->tf.minLuminance);
+    const auto eval = [](const QMatrix4x4 &mat, float value) {
+        return (mat * QVector3D(value, value, value)).x();
+    };
+    const QMatrix4x4 invMatInv = invMat.inverted();
+    return Scaling{
+        .scaling = ColorMatrix(invMatInv),
+        .inverse = ColorOp{
+            .input = ValueRange{
+                .min = eval(invMatInv, op.output.min),
+                .max = eval(invMatInv, op.output.max),
+            },
+            .inputSpace = ColorspaceType::LinearRGB,
+            .operation = qFuzzyIsNull(tf->tf.minLuminance)
+                ? ColorOp::Operation(ColorMultiplier(tf->tf.maxLuminance))
+                : ColorOp::Operation(ColorMatrix(invMat)),
+            .output = op.output,
+            .outputSpace = op.outputSpace,
+        },
+    };
+}
+
+NvidiaVendorMultiplierColorOp::NvidiaVendorMultiplierColorOp(DrmAbstractColorOp *next, DrmProperty *value)
+    : DrmAbstractColorOp(next, Feature::Bypass, QStringLiteral("NVIDIA vendor degamma multiplier"))
+    , m_value(value)
+{
+}
+
+std::optional<DrmAbstractColorOp::Priority> NvidiaVendorMultiplierColorOp::colorOpPreference(const ColorOp::Operation &op)
+{
+    // nvidia-drm rejects negative degamma multipliers with -EINVAL and encodes S31.32
+    constexpr double maxFactor = s_nvidiaDivisorLimit - 1.0;
+    if (const auto mult = std::get_if<ColorMultiplier>(&op)) {
+        const float diff1 = std::abs(mult->factors.x() - mult->factors.y());
+        const float diff2 = std::abs(mult->factors.y() - mult->factors.z());
+        const float diff3 = std::abs(mult->factors.z() - mult->factors.x());
+        const float maxDiff = std::max({diff1, diff2, diff3});
+        if (maxDiff < 0.00001f && mult->factors.x() >= 0.0f && std::isfinite(mult->factors.x()) && mult->factors.x() < maxFactor) {
+            return Priority::High;
+        }
+    } else if (const auto mat = std::get_if<ColorMatrix>(&op)) {
+        const float common = commonScaling(mat->mat);
+        if (common > 0.0f && !qFuzzyCompare(common, 1.0f) && std::isfinite(common) && common < maxFactor) {
+            return Priority::High;
+        }
+    }
+    return std::nullopt;
+}
+
+void NvidiaVendorMultiplierColorOp::program(DrmAtomicCommit *commit, const std::deque<ColorOp::Operation> &operations)
+{
+    double factor = 1.0;
+    const auto &op = operations.front();
+    if (const auto mult = std::get_if<ColorMultiplier>(&op)) {
+        factor = mult->factors.x();
+    } else if (const auto mat = std::get_if<ColorMatrix>(&op)) {
+        factor = commonScaling(mat->mat);
+    }
+    commit->addProperty(*m_value, doubleToFixed(std::max(factor, 0.0)));
+}
+
+void NvidiaVendorMultiplierColorOp::bypass(DrmAtomicCommit *commit)
+{
+    commit->addProperty(*m_value, uint64_t(1ull << 32));
+}
+
+std::optional<DrmAbstractColorOp::Scaling> NvidiaVendorMultiplierColorOp::outputScaling(const ColorOp &op) const
+{
+    if (const auto mat = std::get_if<ColorMatrix>(&op.operation)) {
+        const float scaling = commonScaling(mat->mat);
+        QMatrix4x4 remaining = mat->mat;
+        remaining.scale(1.0f / scaling);
+        if (!isFuzzyIdentity(remaining)) {
+            return Scaling{
+                .scaling = ColorMatrix(remaining.inverted()),
+                .inverse = ColorOp{
+                    .input = op.output * (1.0 / scaling),
+                    .inputSpace = op.inputSpace,
+                    .operation = ColorMatrix(remaining),
+                    .output = op.output,
+                    .outputSpace = op.outputSpace,
+                },
+            };
+        }
+    }
+    return std::nullopt;
+}
+
+NvidiaVendorMatrix3x4ColorOp::NvidiaVendorMatrix3x4ColorOp(DrmAbstractColorOp *next, DrmProperty *prop, ChannelSwap channelSwap)
+    : DrmAbstractColorOp(next, Features{Feature::Bypass} | Feature::MultipleOps, QStringLiteral("NVIDIA vendor 3x4 matrix"))
+    , m_prop(prop)
+    , m_channelSwap(channelSwap)
+{
+}
+
+std::optional<DrmAbstractColorOp::Priority> NvidiaVendorMatrix3x4ColorOp::colorOpPreference(const ColorOp::Operation &op)
+{
+    if (auto matrix = std::get_if<ColorMatrix>(&op)) {
+        const bool canRepresent = matrix->mat(3, 0) == 0
+            && matrix->mat(3, 1) == 0
+            && matrix->mat(3, 2) == 0
+            && matrix->mat(3, 3) == 1;
+        return canRepresent ? std::optional(Priority::Normal) : std::nullopt;
+    } else if (std::holds_alternative<ColorMultiplier>(op)) {
+        return Priority::Low;
+    }
+    return std::nullopt;
+}
+
+void NvidiaVendorMatrix3x4ColorOp::program(DrmAtomicCommit *commit, const std::deque<ColorOp::Operation> &operations)
+{
+    QMatrix4x4 result;
+    for (const auto &op : operations | std::views::reverse) {
+        if (auto matrix = std::get_if<ColorMatrix>(&op)) {
+            result *= matrix->mat;
+        } else if (auto mult = std::get_if<ColorMultiplier>(&op)) {
+            result.scale(mult->factors.x(), mult->factors.y(), mult->factors.z());
+        } else {
+            Q_UNREACHABLE();
+        }
+    }
+    static const QMatrix4x4 s_swapRG(
+        0.0f, 1.0f, 0.0f, 0.0f,
+        1.0f, 0.0f, 0.0f, 0.0f,
+        0.0f, 0.0f, 1.0f, 0.0f,
+        0.0f, 0.0f, 0.0f, 1.0f);
+    if (m_channelSwap == ChannelSwap::SwapOutputRG) {
+        result = s_swapRG * result;
+    } else if (m_channelSwap == ChannelSwap::SwapInputRG) {
+        result = result * s_swapRG;
+    }
+    std::array<uint64_t, 12> data = {
+        doubleToFixed(result(0, 0)), doubleToFixed(result(0, 1)), doubleToFixed(result(0, 2)), doubleToFixed(result(0, 3)),
+        doubleToFixed(result(1, 0)), doubleToFixed(result(1, 1)), doubleToFixed(result(1, 2)), doubleToFixed(result(1, 3)),
+        doubleToFixed(result(2, 0)), doubleToFixed(result(2, 1)), doubleToFixed(result(2, 2)), doubleToFixed(result(2, 3)),
+    };
+    commit->addBlob(*m_prop, DrmBlob::create(m_prop->drmObject()->gpu(), data.data(), sizeof(uint64_t) * data.size()));
+}
+
+void NvidiaVendorMatrix3x4ColorOp::bypass(DrmAtomicCommit *commit)
+{
+    commit->addBlob(*m_prop, nullptr);
+}
+
+NvidiaVendorDegammaBypassOp::NvidiaVendorDegammaBypassOp(DrmAbstractColorOp *next,
+                                                         DrmEnumProperty<NvidiaPlaneDegammaTransferFunction> *tf,
+                                                         DrmProperty *lut,
+                                                         DrmProperty *multiplier)
+    : DrmAbstractColorOp(next, Feature::Bypass, QStringLiteral("NVIDIA vendor degamma bypass"))
+    , m_tf(tf)
+    , m_lut(lut)
+    , m_multiplier(multiplier)
+{
+}
+
+std::optional<DrmAbstractColorOp::Priority> NvidiaVendorDegammaBypassOp::colorOpPreference(const ColorOp::Operation &op)
+{
+    Q_UNUSED(op);
+    return std::nullopt;
+}
+
+void NvidiaVendorDegammaBypassOp::program(DrmAtomicCommit *commit, const std::deque<ColorOp::Operation> &operations)
+{
+    Q_UNUSED(commit);
+    Q_UNUSED(operations);
+    Q_UNREACHABLE();
+}
+
+void NvidiaVendorDegammaBypassOp::bypass(DrmAtomicCommit *commit)
+{
+    if (m_tf && m_tf->isValid() && m_tf->hasEnum(NvidiaPlaneDegammaTransferFunction::Default)) {
+        commit->addEnum(*m_tf, NvidiaPlaneDegammaTransferFunction::Default);
+    }
+    if (m_lut && m_lut->isValid()) {
+        commit->addBlob(*m_lut, nullptr);
+    }
+    if (m_multiplier && m_multiplier->isValid()) {
+        commit->addProperty(*m_multiplier, uint64_t(1ull << 32));
+    }
+}
+
+NvidiaVendorTmoBypassOp::NvidiaVendorTmoBypassOp(DrmAbstractColorOp *next,
+                                                 DrmProperty *lmsCtm,
+                                                 DrmProperty *lmsToItpCtm,
+                                                 DrmProperty *tmoLut,
+                                                 DrmProperty *tmoSatCorrEnable,
+                                                 DrmProperty *itpToLmsCtm)
+    : DrmAbstractColorOp(next, Feature::Bypass, QStringLiteral("NVIDIA vendor TMO bypass"))
+    , m_lmsCtm(lmsCtm)
+    , m_lmsToItpCtm(lmsToItpCtm)
+    , m_tmoLut(tmoLut)
+    , m_tmoSatCorrEnable(tmoSatCorrEnable)
+    , m_itpToLmsCtm(itpToLmsCtm)
+{
+}
+
+std::optional<DrmAbstractColorOp::Priority> NvidiaVendorTmoBypassOp::colorOpPreference(const ColorOp::Operation &op)
+{
+    Q_UNUSED(op);
+    return std::nullopt;
+}
+
+void NvidiaVendorTmoBypassOp::program(DrmAtomicCommit *commit, const std::deque<ColorOp::Operation> &operations)
+{
+    Q_UNUSED(commit);
+    Q_UNUSED(operations);
+    Q_UNREACHABLE();
+}
+
+void NvidiaVendorTmoBypassOp::bypass(DrmAtomicCommit *commit)
+{
+    if (m_lmsCtm && m_lmsCtm->isValid()) {
+        commit->addBlob(*m_lmsCtm, nullptr);
+    }
+    if (m_lmsToItpCtm && m_lmsToItpCtm->isValid()) {
+        commit->addBlob(*m_lmsToItpCtm, nullptr);
+    }
+    if (m_tmoLut && m_tmoLut->isValid()) {
+        commit->addBlob(*m_tmoLut, nullptr);
+    }
+    if (m_tmoSatCorrEnable && m_tmoSatCorrEnable->isValid()) {
+        commit->addProperty(*m_tmoSatCorrEnable, 0);
+    }
+    if (m_itpToLmsCtm && m_itpToLmsCtm->isValid()) {
+        commit->addBlob(*m_itpToLmsCtm, nullptr);
+    }
+}
+
+NvidiaVendorFixedPqCurveColorOp::NvidiaVendorFixedPqCurveColorOp(DrmAbstractColorOp *next, bool inverse)
+    : DrmAbstractColorOp(next, Features{}, inverse ? QStringLiteral("NVIDIA vendor CSC0LUT PQ125 inverse") : QStringLiteral("NVIDIA vendor CSC1LUT PQ125"))
+    , m_inverse(inverse)
+{
+}
+
+std::optional<DrmAbstractColorOp::Priority> NvidiaVendorFixedPqCurveColorOp::colorOpPreference(const ColorOp::Operation &op)
+{
+    if (m_inverse) {
+        if (const auto tf = std::get_if<InverseColorTransferFunction>(&op); tf && tf->tf.type == TransferFunction::PerceptualQuantizer) {
+            return Priority::High;
+        }
+    } else {
+        if (const auto tf = std::get_if<ColorTransferFunction>(&op); tf && tf->tf.type == TransferFunction::PerceptualQuantizer) {
+            return Priority::High;
+        }
+    }
+    return std::nullopt;
+}
+
+void NvidiaVendorFixedPqCurveColorOp::program(DrmAtomicCommit *commit, const std::deque<ColorOp::Operation> &operations)
+{
+    Q_UNUSED(commit);
+    Q_UNUSED(operations);
+}
+
+void NvidiaVendorFixedPqCurveColorOp::bypass(DrmAtomicCommit *commit)
+{
+    Q_UNUSED(commit);
+    Q_UNREACHABLE();
+}
+
+std::optional<DrmAbstractColorOp::Scaling> NvidiaVendorFixedPqCurveColorOp::inputScaling(const ColorOp &op) const
+{
+    if (!m_inverse) {
+        return std::nullopt;
+    }
+    const auto tf = std::get_if<InverseColorTransferFunction>(&op.operation);
+    if (!tf || tf->tf.type != TransferFunction::PerceptualQuantizer) {
+        return std::nullopt;
+    }
+    constexpr double transferFunctionScale = 125.0;
+    const bool rangeMatches = op.input.min >= -0.001 && op.input.max <= transferFunctionScale + 0.001;
+    if (rangeMatches && qFuzzyIsNull(tf->tf.minLuminance) && qFuzzyCompare(transferFunctionScale, tf->tf.maxLuminance)) {
+        return std::nullopt;
+    }
+    const auto evaluateMat = [](const QMatrix4x4 &mat, float value) {
+        return (mat * QVector3D(value, value, value)).x();
+    };
+    QMatrix4x4 mat;
+    mat.scale(transferFunctionScale);
+    mat.scale(1.0 / (tf->tf.maxLuminance - tf->tf.minLuminance));
+    mat.translate(-tf->tf.minLuminance, -tf->tf.minLuminance, -tf->tf.minLuminance);
+    return Scaling{
+        .scaling = ColorMatrix(mat.inverted()),
+        .inverse = ColorOp{
+            .input = op.input,
+            .inputSpace = op.inputSpace,
+            .operation = ColorMatrix(mat),
+            .output = ValueRange{
+                .min = evaluateMat(mat, op.input.min),
+                .max = evaluateMat(mat, op.input.max),
+            },
+            .outputSpace = ColorspaceType::AnyNonRGB,
+        },
+    };
+}
+
+std::optional<DrmAbstractColorOp::Scaling> NvidiaVendorFixedPqCurveColorOp::outputScaling(const ColorOp &op) const
+{
+    if (m_inverse) {
+        return std::nullopt;
+    }
+    const auto tf = std::get_if<ColorTransferFunction>(&op.operation);
+    if (!tf || tf->tf.type != TransferFunction::PerceptualQuantizer) {
+        return std::nullopt;
+    }
+    constexpr double transferFunctionScale = 125.0;
+    const bool rangeMatches = op.output.min >= -0.001 && op.output.max <= transferFunctionScale + 0.001;
+    if (rangeMatches && qFuzzyIsNull(tf->tf.minLuminance) && qFuzzyCompare(transferFunctionScale, tf->tf.maxLuminance)) {
+        return std::nullopt;
+    }
+    const auto evaluateMat = [](const QMatrix4x4 &mat, float value) {
+        return (mat * QVector3D(value, value, value)).x();
+    };
+    QMatrix4x4 invMat;
+    invMat.translate(tf->tf.minLuminance, tf->tf.minLuminance, tf->tf.minLuminance);
+    invMat.scale(tf->tf.maxLuminance - tf->tf.minLuminance);
+    invMat.scale(1.0 / transferFunctionScale);
+    const QMatrix4x4 invMatInv = invMat.inverted();
+    return Scaling{
+        .scaling = ColorMatrix(invMatInv),
+        .inverse = ColorOp{
+            .input = ValueRange{
+                .min = evaluateMat(invMatInv, op.output.min),
+                .max = evaluateMat(invMatInv, op.output.max),
+            },
+            .inputSpace = ColorspaceType::AnyNonRGB,
+            .operation = ColorMatrix(invMat),
+            .output = op.output,
+            .outputSpace = op.outputSpace,
+        },
+    };
+}
+
+NvidiaVendorTmoLutColorOp::NvidiaVendorTmoLutColorOp(DrmAbstractColorOp *next,
+                                                     DrmProperty *lut,
+                                                     DrmProperty *satCorrEnable,
+                                                     uint32_t maxSize)
+    : DrmAbstractColorOp(next, Features{}, QStringLiteral("NVIDIA vendor TMO LUT"))
+    , m_lut(lut)
+    , m_satCorrEnable(satCorrEnable)
+    , m_maxSize(maxSize)
+    , m_components(m_maxSize)
+{
+}
+
+std::optional<DrmAbstractColorOp::Priority> NvidiaVendorTmoLutColorOp::colorOpPreference(const ColorOp::Operation &op)
+{
+    if (std::holds_alternative<ColorTonemapper>(op) && m_maxSize >= 128) {
+        return m_maxSize >= 1024 ? Priority::High : Priority::Normal;
+    }
+    return std::nullopt;
+}
+
+void NvidiaVendorTmoLutColorOp::program(DrmAtomicCommit *commit, const std::deque<ColorOp::Operation> &operations)
+{
+    Q_ASSERT(operations.size() == 1);
+    const auto &tonemap = std::get<ColorTonemapper>(operations.front());
+    for (uint32_t i = 0; i < m_maxSize; ++i) {
+        const double input = i / double(m_maxSize - 1);
+        const double mapped = std::clamp(tonemap.map(input), 0.0, 1.0);
+        const uint16_t value = uint16_t(std::round(mapped * std::numeric_limits<uint16_t>::max()));
+        m_components[i] = {
+            .red = value,
+            .green = value,
+            .blue = value,
+            .reserved = 0,
+        };
+    }
+    commit->addBlob(*m_lut, DrmBlob::create(m_lut->drmObject()->gpu(), m_components.data(), sizeof(drm_color_lut) * m_maxSize));
+    if (m_satCorrEnable && m_satCorrEnable->isValid()) {
+        commit->addProperty(*m_satCorrEnable, 0);
+    }
+}
+
+void NvidiaVendorTmoLutColorOp::bypass(DrmAtomicCommit *commit)
+{
+    commit->addBlob(*m_lut, nullptr);
+    if (m_satCorrEnable && m_satCorrEnable->isValid()) {
+        commit->addProperty(*m_satCorrEnable, 0);
+    }
+}
+
+NvidiaVendorOutputClampOp::NvidiaVendorOutputClampOp(DrmAbstractColorOp *next)
+    : DrmAbstractColorOp(next, Feature::Bypass, QStringLiteral("NVIDIA vendor head output clamp"))
+{
+}
+
+std::optional<DrmAbstractColorOp::Priority> NvidiaVendorOutputClampOp::colorOpPreference(const ColorOp::Operation &op)
+{
+    if (const auto clamp = std::get_if<ColorClamp>(&op)) {
+        if (std::abs(clamp->m_minValue) <= 0.001 && std::abs(clamp->m_maxValue - 1.0) <= 0.001) {
+            return Priority::High;
+        }
+    }
+    return std::nullopt;
+}
+
+void NvidiaVendorOutputClampOp::program(DrmAtomicCommit *commit, const std::deque<ColorOp::Operation> &operations)
+{
+    Q_UNUSED(commit);
+    Q_UNUSED(operations);
+}
+
+void NvidiaVendorOutputClampOp::bypass(DrmAtomicCommit *commit)
+{
+    Q_UNUSED(commit);
+}
+
 }

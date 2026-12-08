@@ -1,7 +1,7 @@
 pkgname=kwin
 pkgver=6.8.4
 pkgrel=${KWIN_LATENCY_PKGREL:-1.1}
-_kwin_latency_revision=40
+_kwin_latency_revision=42
 pkgdesc="KWin $pkgver latency experiment revision $_kwin_latency_revision"
 xdata=("kwin-latency-revision=$_kwin_latency_revision"
        "kwin-latency-base=$pkgver-$pkgrel")
@@ -97,15 +97,15 @@ source=(https://download.kde.org/stable/plasma/$pkgver/$pkgname-$pkgver.tar.xz
         file://$startdir/packaging/kwin-latency-kwin-replaced.hook)
 sha256sums=(
   'f5aab060c861f0961b747585da631d7bd781052d5096335af2afbec535daad2b'
-  '6dd12ab830575c77586c2e8714138b9e5a1f40e618b4cf4324fa1e98aa1572cc'
-  'b4b1357ee16ec3306c35f87720a417d09fbd80a099c8de8643a56ea59c249be1'
-  '879c4560dd7a1cf37450ee2c56415d8ccd4f3c30fd76a1aefae05a4fca64a452'
-  '4cd6a59107e1f6d70d34b454d67266869c0145a2d2d14cbb3e7b4170df3ec418'
-  '15ea8b156f4f6db6cb05b4cbed6f5b1ba37526e86ded520ee9ef23adbbb8a89d'
-  '064c041958baa14fbefd2315337a7557bb40627d9bc306df10b4463fd8758f8d'
-  '26863b88906e0a66c1e5691617ad03468dc5a7ce6471d6f71f342c97d217b4ab'
-  'cfb99a2824edd9ccfefb932a298d286449083d971cfd6a165aae67bc4a21bb91'
-  '148c5cfe617991c62d342c22769beec507863f9f52e33bb49d693881e42df487'
+  '416f80826e9c2cafe1b004884837527a5a07d7dca7187c80458eadd34723e21c'
+  '619c09b1ffde98e8318961925da3dd6729fefb066079043e53d9b1376c9fe97d'
+  '7154510c2d8bff18511411517770e68941315b47f167a575055dec24a30e5899'
+  '17625b23bded091a3a6ccc0ce0879a0d7e56fee77560e747f6ed11446e970437'
+  '5ce13d642552f65232f9f546aeea67e4b0916457d539c8b0eecd057ef1e8e492'
+  'c94fa1da059bb4fc20bb2a2249531c2ef4f48790093b61d65a4f8a993b9a22b5'
+  '03b76158960be6854f8eff6d3b578df6d18b3926351185a34f5ae0873ce30d74'
+  'a0268a23aa79b9fa978e21ad5a0ba55124381d81797c5db39212d4f54dcf2415'
+  '39040b012a5fc3cb9e106a40902e4b418c673dba8e0a45c5be21bbf5e1109900'
   '69f4bd62c518a9e9a8ec3fe91a09a41110611f5e85c24be730ee96ad183d7fa6'
   'f4985ea8c057dce5e48ff25f1a3c4df90873804dc7e8d158a3599637e97ff291'
   'f1d40339eece7fede77b769fb52a0a6e0b05b9d57c2cd8d8e8c46f562c1370ea'
@@ -170,6 +170,10 @@ check() {
   (cd build/autotests/drm && ../../bin/testMockDrm \
     testNvidiaOutputLutReplacesGammaLut \
     testNvidiaOutputLutEncodesPq \
+    testNvidiaVendorPlaneColorPipeline \
+    testNvidiaVendorPlaneTmoPipeline \
+    testMultiMonitorDedicatedOverlayAssignment \
+    testSteadyStatePresentCacheAndSourceRectEpsilon \
     testQueuedMergeTearing \
     testUnsignaledReadFenceHoldsCommit \
     testReadFenceWaitNeedsAtomic)

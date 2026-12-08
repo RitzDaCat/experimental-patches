@@ -14,6 +14,7 @@
 #include "mock_drm.h"
 
 #include "core/gpumanager.h"
+#include "core/graphicsbuffer.h"
 #include "core/latencyexperiment.h"
 #include "core/outputlayer.h"
 #include "core/session.h"
@@ -24,11 +25,14 @@
 #include "drm_connector.h"
 #include "drm_crtc.h"
 #include "drm_egl_backend.h"
+#include "drm_egl_layer.h"
 #include "drm_gpu.h"
+#include "drm_layer.h"
 #include "drm_output.h"
 #include "drm_pipeline.h"
 #include "drm_plane.h"
 #include "drm_pointer.h"
+#include "drm_render_backend.h"
 #include "wayland/clientconnection.h"
 #include "wayland/display.h"
 #include "wayland/drmlease_v1.h"
@@ -99,6 +103,10 @@ private Q_SLOTS:
     void testLeaseAvailableWhenClientExitsBeforeQueuedReoffer();
     void testNvidiaOutputLutReplacesGammaLut();
     void testNvidiaOutputLutEncodesPq();
+    void testNvidiaVendorPlaneColorPipeline();
+    void testNvidiaVendorPlaneTmoPipeline();
+    void testMultiMonitorDedicatedOverlayAssignment();
+    void testSteadyStatePresentCacheAndSourceRectEpsilon();
     void testQueuedMergeTearing();
     void testUnsignaledReadFenceHoldsCommit();
     void testReadFenceWaitNeedsAtomic_data();
@@ -804,6 +812,787 @@ void DrmTest::testNvidiaOutputLutEncodesPq()
         QVERIFY2(std::abs(hardware - expected) < 0.25 / 4095,
                  qPrintable(QStringLiteral("sample %1: hardware %2, expected %3").arg(sample).arg(hardware, 0, 'f', 7).arg(expected, 0, 'f', 7)));
     }
+}
+
+void DrmTest::testNvidiaVendorPlaneColorPipeline()
+{
+    // verifies that NVIDIA vendor plane color properties (NV_PLANE_DEGAMMA_* +
+    // NV_PLANE_BLEND_CTM) enable SDR-on-HDR, FP16-on-HDR, and PQ-on-HDR direct
+    // scanout without requiring DRM_CLIENT_CAP_PLANE_COLOR_PIPELINE, while
+    // failing closed when LatencyExperiment::nvidiaOutputLut() is off.
+    const auto mockGpu = findPrimaryDevice(1);
+    QVERIFY(mockGpu);
+    MockPlane *const mockPlane = mockGpu->planes.front().get();
+    mockPlane->props << MockProperty(mockPlane, QStringLiteral("NV_PLANE_DEGAMMA_TF"), 2, DRM_MODE_PROP_ATOMIC | DRM_MODE_PROP_ENUM,
+                                     {QByteArrayLiteral("Linear"), QByteArrayLiteral("PQ (Perceptual Quantizer)"), QByteArrayLiteral("Default")});
+    mockPlane->props << MockProperty(mockPlane, QStringLiteral("NV_PLANE_DEGAMMA_LUT"), 0, DRM_MODE_PROP_ATOMIC | DRM_MODE_PROP_BLOB);
+    mockPlane->props << MockProperty(mockPlane, QStringLiteral("NV_PLANE_DEGAMMA_LUT_SIZE"), 1024, DRM_MODE_PROP_IMMUTABLE | DRM_MODE_PROP_RANGE);
+    mockPlane->props << MockProperty(mockPlane, QStringLiteral("NV_PLANE_DEGAMMA_MULTIPLIER"), uint64_t(1) << 32, DRM_MODE_PROP_ATOMIC | DRM_MODE_PROP_RANGE);
+    mockPlane->props << MockProperty(mockPlane, QStringLiteral("NV_PLANE_BLEND_CTM"), 0, DRM_MODE_PROP_ATOMIC | DRM_MODE_PROP_BLOB);
+
+    const auto session = Session::create(Session::Type::Noop);
+    const auto backend = std::make_unique<DrmBackend>(session.get());
+    auto gpu = std::make_unique<DrmGpu>(backend.get(), mockGpu->fd, DrmDevice::open(mockGpu->devNode));
+
+    LatencyExperiment::ensureLoaded();
+    const bool previousNvidiaOutputLut = LatencyExperiment::nvidiaOutputLut();
+    const auto restorePolicy = qScopeGuard([previousNvidiaOutputLut]() {
+        LatencyExperiment::policy.nvidiaOutputLut.store(previousNvidiaOutputLut, std::memory_order_relaxed);
+    });
+
+    const auto fixedToDouble = [](uint64_t raw) -> double {
+        const bool neg = (raw & (uint64_t(1) << 63)) != 0;
+        const double mag = double(raw & ~(uint64_t(1) << 63)) / double(uint64_t(1) << 32);
+        return neg ? -mag : mag;
+    };
+
+    {
+        DrmPlane plane(gpu.get(), mockPlane->id);
+        QVERIFY(plane.init());
+        QVERIFY(plane.hasVendorColorProperties());
+
+        // Policy off: fails closed
+        LatencyExperiment::policy.nvidiaOutputLut.store(false, std::memory_order_relaxed);
+        QVERIFY(plane.vendorColorPipelines().isEmpty());
+
+        // Policy on: exposes [Vendor FP Lite, Vendor Lite]
+        LatencyExperiment::policy.nvidiaOutputLut.store(true, std::memory_order_relaxed);
+        const auto pipelines = plane.vendorColorPipelines();
+        QCOMPARE(pipelines.size(), 2);
+
+        // Exact DP-2 HDR linear blending space (BT.2020 linear, 420 nits SDR, 508 nits peak)
+        const auto dp2Linear = std::make_shared<ColorDescription>(ColorDescription{
+            Colorimetry::BT2020,
+            TransferFunction(TransferFunction::linear, 0.0, 508.0),
+            420.0,
+            0.0001,
+            265.0,
+            508.0,
+        });
+
+        // 1. SDR BT.709 / gamma 2.2 game -> HDR DP-2 linear (matches Vendor Lite, NOT FP Lite)
+        const auto sdrGame = ColorDescription::sRGB;
+        const ColorPipeline sdrPipeline = ColorPipeline::create(sdrGame, dp2Linear, RenderingIntent::RelativeColorimetric, ColorPipeline::InputType::FixedPoint);
+        QVERIFY(!sdrPipeline.isIdentity());
+        QVERIFY(!pipelines[0]->matchPipeline(gpu.get(), sdrPipeline));
+        {
+            DrmAtomicCommit commit(gpu.get());
+            QVERIFY(pipelines[1]->matchPipeline(&commit, sdrPipeline));
+            QVERIFY(commit.commitModeset().has_value());
+
+            QCOMPARE(mockPlane->getProp(QStringLiteral("NV_PLANE_DEGAMMA_TF")), plane.nvidiaDegammaTf.valueForEnum(NvidiaPlaneDegammaTransferFunction::Default));
+            const uint32_t lutId = mockPlane->getProp(QStringLiteral("NV_PLANE_DEGAMMA_LUT"));
+            const uint32_t ctmId = mockPlane->getProp(QStringLiteral("NV_PLANE_BLEND_CTM"));
+            const double mult = fixedToDouble(mockPlane->getProp(QStringLiteral("NV_PLANE_DEGAMMA_MULTIPLIER")));
+            QVERIFY(lutId != 0);
+            QVERIFY(ctmId != 0);
+            QVERIFY(mult > 0.0);
+
+            const auto *lutBlob = mockGpu->getBlob(lutId);
+            const auto *ctmBlob = mockGpu->getBlob(ctmId);
+            QVERIFY(lutBlob && lutBlob->size == sizeof(drm_color_lut) * 1024);
+            QVERIFY(ctmBlob && ctmBlob->size == sizeof(uint64_t) * 12);
+            const auto *lut = static_cast<const drm_color_lut *>(lutBlob->data);
+            const auto *ctmRaw = static_cast<const uint64_t *>(ctmBlob->data);
+
+            const auto applyHw = [&](const QVector3D &in) -> QVector3D {
+                const auto sampleLut = [&](float v, uint16_t drm_color_lut::*channel) -> double {
+                    const double pos = std::clamp(double(v), 0.0, 1.0) * 1023.0;
+                    const uint32_t i0 = std::min<uint32_t>(uint32_t(pos), 1023);
+                    const uint32_t i1 = std::min<uint32_t>(i0 + 1, 1023);
+                    const double frac = pos - i0;
+                    const double v0 = double(lut[i0].*channel) / 65535.0;
+                    const double v1 = double(lut[i1].*channel) / 65535.0;
+                    return (v0 + (v1 - v0) * frac) * mult;
+                };
+                const double r = sampleLut(in.x(), &drm_color_lut::red);
+                const double g = sampleLut(in.y(), &drm_color_lut::green);
+                const double b = sampleLut(in.z(), &drm_color_lut::blue);
+                const double outR = fixedToDouble(ctmRaw[0]) * r + fixedToDouble(ctmRaw[1]) * g + fixedToDouble(ctmRaw[2]) * b + fixedToDouble(ctmRaw[3]);
+                const double outG = fixedToDouble(ctmRaw[4]) * r + fixedToDouble(ctmRaw[5]) * g + fixedToDouble(ctmRaw[6]) * b + fixedToDouble(ctmRaw[7]);
+                const double outB = fixedToDouble(ctmRaw[8]) * r + fixedToDouble(ctmRaw[9]) * g + fixedToDouble(ctmRaw[10]) * b + fixedToDouble(ctmRaw[11]);
+                return QVector3D(outR, outG, outB);
+            };
+
+            for (const QVector3D &sample : {QVector3D(0, 0, 0), QVector3D(0.25f, 0.5f, 0.75f), QVector3D(1, 0, 0), QVector3D(0, 1, 0), QVector3D(0, 0, 1), QVector3D(1, 1, 1)}) {
+                const QVector3D hw = applyHw(sample);
+                const QVector3D expected = sdrPipeline.evaluate(sample);
+                QVERIFY2((hw - expected).length() < 1e-3f,
+                         qPrintable(QStringLiteral("SDR->HDR mismatch: hw=(%1,%2,%3) expected=(%4,%5,%6)")
+                                        .arg(hw.x()).arg(hw.y()).arg(hw.z()).arg(expected.x()).arg(expected.y()).arg(expected.z())));
+            }
+        }
+
+        // 2. FP16 linear scRGB HDR -> HDR DP-2 linear (matches Vendor FP Lite, ILUT stays bypassed!)
+        const auto scRgbSdr = std::make_shared<ColorDescription>(ColorDescription{
+            Colorimetry::BT709,
+            TransferFunction(TransferFunction::linear, 0.0, 80.0),
+            80.0,
+            0.0,
+            std::nullopt,
+            std::nullopt,
+        });
+        // Tighter non-unit clamp (420/508) must NOT be accepted by Vendor FP Lite
+        const ColorPipeline fp16TightClamp = ColorPipeline::create(scRgbSdr, dp2Linear, RenderingIntent::RelativeColorimetric, ColorPipeline::InputType::FloatingPoint);
+        QVERIFY(!pipelines[0]->matchPipeline(gpu.get(), fp16TightClamp));
+
+        const auto scRgbGame = std::make_shared<ColorDescription>(ColorDescription{
+            Colorimetry::BT709,
+            TransferFunction(TransferFunction::linear, 0.0, 80.0),
+            80.0,
+            0.0,
+            265.0,
+            1000.0,
+        });
+        const ColorPipeline fp16Pipeline = ColorPipeline::create(scRgbGame, dp2Linear, RenderingIntent::RelativeColorimetric, ColorPipeline::InputType::FloatingPoint);
+        QVERIFY(!fp16Pipeline.isIdentity());
+        {
+            DrmAtomicCommit commit(gpu.get());
+            QVERIFY(pipelines[0]->matchPipeline(&commit, fp16Pipeline));
+            QVERIFY(commit.commitModeset().has_value());
+            QCOMPARE(mockPlane->getProp(QStringLiteral("NV_PLANE_DEGAMMA_TF")), plane.nvidiaDegammaTf.valueForEnum(NvidiaPlaneDegammaTransferFunction::Default));
+            QCOMPARE(mockPlane->getProp(QStringLiteral("NV_PLANE_DEGAMMA_LUT")), uint64_t(0));
+            QCOMPARE(mockPlane->getProp(QStringLiteral("NV_PLANE_DEGAMMA_MULTIPLIER")), uint64_t(1) << 32);
+            QVERIFY(mockPlane->getProp(QStringLiteral("NV_PLANE_BLEND_CTM")) != 0);
+        }
+
+        // 3. 10-bit PQ HDR -> HDR DP-2 linear (matches Vendor Lite using hardware PQ VSS EOTF)
+        const ColorPipeline pqPipeline = ColorPipeline::create(ColorDescription::BT2020PQ, dp2Linear, RenderingIntent::RelativeColorimetric, ColorPipeline::InputType::FixedPoint);
+        QVERIFY(!pqPipeline.isIdentity());
+        {
+            DrmAtomicCommit commit(gpu.get());
+            QVERIFY(pipelines[1]->matchPipeline(&commit, pqPipeline));
+            QVERIFY(commit.commitModeset().has_value());
+            QCOMPARE(mockPlane->getProp(QStringLiteral("NV_PLANE_DEGAMMA_TF")), plane.nvidiaDegammaTf.valueForEnum(NvidiaPlaneDegammaTransferFunction::PQ));
+            QCOMPARE(mockPlane->getProp(QStringLiteral("NV_PLANE_DEGAMMA_LUT")), uint64_t(0));
+            QVERIFY(mockPlane->getProp(QStringLiteral("NV_PLANE_DEGAMMA_MULTIPLIER")) != (uint64_t(1) << 32));
+        }
+
+        // 4. Identity bypass resets all four vendor properties cleanly
+        {
+            DrmAtomicCommit commit(gpu.get());
+            plane.bypassVendorColorPipeline(&commit);
+            QVERIFY(commit.commitModeset().has_value());
+            QCOMPARE(mockPlane->getProp(QStringLiteral("NV_PLANE_DEGAMMA_TF")), plane.nvidiaDegammaTf.valueForEnum(NvidiaPlaneDegammaTransferFunction::Default));
+            QCOMPARE(mockPlane->getProp(QStringLiteral("NV_PLANE_DEGAMMA_LUT")), uint64_t(0));
+            QCOMPARE(mockPlane->getProp(QStringLiteral("NV_PLANE_DEGAMMA_MULTIPLIER")), uint64_t(1) << 32);
+            QCOMPARE(mockPlane->getProp(QStringLiteral("NV_PLANE_BLEND_CTM")), uint64_t(0));
+        }
+    }
+
+    gpu.reset();
+    verifyCleanup(mockGpu.get());
+}
+
+void DrmTest::testNvidiaVendorPlaneTmoPipeline()
+{
+    // Verifies NVIDIA NVDisplay vendor full ICtCp tone-mapping offload:
+    //   NV_PLANE_LMS_CTM -> CSC0LUT (PQ_125_INV_EOTF) -> NV_PLANE_LMS_TO_ITP_CTM (R<->G swap)
+    //   -> NV_PLANE_TMO_LUT (1024 entries, R==G==B, hardware applies only to G)
+    //   -> NV_PLANE_ITP_TO_LMS_CTM (R<->G swap) -> CSC1LUT (PQ_125_EOTF) -> NV_PLANE_BLEND_CTM.
+    const auto mockGpu = findPrimaryDevice(1);
+    QVERIFY(mockGpu);
+    MockPlane *const mockPlane = mockGpu->planes.front().get();
+    mockPlane->props << MockProperty(mockPlane, QStringLiteral("NV_PLANE_DEGAMMA_TF"), 2, DRM_MODE_PROP_ATOMIC | DRM_MODE_PROP_ENUM,
+                                     {QByteArrayLiteral("Linear"), QByteArrayLiteral("PQ (Perceptual Quantizer)"), QByteArrayLiteral("Default")});
+    mockPlane->props << MockProperty(mockPlane, QStringLiteral("NV_PLANE_DEGAMMA_LUT"), 0, DRM_MODE_PROP_ATOMIC | DRM_MODE_PROP_BLOB);
+    mockPlane->props << MockProperty(mockPlane, QStringLiteral("NV_PLANE_DEGAMMA_LUT_SIZE"), 1024, DRM_MODE_PROP_IMMUTABLE | DRM_MODE_PROP_RANGE);
+    mockPlane->props << MockProperty(mockPlane, QStringLiteral("NV_PLANE_DEGAMMA_MULTIPLIER"), uint64_t(1) << 32, DRM_MODE_PROP_ATOMIC | DRM_MODE_PROP_RANGE);
+    mockPlane->props << MockProperty(mockPlane, QStringLiteral("NV_PLANE_LMS_CTM"), 0, DRM_MODE_PROP_ATOMIC | DRM_MODE_PROP_BLOB);
+    mockPlane->props << MockProperty(mockPlane, QStringLiteral("NV_PLANE_LMS_TO_ITP_CTM"), 0, DRM_MODE_PROP_ATOMIC | DRM_MODE_PROP_BLOB);
+    mockPlane->props << MockProperty(mockPlane, QStringLiteral("NV_PLANE_TMO_LUT"), 0, DRM_MODE_PROP_ATOMIC | DRM_MODE_PROP_BLOB);
+    mockPlane->props << MockProperty(mockPlane, QStringLiteral("NV_PLANE_TMO_LUT_SIZE"), 1024, DRM_MODE_PROP_IMMUTABLE | DRM_MODE_PROP_RANGE);
+    mockPlane->props << MockProperty(mockPlane, QStringLiteral("NV_PLANE_TMO_SAT_CORR_ENABLE"), 0, DRM_MODE_PROP_ATOMIC | DRM_MODE_PROP_RANGE);
+    mockPlane->props << MockProperty(mockPlane, QStringLiteral("NV_PLANE_ITP_TO_LMS_CTM"), 0, DRM_MODE_PROP_ATOMIC | DRM_MODE_PROP_BLOB);
+    mockPlane->props << MockProperty(mockPlane, QStringLiteral("NV_PLANE_BLEND_CTM"), 0, DRM_MODE_PROP_ATOMIC | DRM_MODE_PROP_BLOB);
+
+    const auto session = Session::create(Session::Type::Noop);
+    const auto backend = std::make_unique<DrmBackend>(session.get());
+    auto gpu = std::make_unique<DrmGpu>(backend.get(), mockGpu->fd, DrmDevice::open(mockGpu->devNode));
+
+    LatencyExperiment::ensureLoaded();
+    const bool previousNvidiaOutputLut = LatencyExperiment::nvidiaOutputLut();
+    const auto restorePolicy = qScopeGuard([previousNvidiaOutputLut]() {
+        LatencyExperiment::policy.nvidiaOutputLut.store(previousNvidiaOutputLut, std::memory_order_relaxed);
+    });
+
+    const auto fixedToDouble = [](uint64_t raw) -> double {
+        const bool neg = (raw & (uint64_t(1) << 63)) != 0;
+        const double mag = double(raw & ~(uint64_t(1) << 63)) / double(uint64_t(1) << 32);
+        return neg ? -mag : mag;
+    };
+    const auto applyCtm = [&](uint32_t blobId, const QVector3D &v) -> QVector3D {
+        const auto *blob = mockGpu->getBlob(blobId);
+        Q_ASSERT(blob && blob->size == sizeof(uint64_t) * 12);
+        const auto *c = static_cast<const uint64_t *>(blob->data);
+        return QVector3D(
+            fixedToDouble(c[0]) * v.x() + fixedToDouble(c[1]) * v.y() + fixedToDouble(c[2]) * v.z() + fixedToDouble(c[3]),
+            fixedToDouble(c[4]) * v.x() + fixedToDouble(c[5]) * v.y() + fixedToDouble(c[6]) * v.z() + fixedToDouble(c[7]),
+            fixedToDouble(c[8]) * v.x() + fixedToDouble(c[9]) * v.y() + fixedToDouble(c[10]) * v.z() + fixedToDouble(c[11]));
+    };
+
+    const TransferFunction pq125(TransferFunction::PerceptualQuantizer, 0.0, 125.0);
+    const TransferFunction pqUnit(TransferFunction::PerceptualQuantizer, 0.0, 1.0);
+
+    {
+        DrmPlane plane(gpu.get(), mockPlane->id);
+        QVERIFY(plane.init());
+        QVERIFY(plane.hasVendorColorProperties());
+
+        LatencyExperiment::policy.nvidiaOutputLut.store(false, std::memory_order_relaxed);
+        QVERIFY(plane.vendorColorPipelines().isEmpty());
+
+        LatencyExperiment::policy.nvidiaOutputLut.store(true, std::memory_order_relaxed);
+        const auto pipelines = plane.vendorColorPipelines();
+        QCOMPARE(pipelines.size(), 4);
+
+        // DP-2 HDR linear blending space (BT.2020 linear, 420 nits SDR, 508 nits peak)
+        const auto dp2Linear = std::make_shared<ColorDescription>(ColorDescription{
+            Colorimetry::BT2020,
+            TransferFunction(TransferFunction::linear, 0.0, 508.0),
+            420.0,
+            0.0001,
+            265.0,
+            508.0,
+        });
+
+        const auto simulateFullHw = [&](const QVector3D &in, bool usePqDegamma) -> QVector3D {
+            QVector3D v = in;
+            if (usePqDegamma) {
+                v = pqUnit.encodedToNits(v);
+            }
+            const double mult = fixedToDouble(mockPlane->getProp(QStringLiteral("NV_PLANE_DEGAMMA_MULTIPLIER")));
+            v *= float(mult);
+            v = applyCtm(mockPlane->getProp(QStringLiteral("NV_PLANE_LMS_CTM")), v);
+            v = pq125.nitsToEncoded(v);
+            v = applyCtm(mockPlane->getProp(QStringLiteral("NV_PLANE_LMS_TO_ITP_CTM")), v);
+
+            // NVDisplay TMO LUT: driver enforces R==G==B, hardware applies ONLY channel 1 (G)
+            const auto *tmoBlob = mockGpu->getBlob(mockPlane->getProp(QStringLiteral("NV_PLANE_TMO_LUT")));
+            Q_ASSERT(tmoBlob && tmoBlob->size == sizeof(drm_color_lut) * 1024);
+            const auto *tmoLut = static_cast<const drm_color_lut *>(tmoBlob->data);
+            const double pos = std::clamp(double(v.y()), 0.0, 1.0) * 1023.0;
+            const uint32_t i0 = std::min<uint32_t>(uint32_t(pos), 1023);
+            const uint32_t i1 = std::min<uint32_t>(i0 + 1, 1023);
+            const double frac = pos - i0;
+            const double g0 = double(tmoLut[i0].green) / 65535.0;
+            const double g1 = double(tmoLut[i1].green) / 65535.0;
+            v.setY(float(g0 + (g1 - g0) * frac));
+
+            v = applyCtm(mockPlane->getProp(QStringLiteral("NV_PLANE_ITP_TO_LMS_CTM")), v);
+            v = pq125.encodedToNits(v);
+            v = applyCtm(mockPlane->getProp(QStringLiteral("NV_PLANE_BLEND_CTM")), v);
+            return QVector3D(
+                std::clamp(v.x(), 0.0f, 1.0f),
+                std::clamp(v.y(), 0.0f, 1.0f),
+                std::clamp(v.z(), 0.0f, 1.0f));
+        };
+
+        // 1. 4000-nit PQ HDR -> 508-nit DP-2 Perceptual tone-mapping (matches Vendor Full [3])
+        const auto pq4000 = std::make_shared<ColorDescription>(ColorDescription{
+            Colorimetry::BT2020,
+            TransferFunction(TransferFunction::PerceptualQuantizer, 0.0, 10'000.0),
+            203.0,
+            0.0,
+            1000.0,
+            4000.0,
+        });
+        const ColorPipeline pqTmoPipeline = ColorPipeline::create(pq4000, dp2Linear, RenderingIntent::Perceptual, ColorPipeline::InputType::FixedPoint);
+        QVERIFY(!pipelines[0]->matchPipeline(gpu.get(), pqTmoPipeline));
+        QVERIFY(!pipelines[1]->matchPipeline(gpu.get(), pqTmoPipeline));
+        QVERIFY(!pipelines[2]->matchPipeline(gpu.get(), pqTmoPipeline));
+        {
+            DrmAtomicCommit commit(gpu.get());
+            QVERIFY(pipelines[3]->matchPipeline(&commit, pqTmoPipeline));
+            QVERIFY(commit.commitModeset().has_value());
+
+            QCOMPARE(mockPlane->getProp(QStringLiteral("NV_PLANE_DEGAMMA_TF")), plane.nvidiaDegammaTf.valueForEnum(NvidiaPlaneDegammaTransferFunction::PQ));
+            QCOMPARE(mockPlane->getProp(QStringLiteral("NV_PLANE_DEGAMMA_LUT")), uint64_t(0));
+            QCOMPARE(mockPlane->getProp(QStringLiteral("NV_PLANE_TMO_SAT_CORR_ENABLE")), uint64_t(0));
+            QVERIFY(mockPlane->getProp(QStringLiteral("NV_PLANE_LMS_CTM")) != 0);
+            QVERIFY(mockPlane->getProp(QStringLiteral("NV_PLANE_LMS_TO_ITP_CTM")) != 0);
+            QVERIFY(mockPlane->getProp(QStringLiteral("NV_PLANE_TMO_LUT")) != 0);
+            QVERIFY(mockPlane->getProp(QStringLiteral("NV_PLANE_ITP_TO_LMS_CTM")) != 0);
+            QVERIFY(mockPlane->getProp(QStringLiteral("NV_PLANE_BLEND_CTM")) != 0);
+
+            const auto *tmoBlob = mockGpu->getBlob(mockPlane->getProp(QStringLiteral("NV_PLANE_TMO_LUT")));
+            QVERIFY(tmoBlob && tmoBlob->size == sizeof(drm_color_lut) * 1024);
+            const auto *tmoLut = static_cast<const drm_color_lut *>(tmoBlob->data);
+            for (uint32_t i = 0; i < 1024; ++i) {
+                QCOMPARE(tmoLut[i].red, tmoLut[i].green);
+                QCOMPARE(tmoLut[i].blue, tmoLut[i].green);
+            }
+
+            // Neutral grays + highly saturated colors up to 4000 nits (proves R<->G swap accuracy)
+            const QList<QVector3D> samples = {
+                QVector3D(0.0f, 0.0f, 0.0f),
+                QVector3D(0.3f, 0.3f, 0.3f),
+                QVector3D(0.58f, 0.58f, 0.58f),
+                QVector3D(0.75f, 0.75f, 0.75f),
+                QVector3D(0.90f, 0.90f, 0.90f),
+                QVector3D(0.80f, 0.20f, 0.10f),
+                QVector3D(0.15f, 0.85f, 0.25f),
+                QVector3D(0.10f, 0.20f, 0.85f),
+                QVector3D(0.88f, 0.75f, 0.15f),
+                QVector3D(0.80f, 0.15f, 0.80f),
+            };
+            for (const QVector3D &sample : samples) {
+                const QVector3D hw = simulateFullHw(sample, /*usePqDegamma=*/true);
+                const QVector3D expected = pqTmoPipeline.evaluate(sample);
+                QVERIFY2((hw - expected).length() < 1e-3f,
+                         qPrintable(QStringLiteral("PQ TMO mismatch at (%1,%2,%3): hw=(%4,%5,%6) expected=(%7,%8,%9)")
+                                        .arg(sample.x()).arg(sample.y()).arg(sample.z())
+                                        .arg(hw.x()).arg(hw.y()).arg(hw.z())
+                                        .arg(expected.x()).arg(expected.y()).arg(expected.z())));
+            }
+        }
+
+        // 2. 1000-nit FP16 scRGB HDR -> 508-nit DP-2 Perceptual tone-mapping (matches Vendor FP Full [2])
+        const auto scRgb1000 = std::make_shared<ColorDescription>(ColorDescription{
+            Colorimetry::BT709,
+            TransferFunction(TransferFunction::linear, 0.0, 80.0),
+            80.0,
+            0.0,
+            400.0,
+            1000.0,
+        });
+        const ColorPipeline fpTmoPipeline = ColorPipeline::create(scRgb1000, dp2Linear, RenderingIntent::Perceptual, ColorPipeline::InputType::FloatingPoint);
+        QVERIFY(!pipelines[0]->matchPipeline(gpu.get(), fpTmoPipeline));
+        QVERIFY(!pipelines[1]->matchPipeline(gpu.get(), fpTmoPipeline));
+        {
+            DrmAtomicCommit commit(gpu.get());
+            QVERIFY(pipelines[2]->matchPipeline(&commit, fpTmoPipeline));
+            QVERIFY(commit.commitModeset().has_value());
+
+            QCOMPARE(mockPlane->getProp(QStringLiteral("NV_PLANE_DEGAMMA_TF")), plane.nvidiaDegammaTf.valueForEnum(NvidiaPlaneDegammaTransferFunction::Default));
+            QCOMPARE(mockPlane->getProp(QStringLiteral("NV_PLANE_DEGAMMA_LUT")), uint64_t(0));
+            QCOMPARE(mockPlane->getProp(QStringLiteral("NV_PLANE_DEGAMMA_MULTIPLIER")), uint64_t(1) << 32);
+            QVERIFY(mockPlane->getProp(QStringLiteral("NV_PLANE_TMO_LUT")) != 0);
+
+            const QList<QVector3D> fpSamples = {
+                QVector3D(0.0f, 0.0f, 0.0f),
+                QVector3D(1.0f, 1.0f, 1.0f),
+                QVector3D(4.0f, 4.0f, 4.0f),
+                QVector3D(12.5f, 12.5f, 12.5f),
+                QVector3D(10.0f, 1.0f, 0.5f),
+                QVector3D(0.5f, 9.0f, 1.5f),
+                QVector3D(0.5f, 1.0f, 11.0f),
+            };
+            for (const QVector3D &sample : fpSamples) {
+                const QVector3D hw = simulateFullHw(sample, /*usePqDegamma=*/false);
+                const QVector3D expected = fpTmoPipeline.evaluate(sample);
+                QVERIFY2((hw - expected).length() < 1e-3f,
+                         qPrintable(QStringLiteral("FP16 TMO mismatch at (%1,%2,%3): hw=(%4,%5,%6) expected=(%7,%8,%9)")
+                                        .arg(sample.x()).arg(sample.y()).arg(sample.z())
+                                        .arg(hw.x()).arg(hw.y()).arg(hw.z())
+                                        .arg(expected.x()).arg(expected.y()).arg(expected.z())));
+            }
+        }
+
+        // 3. Transitioning from TMO back to SDR-on-HDR (Vendor Lite [1]) must atomically clear all 5 TMO properties
+        const ColorPipeline sdrPipeline = ColorPipeline::create(ColorDescription::sRGB, dp2Linear, RenderingIntent::RelativeColorimetric, ColorPipeline::InputType::FixedPoint);
+        {
+            DrmAtomicCommit commit(gpu.get());
+            QVERIFY(pipelines[1]->matchPipeline(&commit, sdrPipeline));
+            QVERIFY(commit.commitModeset().has_value());
+            QCOMPARE(mockPlane->getProp(QStringLiteral("NV_PLANE_LMS_CTM")), uint64_t(0));
+            QCOMPARE(mockPlane->getProp(QStringLiteral("NV_PLANE_LMS_TO_ITP_CTM")), uint64_t(0));
+            QCOMPARE(mockPlane->getProp(QStringLiteral("NV_PLANE_TMO_LUT")), uint64_t(0));
+            QCOMPARE(mockPlane->getProp(QStringLiteral("NV_PLANE_TMO_SAT_CORR_ENABLE")), uint64_t(0));
+            QCOMPARE(mockPlane->getProp(QStringLiteral("NV_PLANE_ITP_TO_LMS_CTM")), uint64_t(0));
+            QVERIFY(mockPlane->getProp(QStringLiteral("NV_PLANE_BLEND_CTM")) != 0);
+        }
+
+        // 4. Identity bypass clears all 9 vendor properties
+        {
+            DrmAtomicCommit commit(gpu.get());
+            plane.bypassVendorColorPipeline(&commit);
+            QVERIFY(commit.commitModeset().has_value());
+            QCOMPARE(mockPlane->getProp(QStringLiteral("NV_PLANE_DEGAMMA_TF")), plane.nvidiaDegammaTf.valueForEnum(NvidiaPlaneDegammaTransferFunction::Default));
+            QCOMPARE(mockPlane->getProp(QStringLiteral("NV_PLANE_DEGAMMA_LUT")), uint64_t(0));
+            QCOMPARE(mockPlane->getProp(QStringLiteral("NV_PLANE_DEGAMMA_MULTIPLIER")), uint64_t(1) << 32);
+            QCOMPARE(mockPlane->getProp(QStringLiteral("NV_PLANE_LMS_CTM")), uint64_t(0));
+            QCOMPARE(mockPlane->getProp(QStringLiteral("NV_PLANE_LMS_TO_ITP_CTM")), uint64_t(0));
+            QCOMPARE(mockPlane->getProp(QStringLiteral("NV_PLANE_TMO_LUT")), uint64_t(0));
+            QCOMPARE(mockPlane->getProp(QStringLiteral("NV_PLANE_TMO_SAT_CORR_ENABLE")), uint64_t(0));
+            QCOMPARE(mockPlane->getProp(QStringLiteral("NV_PLANE_ITP_TO_LMS_CTM")), uint64_t(0));
+            QCOMPARE(mockPlane->getProp(QStringLiteral("NV_PLANE_BLEND_CTM")), uint64_t(0));
+        }
+    }
+
+    gpu.reset();
+    verifyCleanup(mockGpu.get());
+}
+
+namespace
+{
+
+class FakeDmabufBuffer : public GraphicsBuffer
+{
+public:
+    FakeDmabufBuffer(int width, int height, uint32_t format, uint64_t modifier, uint32_t pitch)
+    {
+        m_attrs.planeCount = 1;
+        m_attrs.width = width;
+        m_attrs.height = height;
+        m_attrs.format = format;
+        m_attrs.modifier = modifier;
+        m_attrs.pitch[0] = pitch;
+    }
+    QSize size() const override
+    {
+        return QSize(m_attrs.width, m_attrs.height);
+    }
+    bool hasAlphaChannel() const override
+    {
+        return false;
+    }
+    const DmaBufAttributes *dmabufAttributes() const override
+    {
+        return &m_attrs;
+    }
+    uint32_t format() const override
+    {
+        return m_attrs.format;
+    }
+    uint64_t modifier() const override
+    {
+        return m_attrs.modifier;
+    }
+    uint32_t pitch() const override
+    {
+        return m_attrs.pitch[0];
+    }
+
+private:
+    DmaBufAttributes m_attrs;
+};
+
+struct GraphicsBufferDeleter
+{
+    void operator()(GraphicsBuffer *buffer) const
+    {
+        if (buffer) {
+            buffer->drop();
+        }
+    }
+};
+
+using OwnedFakeBuffer = std::unique_ptr<FakeDmabufBuffer, GraphicsBufferDeleter>;
+
+class TestDrmLayer : public DrmPipelineLayer
+{
+public:
+    explicit TestDrmLayer(DrmPlane *plane)
+        : DrmPipelineLayer(plane)
+    {
+    }
+    explicit TestDrmLayer(DrmPlane::TypeIndex type)
+        : DrmPipelineLayer(type)
+    {
+    }
+    bool preparePresentationTest() override
+    {
+        if (!m_buffer && m_plane) {
+            const QSize sz = targetRect().isEmpty() ? QSize(1920, 1080) : targetRect().size();
+            m_testBufferOwner.reset(new FakeDmabufBuffer(sz.width(), sz.height(), DRM_FORMAT_XRGB8888, DRM_FORMAT_MOD_LINEAR, sz.width() * 4));
+            uint32_t fbId = 0;
+            if (drmModeAddFB2(m_plane->gpu()->fd(), sz.width(), sz.height(), DRM_FORMAT_XRGB8888, nullptr, nullptr, nullptr, &fbId, 0) != 0) {
+                return false;
+            }
+            m_buffer = std::make_shared<DrmFramebuffer>(std::make_shared<DrmFramebufferData>(m_plane->gpu(), fbId, m_testBufferOwner.get()), m_testBufferOwner.get(), FileDescriptor{});
+            setColor(ColorDescription::sRGB, RenderingIntent::Perceptual, ColorPipeline{});
+        }
+        return m_buffer != nullptr;
+    }
+    std::optional<OutputLayerBeginFrameInfo> beginFrame(OutputFrame *) override
+    {
+        return std::nullopt;
+    }
+    bool endFrame(const Region &, const Region &, OutputFrame *) override
+    {
+        return false;
+    }
+    void releaseBuffers() override
+    {
+        m_buffer.reset();
+        m_testBufferOwner.reset();
+    }
+    std::shared_ptr<DrmFramebuffer> currentBuffer() const override
+    {
+        return m_buffer;
+    }
+    void setCurrentBuffer(const std::shared_ptr<DrmFramebuffer> &fb)
+    {
+        m_buffer = fb;
+    }
+
+private:
+    OwnedFakeBuffer m_testBufferOwner;
+    std::shared_ptr<DrmFramebuffer> m_buffer;
+};
+
+class TestDrmRenderBackend : public DrmRenderBackend
+{
+public:
+    std::unique_ptr<DrmPipelineLayer> createDrmPlaneLayer(DrmPlane *plane) override
+    {
+        return std::make_unique<TestDrmLayer>(plane);
+    }
+    std::unique_ptr<DrmPipelineLayer> createDrmPlaneLayer(DrmGpu *, DrmPlane::TypeIndex type) override
+    {
+        return std::make_unique<TestDrmLayer>(type);
+    }
+    std::unique_ptr<DrmOutputLayer> createLayer(DrmVirtualOutput *) override
+    {
+        return nullptr;
+    }
+};
+
+} // namespace
+
+void DrmTest::testMultiMonitorDedicatedOverlayAssignment()
+{
+    // Mirrors RTX 4090 multi-monitor plane topology: 2 CRTCs, each with 1 Primary,
+    // 1 Cursor, and 1 exclusively-bound Overlay (possible_crtcs == 1 << pipeIndex),
+    // plus 1 shared Overlay (possible_crtcs == 0b11) that must NOT be statically bound
+    // on multi-monitor setups.
+    const auto mockGpu = findPrimaryDevice(2);
+    QVERIFY(mockGpu);
+    mockGpu->deviceCaps[MOCKDRM_DEVICE_CAP_ATOMIC] = 1;
+
+    // Add per-CRTC cursors + per-CRTC dedicated overlays + 1 shared overlay
+    mockGpu->planes << std::make_shared<MockPlane>(mockGpu.get(), PlaneType::Cursor, 0);
+    mockGpu->planes << std::make_shared<MockPlane>(mockGpu.get(), PlaneType::Cursor, 1);
+    const auto overlay0 = std::make_shared<MockPlane>(mockGpu.get(), PlaneType::Overlay, 0);
+    const auto overlay1 = std::make_shared<MockPlane>(mockGpu.get(), PlaneType::Overlay, 1);
+    const auto sharedOverlay = std::make_shared<MockPlane>(mockGpu.get(), PlaneType::Overlay, 0);
+    sharedOverlay->possibleCrtcs = 0b11;
+    mockGpu->planes << overlay0 << overlay1 << sharedOverlay;
+
+    const auto conn0 = std::make_shared<MockConnector>(mockGpu.get());
+    const auto conn1 = std::make_shared<MockConnector>(mockGpu.get());
+    mockGpu->connectors << conn0 << conn1;
+
+    const auto session = Session::create(Session::Type::Noop);
+    const auto backend = std::make_unique<DrmBackend>(session.get());
+    TestDrmRenderBackend testRenderBackend;
+    backend->setRenderBackend(&testRenderBackend);
+    auto gpu = std::make_unique<DrmGpu>(backend.get(), mockGpu->fd, DrmDevice::open(mockGpu->devNode));
+    gpu->createLayers();
+
+    LatencyExperiment::ensureLoaded();
+    const bool previousDirectScanoutFirst = LatencyExperiment::directScanoutFirst();
+    const auto restorePolicy = qScopeGuard([previousDirectScanoutFirst]() {
+        LatencyExperiment::policy.directScanoutFirst.store(previousDirectScanoutFirst, std::memory_order_relaxed);
+    });
+
+    QVERIFY(gpu->updateOutputs());
+    QCOMPARE(gpu->drmOutputs().size(), 2);
+
+    // Enable both outputs and run CRTC assignment + layer assignment
+    DrmOutput *const out0 = gpu->drmOutputs()[0];
+    DrmOutput *const out1 = gpu->drmOutputs()[1];
+    out0->renderLoop()->inhibit();
+    out1->renderLoop()->inhibit();
+    out0->pipeline()->setEnable(true);
+    out0->pipeline()->setActive(true);
+    out1->pipeline()->setEnable(true);
+    out1->pipeline()->setActive(true);
+
+    const auto countGenericLayers = [&](DrmOutput *out) {
+        const auto layers = gpu->compatibleOutputLayers(out);
+        return std::ranges::count_if(layers, [](OutputLayer *layer) {
+            return layer->type() == OutputLayerType::GenericLayer;
+        });
+    };
+
+    // Policy OFF: stock KWin disables multi-monitor overlays and recommendsOverlayUse() == false
+    LatencyExperiment::policy.directScanoutFirst.store(false, std::memory_order_relaxed);
+    QVERIFY(gpu->testPendingConfiguration().has_value());
+    out0->pipeline()->applyPendingChanges();
+    out1->pipeline()->applyPendingChanges();
+    QCOMPARE(countGenericLayers(out0), 0);
+    QCOMPARE(countGenericLayers(out1), 0);
+    QVERIFY(!out0->recommendsOverlayUse());
+    QVERIFY(!out1->recommendsOverlayUse());
+
+    // Policy ON: both outputs receive exactly their 1 dedicated overlay (shared overlay stays unassigned)
+    LatencyExperiment::policy.directScanoutFirst.store(true, std::memory_order_relaxed);
+    QVERIFY(gpu->testPendingConfiguration().has_value());
+    out0->pipeline()->applyPendingChanges();
+    out1->pipeline()->applyPendingChanges();
+    QCOMPARE(countGenericLayers(out0), 1);
+    QCOMPARE(countGenericLayers(out1), 1);
+    QVERIFY(out0->recommendsOverlayUse());
+    QVERIFY(out1->recommendsOverlayUse());
+
+    // Verify each output got the overlay exclusively matching its CRTC (not the shared overlay)
+    for (DrmOutput *out : {out0, out1}) {
+        const uint32_t expectedCrtcBit = 1u << out->pipeline()->crtc()->pipeIndex();
+        bool foundOverlay = false;
+        for (DrmPipelineLayer *layer : out->pipeline()->layers()) {
+            if (layer->type() == OutputLayerType::GenericLayer) {
+                QVERIFY(layer->plane());
+                QCOMPARE(layer->plane()->possibleCrtcs(), expectedCrtcBit);
+                QVERIFY(layer->plane()->id() != sharedOverlay->id);
+                foundOverlay = true;
+            }
+        }
+        QVERIFY(foundOverlay);
+    }
+
+    gpu->releaseBuffers();
+    gpu.reset();
+    verifyCleanup(mockGpu.get());
+}
+
+void DrmTest::testSteadyStatePresentCacheAndSourceRectEpsilon()
+{
+    // 1. Verifies DrmPipeline::testPresent() steady-state validated cache skips
+    //    redundant DRM_MODE_ATOMIC_TEST_ONLY ioctls on FB-only dmabuf swapchain flips,
+    //    invalidates on geometry/format/mode/modesetEpoch changes, and fails closed when off.
+    // 2. Verifies EglGbmLayer::earlyScanoutCheckResult() fractional sourceRect epsilon.
+    const auto mockGpu = findPrimaryDevice(1);
+    QVERIFY(mockGpu);
+    mockGpu->deviceCaps[MOCKDRM_DEVICE_CAP_ATOMIC] = 1;
+
+    const auto conn = std::make_shared<MockConnector>(mockGpu.get());
+    mockGpu->connectors << conn;
+
+    const auto session = Session::create(Session::Type::Noop);
+    const auto backend = std::make_unique<DrmBackend>(session.get());
+    TestDrmRenderBackend testRenderBackend;
+    backend->setRenderBackend(&testRenderBackend);
+    auto gpu = std::make_unique<DrmGpu>(backend.get(), mockGpu->fd, DrmDevice::open(mockGpu->devNode));
+    gpu->createLayers();
+
+    LatencyExperiment::ensureLoaded();
+    const bool previousDirectScanoutFirst = LatencyExperiment::directScanoutFirst();
+    const auto restorePolicy = qScopeGuard([previousDirectScanoutFirst]() {
+        LatencyExperiment::policy.directScanoutFirst.store(previousDirectScanoutFirst, std::memory_order_relaxed);
+    });
+
+    QVERIFY(gpu->updateOutputs());
+    QCOMPARE(gpu->drmOutputs().size(), 1);
+    DrmOutput *const output = gpu->drmOutputs().front();
+    output->renderLoop()->inhibit();
+    DrmPipeline *const pipeline = output->pipeline();
+    pipeline->setEnable(true);
+    pipeline->setActive(true);
+    QVERIFY(gpu->testPendingConfiguration().has_value());
+    pipeline->applyPendingChanges();
+    QVERIFY(pipeline->crtc());
+    DrmPlane *const primaryPlane = pipeline->crtc()->primaryPlane();
+    QVERIFY(primaryPlane);
+
+    // Set up steady-state atomic pipeline with our TestDrmLayer and commit initial modeset
+    TestDrmLayer layer(primaryPlane);
+    pipeline->setLayers({&layer});
+    pipeline->setCrtcColorPipeline(ColorPipeline{});
+
+    auto makeFb = [&](int w, int h, uint32_t fmt, uint64_t mod, uint32_t pitch, OwnedFakeBuffer &owner) -> std::shared_ptr<DrmFramebuffer> {
+        owner.reset(new FakeDmabufBuffer(w, h, fmt, mod, pitch));
+        uint32_t fbId = 0;
+        if (drmModeAddFB2(mockGpu->fd, w, h, fmt, nullptr, nullptr, nullptr, &fbId, 0) != 0) {
+            return nullptr;
+        }
+        return std::make_shared<DrmFramebuffer>(std::make_shared<DrmFramebufferData>(gpu.get(), fbId, owner.get()), owner.get(), FileDescriptor{});
+    };
+
+    OwnedFakeBuffer buf1Owner, buf2Owner, buf3Owner, buf4Owner;
+    auto fb1 = makeFb(1920, 1080, DRM_FORMAT_XRGB8888, DRM_FORMAT_MOD_LINEAR, 1920 * 4, buf1Owner);
+    auto fb2 = makeFb(1920, 1080, DRM_FORMAT_XRGB8888, DRM_FORMAT_MOD_LINEAR, 1920 * 4, buf2Owner);
+    auto fb3 = makeFb(1920, 1080, DRM_FORMAT_ABGR2101010, DRM_FORMAT_MOD_LINEAR, 1920 * 4, buf3Owner);
+    auto fb4 = makeFb(1920, 1080, DRM_FORMAT_ABGR2101010, DRM_FORMAT_MOD_LINEAR, 1920 * 4, buf4Owner);
+    QVERIFY(fb1 && fb2 && fb3 && fb4);
+
+    layer.setEnabled(true);
+    layer.setSourceRect(RectF(0, 0, 1920, 1080));
+    layer.setTargetRect(Rect(0, 0, 1920, 1080));
+    layer.setOffloadTransform(OutputTransform::Normal);
+    layer.setColor(ColorDescription::sRGB, RenderingIntent::Perceptual, ColorPipeline{});
+    layer.setCurrentBuffer(fb1);
+    pipeline->applyPendingChanges();
+
+    // Commit initial modeset so CRTC/connector/plane are active in mock DRM and needsModeset() is false
+    QVERIFY(DrmPipeline::commitPipelines({pipeline}, gpu.get(), DrmPipeline::CommitMode::CommitModeset).has_value());
+
+    // Check fractional sourceRect epsilon on real EglGbmLayer
+    {
+        EglGbmLayer eglLayer(nullptr, primaryPlane);
+        OutputLayer &eglLayerBase = eglLayer;
+        eglLayer.setOutput(output);
+        eglLayer.setColor(ColorDescription::sRGB, RenderingIntent::Perceptual, ColorPipeline{});
+        eglLayer.setOffloadTransform(OutputTransform::Normal);
+        eglLayer.setTargetRect(Rect(0, 0, 1920, 1080));
+
+        LatencyExperiment::policy.directScanoutFirst.store(true, std::memory_order_relaxed);
+        eglLayer.setSourceRect(RectF(0.002, 0.003, 1920.004, 1079.998));
+        QCOMPARE(eglLayerBase.earlyScanoutCheckResult(), DirectScanoutCheckResult::Passed);
+
+        // Genuine 0.5 px subpixel offset must still be rejected even with DirectScanoutFirst=1
+        eglLayer.setSourceRect(RectF(0.5, 0.0, 1920.0, 1080.0));
+        QCOMPARE(eglLayerBase.earlyScanoutCheckResult(), DirectScanoutCheckResult::FractionalSourceRect);
+
+        // With DirectScanoutFirst=0, sub-0.01 px fractional noise fails closed (stock behavior)
+        LatencyExperiment::policy.directScanoutFirst.store(false, std::memory_order_relaxed);
+        eglLayer.setSourceRect(RectF(0.002, 0.003, 1920.004, 1079.998));
+        QCOMPARE(eglLayerBase.earlyScanoutCheckResult(), DirectScanoutCheckResult::FractionalSourceRect);
+    }
+
+    LatencyExperiment::policy.directScanoutFirst.store(true, std::memory_order_relaxed);
+    const std::shared_ptr<OutputFrame> frame;
+
+    // Frame 1: cold cache -> executes TEST_ONLY once
+    const uint64_t tests0 = mockGpu->atomicTestCount;
+    QVERIFY(pipeline->testPresent(frame).has_value());
+    QCOMPARE(mockGpu->atomicTestCount, tests0 + 1);
+
+    // Frame 2: swap to fb2 (same format/modifier/size/stride) -> cache hit, 0 TEST_ONLY ioctls!
+    layer.setCurrentBuffer(fb2);
+    QVERIFY(pipeline->testPresent(frame).has_value());
+    QCOMPARE(mockGpu->atomicTestCount, tests0 + 1);
+
+    // Frame 3: format changes to ABGR2101010 (fb3) -> cache miss, runs TEST_ONLY once
+    layer.setCurrentBuffer(fb3);
+    QVERIFY(pipeline->testPresent(frame).has_value());
+    QCOMPARE(mockGpu->atomicTestCount, tests0 + 2);
+
+    // Frame 4: swap to fb4 (same new format) -> cache hit, 0 TEST_ONLY ioctls!
+    layer.setCurrentBuffer(fb4);
+    QVERIFY(pipeline->testPresent(frame).has_value());
+    QCOMPARE(mockGpu->atomicTestCount, tests0 + 2);
+
+    // Frame 5: targetRect changes -> cache miss, runs TEST_ONLY once
+    layer.setTargetRect(Rect(0, 0, 1280, 720));
+    QVERIFY(pipeline->testPresent(frame).has_value());
+    QCOMPARE(mockGpu->atomicTestCount, tests0 + 3);
+
+    // Frame 6: modesetEpoch bumps (e.g. another monitor reconfigured) -> cache miss!
+    gpu->bumpModesetEpoch();
+    QVERIFY(pipeline->testPresent(frame).has_value());
+    QCOMPARE(mockGpu->atomicTestCount, tests0 + 4);
+
+    // Frame 7: steady state again -> cache hit
+    QVERIFY(pipeline->testPresent(frame).has_value());
+    QCOMPARE(mockGpu->atomicTestCount, tests0 + 4);
+
+    // Frame 8: policy OFF -> fails closed, runs TEST_ONLY again
+    LatencyExperiment::policy.directScanoutFirst.store(false, std::memory_order_relaxed);
+    QVERIFY(pipeline->testPresent(frame).has_value());
+    QCOMPARE(mockGpu->atomicTestCount, tests0 + 5);
+
+    layer.releaseBuffers();
+    fb1.reset();
+    fb2.reset();
+    fb3.reset();
+    fb4.reset();
+    pipeline->setLayers({});
+    pipeline->applyPendingChanges();
+    gpu->releaseBuffers();
+    gpu.reset();
+    verifyCleanup(mockGpu.get());
 }
 
 void DrmTest::testQueuedMergeTearing()

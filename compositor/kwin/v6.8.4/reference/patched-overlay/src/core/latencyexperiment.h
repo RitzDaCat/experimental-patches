@@ -69,6 +69,7 @@ struct Policy
     std::atomic<bool> linearCursorOffload{false};
     std::atomic<bool> tearingWithOtherPlanes{false};
     std::atomic<bool> earlyBufferApply{false};
+    std::atomic<bool> directScanoutFirst{false};
 };
 
 KWIN_EXPORT extern Policy policy;
@@ -130,6 +131,15 @@ inline bool tearingWithOtherPlanes()
 inline bool earlyBufferApply()
 {
     return policy.earlyBufferApply.load(std::memory_order_relaxed);
+}
+
+// Prioritize zero-copy direct scanout across display, scene, overlay, effect,
+// and atomic-test paths: per-CRTC dedicated overlays on multi-monitor, opaque
+// fullscreen normalization, per-output effect blocking, fractional source-rect
+// tolerance, lazy GL/scene prep, and validated atomic-test caching.
+inline bool directScanoutFirst()
+{
+    return policy.directScanoutFirst.load(std::memory_order_relaxed);
 }
 
 } // namespace KWin::LatencyExperiment

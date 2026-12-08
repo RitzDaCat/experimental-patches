@@ -535,7 +535,7 @@ static DirectScanoutTelemetryReason directScanoutTelemetryReason(DirectScanoutCh
     Q_UNREACHABLE();
 }
 
-static bool prepareDirectScanout(RenderView *view, LogicalOutput *logicalOutput, BackendOutput *backendOutput, const std::shared_ptr<OutputFrame> &frame)
+bool Compositor::prepareDirectScanout(RenderView *view, LogicalOutput *logicalOutput, BackendOutput *backendOutput, const std::shared_ptr<OutputFrame> &frame, SurfaceItem *activeFullscreenItem)
 {
     if (!view->isVisible()) {
         if (s_latencyCaptureEnabled) {
@@ -551,7 +551,12 @@ static bool prepareDirectScanout(RenderView *view, LogicalOutput *logicalOutput,
     }
     const auto layer = view->layer();
     const auto candidate = view->scanoutCandidate();
-    layer->setScanoutCandidate(candidate);
+    if (!candidate && LatencyExperiment::directScanoutFirst() && layer->scanoutCandidate() && layer->scanoutCandidate() == activeFullscreenItem) {
+        // Keep the active fullscreen surface's dmabuf scanout tranche sticky across
+        // transient empty-candidate frames to avoid client swapchain churn.
+    } else {
+        layer->setScanoutCandidate(candidate);
+    }
     if (!candidate) {
         if (s_latencyCaptureEnabled) {
             frame->recordDirectScanout(DirectScanoutTelemetryReason::NoCandidate);
@@ -591,12 +596,45 @@ static bool prepareDirectScanout(RenderView *view, LogicalOutput *logicalOutput,
     const auto info = FormatInfo::get(attrs->format);
     const auto bufferType = info && info->floatingPoint ? ColorPipeline::InputType::FloatingPoint : ColorPipeline::InputType::FixedPoint;
 
+    const auto &fromColor = candidate->colorDescription();
+    const auto &toColor = backendOutput->layerBlendingColor();
+    const auto intent = candidate->renderingIntent();
+    const QMatrix4x4 postMatrix = backendOutput->directScanoutPlaneMatrix();
+    auto &colorCache = m_layerColorCache[layer];
+    if (colorCache.from != fromColor
+        || colorCache.to != toColor
+        || colorCache.intent != intent
+        || colorCache.inputType != bufferType
+        || colorCache.postMatrix != postMatrix) {
+        ColorPipeline pipeline = ColorPipeline::create(fromColor, toColor, intent, bufferType);
+        if (!isFuzzyIdentity(postMatrix)) {
+            std::optional<ValueRange> unitClamp;
+            if (!pipeline.ops.empty()) {
+                if (const auto clamp = std::get_if<ColorClamp>(&pipeline.ops.back().operation);
+                    clamp && std::abs(clamp->m_minValue) <= 0.001 && std::abs(clamp->m_maxValue - 1.0) <= 0.001) {
+                    unitClamp = ValueRange{clamp->m_minValue, clamp->m_maxValue};
+                    pipeline.ops.pop_back();
+                }
+            }
+            pipeline.addMatrix(postMatrix, pipeline.currentOutputRange(), ColorspaceType::LinearRGB);
+            if (unitClamp) {
+                pipeline.addClamp(*unitClamp);
+            }
+        }
+        colorCache.from = fromColor;
+        colorCache.to = toColor;
+        colorCache.intent = intent;
+        colorCache.inputType = bufferType;
+        colorCache.postMatrix = postMatrix;
+        colorCache.pipeline = std::move(pipeline);
+    }
+
     layer->setTargetRect(mapItemToOutputDeviceCoordinates(candidate, view, logicalOutput, backendOutput));
     layer->setEnabled(true);
     layer->setSourceRect(candidate->bufferSourceBox());
     layer->setBufferTransform(candidate->bufferTransform());
     layer->setOffloadTransform(candidate->bufferTransform().combine(backendOutput->transform().inverted()));
-    layer->setColor(candidate->colorDescription(), candidate->renderingIntent(), ColorPipeline::create(candidate->colorDescription(), backendOutput->layerBlendingColor(), candidate->renderingIntent(), bufferType));
+    layer->setColor(fromColor, intent, colorCache.pipeline);
     const auto scanoutCheck = layer->earlyScanoutCheckResult();
     if (scanoutCheck != DirectScanoutCheckResult::Passed) {
         if (s_latencyCaptureEnabled) {
@@ -769,7 +807,8 @@ std::pair<QList<Compositor::LayerData>, std::expected<void, OutputError>> Compos
                                                                                                   const QList<OutputLayer *> &outputLayers,
                                                                                                   const std::unordered_map<OutputLayer *, Item *> &assignments,
                                                                                                   const std::shared_ptr<OutputFrame> &frame,
-                                                                                                  std::unordered_set<OutputLayer *> &toUpdate)
+                                                                                                  std::unordered_set<OutputLayer *> &toUpdate,
+                                                                                                  SurfaceItem *activeFullscreenItem)
 {
     QList<OutputLayer *> unusedOutputLayers = outputLayers;
     QList<LayerData> layers;
@@ -889,37 +928,75 @@ std::pair<QList<Compositor::LayerData>, std::expected<void, OutputError>> Compos
     for (OutputLayer *layer : unusedOutputLayers) {
         overlayViews.erase(layer);
         timers.erase(layer);
+        m_layerColorCache.erase(layer);
         layer->setEnabled(false);
         // TODO only add the layer to `toUpdate` when necessary
         toUpdate.insert(layer);
     }
 
-    // If the scene isn't composited (when LinearCursorOffload is enabled) or a single
-    // layer covers the output (stock), try to move the trailing encode of directly scanned
-    // out layers' color pipelines to the output's post blending stage via a linear
-    // intermediate colorspace.
+    // Move the trailing encode of directly scanned out layers' color pipelines to the
+    // output's post-blending stage via a linear intermediate colorspace. Under
+    // DirectScanoutFirst this also covers underlay + composited-overlay and
+    // composited-desktop + overlay configurations (composited layers use FP16 linear).
     // note that layerBlendingColor may already be an intermediate from the last frame's offload
     const auto baseBlend = backendOutput->blendingColor();
     const bool allowMultiLayerOffload = LatencyExperiment::linearCursorOffload();
+    const bool directScanoutFirst = LatencyExperiment::directScanoutFirst();
     const bool sceneComposited = std::ranges::any_of(layers, [sceneView](const LayerData &layer) {
         return layer.view == sceneView;
     });
-    const bool offloadAllowed = allowMultiLayerOffload ? !sceneComposited : (layers.size() == 1 && layers[0].directScanout);
-    const bool scanoutNeedsEncode = offloadAllowed && std::ranges::any_of(layers, [&baseBlend](const LayerData &layer) {
-        if (!layer.directScanout) {
-            return false;
-        }
-        SurfaceItem *const candidate = layer.view->layer()->scanoutDevice() ? layer.view->scanoutCandidate() : nullptr;
-        return candidate && candidate->colorDescription() != baseBlend
-            && !ColorPipeline::create(candidate->colorDescription(), baseBlend, candidate->renderingIntent(), ColorPipeline::InputType::FixedPoint).isIdentity();
+    const bool hasDirectScanout = std::ranges::any_of(layers, [](const LayerData &layer) {
+        return layer.directScanout;
     });
+    const bool allDirectScanout = !sceneComposited && hasDirectScanout && std::ranges::all_of(layers, [](const LayerData &layer) {
+        return layer.directScanout;
+    });
+    const bool offloadAllowed = (directScanoutFirst && hasDirectScanout)
+        || (allowMultiLayerOffload ? !sceneComposited : (layers.size() == 1 && layers[0].directScanout));
+    const bool scanoutNeedsEncode = offloadAllowed && (
+        (backendOutput->supportsDirectScanoutPlaneMatrixOffload() && allDirectScanout && directScanoutFirst)
+        || std::ranges::any_of(layers, [this, &baseBlend](const LayerData &layer) {
+            if (!layer.directScanout) {
+                return false;
+            }
+            OutputLayer *const outputLayer = layer.view->layer();
+            SurfaceItem *const candidate = outputLayer->scanoutDevice() ? layer.view->scanoutCandidate() : nullptr;
+            if (!candidate || candidate->colorDescription() == baseBlend) {
+                return false;
+            }
+            auto bufferType = ColorPipeline::InputType::FixedPoint;
+            if (const GraphicsBuffer *const buffer = candidate->buffer()) {
+                if (const auto *attrs = buffer->dmabufAttributes()) {
+                    const auto info = FormatInfo::get(attrs->format);
+                    if (info && info->floatingPoint) {
+                        bufferType = ColorPipeline::InputType::FloatingPoint;
+                    }
+                }
+            }
+            auto &cache = m_layerColorCache[outputLayer];
+            if (cache.encodeFrom != candidate->colorDescription()
+                || cache.encodeTo != baseBlend
+                || cache.encodeIntent != candidate->renderingIntent()
+                || cache.encodeInputType != bufferType) {
+                cache.encodeFrom = candidate->colorDescription();
+                cache.encodeTo = baseBlend;
+                cache.encodeIntent = candidate->renderingIntent();
+                cache.encodeInputType = bufferType;
+                cache.needsEncode = !ColorPipeline::create(cache.encodeFrom, cache.encodeTo, cache.encodeIntent, cache.encodeInputType).isIdentity();
+            }
+            return cache.needsEncode;
+        }));
     bool postBlendOffloaded = false;
     if (scanoutNeedsEncode) {
-        const auto linearBlend = baseBlend->withTransferFunction(TransferFunction(TransferFunction::linear, 0, baseBlend->transferFunction().maxLuminance));
-        // the output merges this before its own post blending color management, so that the
-        // shared blend space encode cancels and the panel OETF ends up after blending
-        const auto postBlend = ColorPipeline::create(linearBlend, baseBlend, RenderingIntent::AbsoluteColorimetricNoAdaptation, ColorPipeline::InputType::FixedPoint);
-        postBlendOffloaded = backendOutput->setPostBlendPipeline(postBlend, linearBlend);
+        auto &postCache = m_postBlendCache[backendOutput->renderLoop()];
+        if (postCache.baseBlend != baseBlend) {
+            postCache.baseBlend = baseBlend;
+            postCache.linearBlend = baseBlend->withTransferFunction(TransferFunction(TransferFunction::linear, 0, baseBlend->transferFunction().maxLuminance));
+            // the output merges this before its own post blending color management, so that the
+            // shared blend space encode cancels and the panel OETF ends up after blending
+            postCache.postBlend = ColorPipeline::create(postCache.linearBlend, baseBlend, RenderingIntent::AbsoluteColorimetricNoAdaptation, ColorPipeline::InputType::FixedPoint);
+        }
+        postBlendOffloaded = backendOutput->setPostBlendPipeline(postCache.postBlend, postCache.linearBlend, allDirectScanout);
     }
     if (!postBlendOffloaded) {
         backendOutput->resetPostBlendPipeline();
@@ -929,7 +1006,7 @@ std::pair<QList<Compositor::LayerData>, std::expected<void, OutputError>> Compos
     for (auto &layer : layers) {
         if (layer.directScanout) {
             const auto start = s_latencyCaptureEnabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-            const bool success = prepareDirectScanout(layer.view, logicalOutput, backendOutput, frame);
+            const bool success = prepareDirectScanout(layer.view, logicalOutput, backendOutput, frame, activeFullscreenItem);
             if (s_latencyCaptureEnabled) {
                 frame->recordDirectScanoutPreparation(std::chrono::steady_clock::now() - start);
             }
@@ -1052,6 +1129,37 @@ void Compositor::composite(RenderLoop *renderLoop)
         return (!m_brokenCursors.contains(renderLoop) || layer->type() != OutputLayerType::CursorOnly)
             && (overlaysAllowed || layer->type() != OutputLayerType::GenericLayer);
     }) | std::ranges::to<QList>();
+
+    if (LatencyExperiment::directScanoutFirst()) {
+        const auto primaryOutputLayer = findLayer(allowedOutputLayers, OutputLayerType::Primary);
+        DrmDevice *const scanoutDev = primaryOutputLayer ? primaryOutputLayer->scanoutDevice() : nullptr;
+        auto &hint = m_proactiveScanoutHints[renderLoop];
+        if (activeFullscreenItem && scanoutDev) {
+            if (hint.item != activeFullscreenItem || hint.device != scanoutDev || hint.tearing != tearing) {
+                if (hint.item && hint.item != activeFullscreenItem) {
+                    hint.item->setScanoutHint(nullptr, {});
+                }
+                const auto formats = tearing ? primaryOutputLayer->supportedAsyncDrmFormats() : primaryOutputLayer->supportedDrmFormats();
+                if (!formats.isEmpty()) {
+                    activeFullscreenItem->setScanoutHint(scanoutDev, formats);
+                    hint = ProactiveScanoutHint{
+                        .item = activeFullscreenItem,
+                        .device = scanoutDev,
+                        .tearing = tearing,
+                    };
+                }
+            }
+        } else if (hint.item) {
+            hint.item->setScanoutHint(nullptr, {});
+            hint = {};
+        }
+    } else if (const auto it = m_proactiveScanoutHints.find(renderLoop); it != m_proactiveScanoutHints.end()) {
+        if (it->second.item) {
+            it->second.item->setScanoutHint(nullptr, {});
+        }
+        m_proactiveScanoutHints.erase(it);
+    }
+
     std::ranges::sort(allowedOutputLayers, [](OutputLayer *left, OutputLayer *right) {
         return left->maxZpos() > right->maxZpos();
     });
@@ -1077,7 +1185,7 @@ void Compositor::composite(RenderLoop *renderLoop)
 
     std::unordered_set<OutputLayer *> toUpdate;
     auto [layers, result] = setupLayers(primaryView, logicalOutput, output, allowedOutputLayers,
-                                        *idealLayerAssignments, frame, toUpdate);
+                                        *idealLayerAssignments, frame, toUpdate, activeFullscreenItem);
 
     // test and downgrade the configuration until the test is successful
     if (!result) {
@@ -1091,7 +1199,7 @@ void Compositor::composite(RenderLoop *renderLoop)
         if (!fallback1) {
             idealLayerAssignments = assignLayers(primaryView, scenePlusCursor, allowedOutputLayers);
             std::tie(layers, result) = setupLayers(primaryView, logicalOutput, output, allowedOutputLayers,
-                                                   *idealLayerAssignments, frame, toUpdate);
+                                                   *idealLayerAssignments, frame, toUpdate, activeFullscreenItem);
         }
 
         // if this still doesn't work, fall back to primary only
@@ -1102,7 +1210,7 @@ void Compositor::composite(RenderLoop *renderLoop)
             }
             idealLayerAssignments = assignLayers(primaryView, sceneOnly, allowedOutputLayers);
             std::tie(layers, result) = setupLayers(primaryView, logicalOutput, output, allowedOutputLayers,
-                                                   *idealLayerAssignments, frame, toUpdate);
+                                                   *idealLayerAssignments, frame, toUpdate, activeFullscreenItem);
         }
     }
     if (s_latencyCaptureEnabled) {
@@ -1181,7 +1289,7 @@ void Compositor::composite(RenderLoop *renderLoop)
         });
         if (!fallback1) {
             idealLayerAssignments = assignLayers(primaryView, scenePlusCursor, allowedOutputLayers);
-            std::tie(layers, result) = setupLayers(primaryView, logicalOutput, output, allowedOutputLayers, *idealLayerAssignments, frame, toUpdate);
+            std::tie(layers, result) = setupLayers(primaryView, logicalOutput, output, allowedOutputLayers, *idealLayerAssignments, frame, toUpdate, activeFullscreenItem);
             result = result.and_then(renderLayers).and_then(present);
         }
 
@@ -1189,7 +1297,7 @@ void Compositor::composite(RenderLoop *renderLoop)
         const bool fallback2 = layers.size() == 1 && layers.front().view == primaryView;
         if (!result && !fallback2) {
             idealLayerAssignments = assignLayers(primaryView, sceneOnly, allowedOutputLayers);
-            std::tie(layers, result) = setupLayers(primaryView, logicalOutput, output, allowedOutputLayers, *idealLayerAssignments, frame, toUpdate);
+            std::tie(layers, result) = setupLayers(primaryView, logicalOutput, output, allowedOutputLayers, *idealLayerAssignments, frame, toUpdate, activeFullscreenItem);
             result = result.and_then(renderLayers).and_then(present);
             if (result && !fallback1) {
                 // Disabling the cursor layer helped... so disable it permanently,
@@ -1243,6 +1351,14 @@ void Compositor::handleOutputsChanged()
     for (auto &[loop, layer] : m_primaryViews) {
         disconnect(loop, &RenderLoop::frameRequested, this, &Compositor::handleFrameRequested);
     }
+    for (auto &[loop, hint] : m_proactiveScanoutHints) {
+        if (hint.item) {
+            hint.item->setScanoutHint(nullptr, {});
+        }
+    }
+    m_proactiveScanoutHints.clear();
+    m_postBlendCache.clear();
+    m_layerColorCache.clear();
     m_overlayTimers.clear();
     m_overlayViews.clear();
     m_primaryViews.clear();
@@ -1269,6 +1385,16 @@ void Compositor::removeOutput(BackendOutput *output)
         return;
     }
     disconnect(output->renderLoop(), &RenderLoop::frameRequested, this, &Compositor::handleFrameRequested);
+    if (const auto it = m_proactiveScanoutHints.find(output->renderLoop()); it != m_proactiveScanoutHints.end()) {
+        if (it->second.item) {
+            it->second.item->setScanoutHint(nullptr, {});
+        }
+        m_proactiveScanoutHints.erase(it);
+    }
+    m_postBlendCache.erase(output->renderLoop());
+    for (OutputLayer *layer : m_backend->compatibleOutputLayers(output)) {
+        m_layerColorCache.erase(layer);
+    }
     m_overlayTimers.erase(output->renderLoop());
     m_overlayViews.erase(output->renderLoop());
     m_primaryViews.erase(output->renderLoop());

@@ -1,4 +1,4 @@
-From ad474e21846c0f2a7b7b56a7a5b3ffcb3da71452 Mon Sep 17 00:00:00 2001
+From f18b76af6ec2ee5b7d75389e20f631bb97e0f0cc Mon Sep 17 00:00:00 2001
 From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
 Date: Thu, 3 Dec 2026 12:15:00 -0600
 Subject: [PATCH] compositor: keep linear post-blend offload with a visible
@@ -9,23 +9,121 @@ is active, keep the linear post-blend offload while a hardware cursor
 layer is visible so fullscreen direct scanout does not fall back to
 shader composition. Repaint stale-color layers in the current frame
 instead of calling addDeviceRepaint() after newFramePrepared().
+---
+ src/backends/drm/drm_egl_layer.cpp            |  40 +++-
+ src/backends/drm/drm_egl_layer.h              |   1 +
+ src/backends/drm/drm_egl_layer_surface.cpp    |  11 +-
+ src/backends/drm/drm_egl_layer_surface.h      |   1 +
+ src/backends/drm/drm_gpu.cpp                  |  26 ++-
+ src/compositor.cpp                            | 191 +++++++++++++++---
+ src/compositor.h                              |  43 +++-
+ src/core/outputlayer.cpp                      |  10 +
+ src/core/outputlayer.h                        |   7 +
+ src/effect/effect.cpp                         |   6 +
+ src/effect/effect.h                           |   1 +
+ src/effect/effecthandler.cpp                  |  12 ++
+ src/effect/effecthandler.h                    |   2 +
+ src/plugins/diminactive/diminactive.cpp       |  15 ++
+ src/plugins/diminactive/diminactive.h         |   1 +
+ src/plugins/screenedge/screenedgeeffect.h     |   4 +
+ src/plugins/screentransform/screentransform.h |   4 +
+ src/plugins/shakecursor/shakecursor.h         |   4 +
+ src/plugins/startupfeedback/startupfeedback.h |   4 +
+ src/scene/workspacescene.cpp                  |  71 ++++++-
+ src/scene/workspacescene.h                    |   2 +
+ 21 files changed, 408 insertions(+), 48 deletions(-)
 
 diff --git a/src/backends/drm/drm_egl_layer.cpp b/src/backends/drm/drm_egl_layer.cpp
-index f254ae8..a5ca34f 100644
+index 78b0ec0..87c1803 100644
 --- a/src/backends/drm/drm_egl_layer.cpp
 +++ b/src/backends/drm/drm_egl_layer.cpp
-@@ -83,6 +83,11 @@ bool EglGbmLayer::preparePresentationTest()
-     return m_surface.renderTestBuffer(targetRect().size(), supportedDrmFormats(), drmOutput()->nextState().colorPowerTradeoff, m_requiredAlphaBits) != nullptr;
+@@ -9,6 +9,7 @@
+ #include "drm_egl_layer.h"
+ #include "core/colorpipeline.h"
+ #include "core/iccprofile.h"
++#include "core/latencyexperiment.h"
+ #include "core/renderdevice.h"
+ #include "drm_backend.h"
+ #include "drm_buffer.h"
+@@ -55,6 +56,10 @@ std::optional<OutputLayerBeginFrameInfo> EglGbmLayer::beginFrame(OutputFrame *fr
+     m_scanoutBuffer.reset();
+     const bool tearing = frame && (frame->presentationMode() == PresentationMode::Async || frame->presentationMode() == PresentationMode::AdaptiveAsync);
+     const auto formats = tearing && !supportedAsyncDrmFormats().isEmpty() ? supportedAsyncDrmFormats() : supportedDrmFormats();
++    const bool linearCompositedLayer = LatencyExperiment::directScanoutFirst()
++        && m_type != OutputLayerType::CursorOnly
++        && drmOutput()->layerBlendingColor()->transferFunction().type == TransferFunction::linear;
++    const auto effectiveTradeoff = linearCompositedLayer ? BackendOutput::ColorPowerTradeoff::PreferAccuracy : drmOutput()->colorPowerTradeoff();
+     return m_surface.startRendering(targetRect().size(),
+                                     drmOutput()->transform().combine(OutputTransform::FlipY),
+                                     formats,
+@@ -64,7 +69,7 @@ std::optional<OutputLayerBeginFrameInfo> EglGbmLayer::beginFrame(OutputFrame *fr
+                                     drmOutput()->wireColor(drmOutput()->nextState()),
+                                     drmOutput()->wireTransfer(drmOutput()->nextState()),
+                                     drmOutput()->scale(),
+-                                    drmOutput()->colorPowerTradeoff(),
++                                    effectiveTradeoff,
+                                     drmOutput()->needsShadowBuffer(),
+                                     m_requiredAlphaBits);
  }
- 
+@@ -80,7 +85,16 @@ bool EglGbmLayer::preparePresentationTest()
+         return false;
+     }
+     m_scanoutBuffer.reset();
+-    return m_surface.renderTestBuffer(targetRect().size(), supportedDrmFormats(), drmOutput()->nextState().colorPowerTradeoff, m_requiredAlphaBits) != nullptr;
++    const bool linearCompositedLayer = LatencyExperiment::directScanoutFirst()
++        && m_type != OutputLayerType::CursorOnly
++        && drmOutput()->layerBlendingColor()->transferFunction().type == TransferFunction::linear;
++    const auto effectiveTradeoff = linearCompositedLayer ? BackendOutput::ColorPowerTradeoff::PreferAccuracy : drmOutput()->nextState().colorPowerTradeoff;
++    return m_surface.renderTestBuffer(targetRect().size(), supportedDrmFormats(), effectiveTradeoff, m_requiredAlphaBits) != nullptr;
++}
++
 +bool EglGbmLayer::hasStaleColor() const
 +{
 +    return m_surface.hasStaleColor(drmOutput()->blendingColor(), drmOutput()->layerBlendingColor());
-+}
-+
- static const auto s_allowHardwareRotation = environmentVariableBoolValue("KWIN_ENABLE_HW_ROTATION");
- static const bool s_directScanoutDisabled = environmentVariableBoolValue("KWIN_DRM_NO_DIRECT_SCANOUT").value_or(false);
+ }
  
+ static const auto s_allowHardwareRotation = environmentVariableBoolValue("KWIN_ENABLE_HW_ROTATION");
+@@ -104,13 +118,17 @@ DirectScanoutCheckResult EglGbmLayer::earlyScanoutCheckResult()
+         // the hardware to some buffer format we can't switch away from
+         return DirectScanoutCheckResult::ModesetPending;
+     }
+-    if (drmOutput()->needsShadowBuffer()) {
++    if (drmOutput()->needsShadowBuffer() && !drmOutput()->hasActiveDirectScanoutPlaneMatrixOffload()) {
+         // while there are cases where this could still work (if the client prepares the buffer to match the output exactly)
+         // it's likely not worth making this code more complicated to handle those edge cases
+         return DirectScanoutCheckResult::ShadowBufferRequired;
+     }
+     if (!m_colorPipeline.isIdentity()) {
+-        if (!m_plane || drmOutput()->colorPowerTradeoff() == BackendOutput::ColorPowerTradeoff::PreferAccuracy) {
++        const bool allowAccurateVendorOffload = LatencyExperiment::directScanoutFirst()
++            && LatencyExperiment::nvidiaOutputLut()
++            && m_plane
++            && !m_plane->vendorColorPipelines().isEmpty();
++        if (!m_plane || (drmOutput()->colorPowerTradeoff() == BackendOutput::ColorPowerTradeoff::PreferAccuracy && !allowAccurateVendorOffload)) {
+             return DirectScanoutCheckResult::ColorPipelineUnsupported;
+         }
+         const auto pipelines = m_plane->colorPipelines();
+@@ -126,8 +144,18 @@ DirectScanoutCheckResult EglGbmLayer::earlyScanoutCheckResult()
+     }
+     // kernel documentation says that
+     // "Devices that don’t support subpixel plane coordinates can ignore the fractional part."
+-    // so we need to make sure that doesn't cause a difference vs the composited result
+-    if (sourceRect() != sourceRect().toRect()) {
++    // so we need to make sure that doesn't cause a difference vs the composited result.
++    // Under DirectScanoutFirst, tolerate sub-0.01 px float rounding noise from fractional scaling.
++    const RectF src = sourceRect();
++    const Rect snapped = src.toRect();
++    const bool sourceAligned = LatencyExperiment::directScanoutFirst()
++        ? (snapped.width() > 0 && snapped.height() > 0
++           && std::abs(src.x() - snapped.x()) <= 0.01
++           && std::abs(src.y() - snapped.y()) <= 0.01
++           && std::abs(src.width() - snapped.width()) <= 0.01
++           && std::abs(src.height() - snapped.height()) <= 0.01)
++        : (src == snapped);
++    if (!sourceAligned) {
+         return DirectScanoutCheckResult::FractionalSourceRect;
+     }
+     if (offloadTransform() != OutputTransform::Kind::Normal) {
 diff --git a/src/backends/drm/drm_egl_layer.h b/src/backends/drm/drm_egl_layer.h
 index c94c78c..b88a96a 100644
 --- a/src/backends/drm/drm_egl_layer.h
@@ -87,11 +185,154 @@ index b091a2f..f23446f 100644
  
  private:
      enum class MultiGpuImportMode {
+diff --git a/src/backends/drm/drm_gpu.cpp b/src/backends/drm/drm_gpu.cpp
+index 9845d25..fafcf35 100644
+--- a/src/backends/drm/drm_gpu.cpp
++++ b/src/backends/drm/drm_gpu.cpp
+@@ -12,6 +12,7 @@
+ 
+ #include "core/gbmgraphicsbufferallocator.h"
+ #include "core/gpumanager.h"
++#include "core/latencyexperiment.h"
+ #include "core/session.h"
+ #include "drm_backend.h"
+ #include "drm_buffer.h"
+@@ -909,11 +910,13 @@ void DrmGpu::createLayers()
+ 
+ void DrmGpu::assignOutputLayers()
+ {
++    LatencyExperiment::ensureLoaded();
+     if (m_atomicModeSetting) {
+         QList<DrmPlane *> freePlanes = m_planes | std::views::transform([](const auto &plane) {
+             return plane.get();
+         }) | std::ranges::to<QList>();
+         const size_t enabledPipelinesCount = std::ranges::count_if(m_pipelines, &DrmPipeline::enabled);
++        const bool allowDedicatedMultiMonitorOverlays = LatencyExperiment::directScanoutFirst();
+         for (DrmPipeline *pipeline : std::as_const(m_pipelines)) {
+             if (!pipeline->enabled()) {
+                 pipeline->setLayers({});
+@@ -928,14 +931,23 @@ void DrmGpu::assignOutputLayers()
+                     break;
+                 }
+             }
+-            if (enabledPipelinesCount == 1) {
+-                // To avoid having to deal with GPU-wide bandwidth restrictions
+-                // and switching planes between outputs, for now only use overlay
+-                // planes with single-output setups
+-                for (DrmPlane *plane : freePlanes) {
+-                    if (plane->isCrtcSupported(pipeline->crtc()->pipeIndex())
+-                        && plane->type.enumValue() == DrmPlane::TypeIndex::Overlay) {
++            const uint32_t crtcBit = 1u << pipeline->crtc()->pipeIndex();
++            if (enabledPipelinesCount == 1 || allowDedicatedMultiMonitorOverlays) {
++                // On single-output setups attach all compatible overlays; on multi-output
++                // setups under DirectScanoutFirst attach overlays exclusively bound to this
++                // CRTC (e.g. NVIDIA per-head overlay planes) so popups/OSDs and windowed
++                // games never force primary compositing.
++                for (auto it = freePlanes.begin(); it != freePlanes.end();) {
++                    DrmPlane *plane = *it;
++                    const bool eligible = plane->type.enumValue() == DrmPlane::TypeIndex::Overlay
++                        && (enabledPipelinesCount == 1
++                                ? plane->isCrtcSupported(pipeline->crtc()->pipeIndex())
++                                : plane->possibleCrtcs() == crtcBit);
++                    if (eligible) {
+                         layers.push_back(m_planeLayerMap[plane].get());
++                        it = freePlanes.erase(it);
++                    } else {
++                        ++it;
+                     }
+                 }
+             }
 diff --git a/src/compositor.cpp b/src/compositor.cpp
-index 9d5051f..445c00c 100644
+index 9d5051f..5c57bdc 100644
 --- a/src/compositor.cpp
 +++ b/src/compositor.cpp
-@@ -894,25 +894,32 @@ std::pair<QList<Compositor::LayerData>, std::expected<void, OutputError>> Compos
+@@ -535,7 +535,7 @@ static DirectScanoutTelemetryReason directScanoutTelemetryReason(DirectScanoutCh
+     Q_UNREACHABLE();
+ }
+ 
+-static bool prepareDirectScanout(RenderView *view, LogicalOutput *logicalOutput, BackendOutput *backendOutput, const std::shared_ptr<OutputFrame> &frame)
++bool Compositor::prepareDirectScanout(RenderView *view, LogicalOutput *logicalOutput, BackendOutput *backendOutput, const std::shared_ptr<OutputFrame> &frame, SurfaceItem *activeFullscreenItem)
+ {
+     if (!view->isVisible()) {
+         if (s_latencyCaptureEnabled) {
+@@ -551,7 +551,12 @@ static bool prepareDirectScanout(RenderView *view, LogicalOutput *logicalOutput,
+     }
+     const auto layer = view->layer();
+     const auto candidate = view->scanoutCandidate();
+-    layer->setScanoutCandidate(candidate);
++    if (!candidate && LatencyExperiment::directScanoutFirst() && layer->scanoutCandidate() && layer->scanoutCandidate() == activeFullscreenItem) {
++        // Keep the active fullscreen surface's dmabuf scanout tranche sticky across
++        // transient empty-candidate frames to avoid client swapchain churn.
++    } else {
++        layer->setScanoutCandidate(candidate);
++    }
+     if (!candidate) {
+         if (s_latencyCaptureEnabled) {
+             frame->recordDirectScanout(DirectScanoutTelemetryReason::NoCandidate);
+@@ -591,12 +596,45 @@ static bool prepareDirectScanout(RenderView *view, LogicalOutput *logicalOutput,
+     const auto info = FormatInfo::get(attrs->format);
+     const auto bufferType = info && info->floatingPoint ? ColorPipeline::InputType::FloatingPoint : ColorPipeline::InputType::FixedPoint;
+ 
++    const auto &fromColor = candidate->colorDescription();
++    const auto &toColor = backendOutput->layerBlendingColor();
++    const auto intent = candidate->renderingIntent();
++    const QMatrix4x4 postMatrix = backendOutput->directScanoutPlaneMatrix();
++    auto &colorCache = m_layerColorCache[layer];
++    if (colorCache.from != fromColor
++        || colorCache.to != toColor
++        || colorCache.intent != intent
++        || colorCache.inputType != bufferType
++        || colorCache.postMatrix != postMatrix) {
++        ColorPipeline pipeline = ColorPipeline::create(fromColor, toColor, intent, bufferType);
++        if (!isFuzzyIdentity(postMatrix)) {
++            std::optional<ValueRange> unitClamp;
++            if (!pipeline.ops.empty()) {
++                if (const auto clamp = std::get_if<ColorClamp>(&pipeline.ops.back().operation);
++                    clamp && std::abs(clamp->m_minValue) <= 0.001 && std::abs(clamp->m_maxValue - 1.0) <= 0.001) {
++                    unitClamp = ValueRange{clamp->m_minValue, clamp->m_maxValue};
++                    pipeline.ops.pop_back();
++                }
++            }
++            pipeline.addMatrix(postMatrix, pipeline.currentOutputRange(), ColorspaceType::LinearRGB);
++            if (unitClamp) {
++                pipeline.addClamp(*unitClamp);
++            }
++        }
++        colorCache.from = fromColor;
++        colorCache.to = toColor;
++        colorCache.intent = intent;
++        colorCache.inputType = bufferType;
++        colorCache.postMatrix = postMatrix;
++        colorCache.pipeline = std::move(pipeline);
++    }
++
+     layer->setTargetRect(mapItemToOutputDeviceCoordinates(candidate, view, logicalOutput, backendOutput));
+     layer->setEnabled(true);
+     layer->setSourceRect(candidate->bufferSourceBox());
+     layer->setBufferTransform(candidate->bufferTransform());
+     layer->setOffloadTransform(candidate->bufferTransform().combine(backendOutput->transform().inverted()));
+-    layer->setColor(candidate->colorDescription(), candidate->renderingIntent(), ColorPipeline::create(candidate->colorDescription(), backendOutput->layerBlendingColor(), candidate->renderingIntent(), bufferType));
++    layer->setColor(fromColor, intent, colorCache.pipeline);
+     const auto scanoutCheck = layer->earlyScanoutCheckResult();
+     if (scanoutCheck != DirectScanoutCheckResult::Passed) {
+         if (s_latencyCaptureEnabled) {
+@@ -769,7 +807,8 @@ std::pair<QList<Compositor::LayerData>, std::expected<void, OutputError>> Compos
+                                                                                                   const QList<OutputLayer *> &outputLayers,
+                                                                                                   const std::unordered_map<OutputLayer *, Item *> &assignments,
+                                                                                                   const std::shared_ptr<OutputFrame> &frame,
+-                                                                                                  std::unordered_set<OutputLayer *> &toUpdate)
++                                                                                                  std::unordered_set<OutputLayer *> &toUpdate,
++                                                                                                  SurfaceItem *activeFullscreenItem)
+ {
+     QList<OutputLayer *> unusedOutputLayers = outputLayers;
+     QList<LayerData> layers;
+@@ -889,30 +928,75 @@ std::pair<QList<Compositor::LayerData>, std::expected<void, OutputError>> Compos
+     for (OutputLayer *layer : unusedOutputLayers) {
+         overlayViews.erase(layer);
+         timers.erase(layer);
++        m_layerColorCache.erase(layer);
+         layer->setEnabled(false);
+         // TODO only add the layer to `toUpdate` when necessary
          toUpdate.insert(layer);
      }
  
@@ -101,7 +342,59 @@ index 9d5051f..445c00c 100644
 -    // colorspace. That keeps the layer on direct scanout instead of falling back to shader
 -    // composition. It's only safe with a single layer though, as the post blending stage
 -    // applies to the whole output
--    bool postBlendOffloaded = false;
++    // Move the trailing encode of directly scanned out layers' color pipelines to the
++    // output's post-blending stage via a linear intermediate colorspace. Under
++    // DirectScanoutFirst this also covers underlay + composited-overlay and
++    // composited-desktop + overlay configurations (composited layers use FP16 linear).
++    // note that layerBlendingColor may already be an intermediate from the last frame's offload
++    const auto baseBlend = backendOutput->blendingColor();
++    const bool allowMultiLayerOffload = LatencyExperiment::linearCursorOffload();
++    const bool directScanoutFirst = LatencyExperiment::directScanoutFirst();
++    const bool sceneComposited = std::ranges::any_of(layers, [sceneView](const LayerData &layer) {
++        return layer.view == sceneView;
++    });
++    const bool hasDirectScanout = std::ranges::any_of(layers, [](const LayerData &layer) {
++        return layer.directScanout;
++    });
++    const bool allDirectScanout = !sceneComposited && hasDirectScanout && std::ranges::all_of(layers, [](const LayerData &layer) {
++        return layer.directScanout;
++    });
++    const bool offloadAllowed = (directScanoutFirst && hasDirectScanout)
++        || (allowMultiLayerOffload ? !sceneComposited : (layers.size() == 1 && layers[0].directScanout));
++    const bool scanoutNeedsEncode = offloadAllowed && (
++        (backendOutput->supportsDirectScanoutPlaneMatrixOffload() && allDirectScanout && directScanoutFirst)
++        || std::ranges::any_of(layers, [this, &baseBlend](const LayerData &layer) {
++            if (!layer.directScanout) {
++                return false;
++            }
++            OutputLayer *const outputLayer = layer.view->layer();
++            SurfaceItem *const candidate = outputLayer->scanoutDevice() ? layer.view->scanoutCandidate() : nullptr;
++            if (!candidate || candidate->colorDescription() == baseBlend) {
++                return false;
++            }
++            auto bufferType = ColorPipeline::InputType::FixedPoint;
++            if (const GraphicsBuffer *const buffer = candidate->buffer()) {
++                if (const auto *attrs = buffer->dmabufAttributes()) {
++                    const auto info = FormatInfo::get(attrs->format);
++                    if (info && info->floatingPoint) {
++                        bufferType = ColorPipeline::InputType::FloatingPoint;
++                    }
++                }
++            }
++            auto &cache = m_layerColorCache[outputLayer];
++            if (cache.encodeFrom != candidate->colorDescription()
++                || cache.encodeTo != baseBlend
++                || cache.encodeIntent != candidate->renderingIntent()
++                || cache.encodeInputType != bufferType) {
++                cache.encodeFrom = candidate->colorDescription();
++                cache.encodeTo = baseBlend;
++                cache.encodeIntent = candidate->renderingIntent();
++                cache.encodeInputType = bufferType;
++                cache.needsEncode = !ColorPipeline::create(cache.encodeFrom, cache.encodeTo, cache.encodeIntent, cache.encodeInputType).isIdentity();
++            }
++            return cache.needsEncode;
++        }));
+     bool postBlendOffloaded = false;
 -    if (layers.size() == 1 && layers[0].directScanout) {
 -        RenderView *const view = layers[0].view;
 -        SurfaceItem *const candidate = view->layer()->scanoutDevice() ? view->scanoutCandidate() : nullptr;
@@ -109,40 +402,96 @@ index 9d5051f..445c00c 100644
 -        const auto baseBlend = backendOutput->blendingColor();
 -        if (candidate && !ColorPipeline::create(candidate->colorDescription(), baseBlend, candidate->renderingIntent(), ColorPipeline::InputType::FixedPoint).isIdentity()) {
 -            const auto linearBlend = baseBlend->withTransferFunction(TransferFunction(TransferFunction::linear, 0, baseBlend->transferFunction().maxLuminance));
--            // the output merges this before its own post blending color management, so that the
--            // shared blend space encode cancels and the panel OETF ends up after blending
++    if (scanoutNeedsEncode) {
++        auto &postCache = m_postBlendCache[backendOutput->renderLoop()];
++        if (postCache.baseBlend != baseBlend) {
++            postCache.baseBlend = baseBlend;
++            postCache.linearBlend = baseBlend->withTransferFunction(TransferFunction(TransferFunction::linear, 0, baseBlend->transferFunction().maxLuminance));
+             // the output merges this before its own post blending color management, so that the
+             // shared blend space encode cancels and the panel OETF ends up after blending
 -            const auto postBlend = ColorPipeline::create(linearBlend, baseBlend, RenderingIntent::AbsoluteColorimetricNoAdaptation, ColorPipeline::InputType::FixedPoint);
 -            postBlendOffloaded = backendOutput->setPostBlendPipeline(postBlend, linearBlend);
-+    // If the scene isn't composited (when LinearCursorOffload is enabled) or a single
-+    // layer covers the output (stock), try to move the trailing encode of directly scanned
-+    // out layers' color pipelines to the output's post blending stage via a linear
-+    // intermediate colorspace.
-+    // note that layerBlendingColor may already be an intermediate from the last frame's offload
-+    const auto baseBlend = backendOutput->blendingColor();
-+    const bool allowMultiLayerOffload = LatencyExperiment::linearCursorOffload();
-+    const bool sceneComposited = std::ranges::any_of(layers, [sceneView](const LayerData &layer) {
-+        return layer.view == sceneView;
-+    });
-+    const bool offloadAllowed = allowMultiLayerOffload ? !sceneComposited : (layers.size() == 1 && layers[0].directScanout);
-+    const bool scanoutNeedsEncode = offloadAllowed && std::ranges::any_of(layers, [&baseBlend](const LayerData &layer) {
-+        if (!layer.directScanout) {
-+            return false;
++            postCache.postBlend = ColorPipeline::create(postCache.linearBlend, baseBlend, RenderingIntent::AbsoluteColorimetricNoAdaptation, ColorPipeline::InputType::FixedPoint);
          }
-+        SurfaceItem *const candidate = layer.view->layer()->scanoutDevice() ? layer.view->scanoutCandidate() : nullptr;
-+        return candidate && candidate->colorDescription() != baseBlend
-+            && !ColorPipeline::create(candidate->colorDescription(), baseBlend, candidate->renderingIntent(), ColorPipeline::InputType::FixedPoint).isIdentity();
-+    });
-+    bool postBlendOffloaded = false;
-+    if (scanoutNeedsEncode) {
-+        const auto linearBlend = baseBlend->withTransferFunction(TransferFunction(TransferFunction::linear, 0, baseBlend->transferFunction().maxLuminance));
-+        // the output merges this before its own post blending color management, so that the
-+        // shared blend space encode cancels and the panel OETF ends up after blending
-+        const auto postBlend = ColorPipeline::create(linearBlend, baseBlend, RenderingIntent::AbsoluteColorimetricNoAdaptation, ColorPipeline::InputType::FixedPoint);
-+        postBlendOffloaded = backendOutput->setPostBlendPipeline(postBlend, linearBlend);
++        postBlendOffloaded = backendOutput->setPostBlendPipeline(postCache.postBlend, postCache.linearBlend, allDirectScanout);
      }
      if (!postBlendOffloaded) {
          backendOutput->resetPostBlendPipeline();
-@@ -1110,12 +1117,18 @@ void Compositor::composite(RenderLoop *renderLoop)
+@@ -922,7 +1006,7 @@ std::pair<QList<Compositor::LayerData>, std::expected<void, OutputError>> Compos
+     for (auto &layer : layers) {
+         if (layer.directScanout) {
+             const auto start = s_latencyCaptureEnabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+-            const bool success = prepareDirectScanout(layer.view, logicalOutput, backendOutput, frame);
++            const bool success = prepareDirectScanout(layer.view, logicalOutput, backendOutput, frame, activeFullscreenItem);
+             if (s_latencyCaptureEnabled) {
+                 frame->recordDirectScanoutPreparation(std::chrono::steady_clock::now() - start);
+             }
+@@ -1045,6 +1129,37 @@ void Compositor::composite(RenderLoop *renderLoop)
+         return (!m_brokenCursors.contains(renderLoop) || layer->type() != OutputLayerType::CursorOnly)
+             && (overlaysAllowed || layer->type() != OutputLayerType::GenericLayer);
+     }) | std::ranges::to<QList>();
++
++    if (LatencyExperiment::directScanoutFirst()) {
++        const auto primaryOutputLayer = findLayer(allowedOutputLayers, OutputLayerType::Primary);
++        DrmDevice *const scanoutDev = primaryOutputLayer ? primaryOutputLayer->scanoutDevice() : nullptr;
++        auto &hint = m_proactiveScanoutHints[renderLoop];
++        if (activeFullscreenItem && scanoutDev) {
++            if (hint.item != activeFullscreenItem || hint.device != scanoutDev || hint.tearing != tearing) {
++                if (hint.item && hint.item != activeFullscreenItem) {
++                    hint.item->setScanoutHint(nullptr, {});
++                }
++                const auto formats = tearing ? primaryOutputLayer->supportedAsyncDrmFormats() : primaryOutputLayer->supportedDrmFormats();
++                if (!formats.isEmpty()) {
++                    activeFullscreenItem->setScanoutHint(scanoutDev, formats);
++                    hint = ProactiveScanoutHint{
++                        .item = activeFullscreenItem,
++                        .device = scanoutDev,
++                        .tearing = tearing,
++                    };
++                }
++            }
++        } else if (hint.item) {
++            hint.item->setScanoutHint(nullptr, {});
++            hint = {};
++        }
++    } else if (const auto it = m_proactiveScanoutHints.find(renderLoop); it != m_proactiveScanoutHints.end()) {
++        if (it->second.item) {
++            it->second.item->setScanoutHint(nullptr, {});
++        }
++        m_proactiveScanoutHints.erase(it);
++    }
++
+     std::ranges::sort(allowedOutputLayers, [](OutputLayer *left, OutputLayer *right) {
+         return left->maxZpos() > right->maxZpos();
+     });
+@@ -1070,7 +1185,7 @@ void Compositor::composite(RenderLoop *renderLoop)
+ 
+     std::unordered_set<OutputLayer *> toUpdate;
+     auto [layers, result] = setupLayers(primaryView, logicalOutput, output, allowedOutputLayers,
+-                                        *idealLayerAssignments, frame, toUpdate);
++                                        *idealLayerAssignments, frame, toUpdate, activeFullscreenItem);
+ 
+     // test and downgrade the configuration until the test is successful
+     if (!result) {
+@@ -1084,7 +1199,7 @@ void Compositor::composite(RenderLoop *renderLoop)
+         if (!fallback1) {
+             idealLayerAssignments = assignLayers(primaryView, scenePlusCursor, allowedOutputLayers);
+             std::tie(layers, result) = setupLayers(primaryView, logicalOutput, output, allowedOutputLayers,
+-                                                   *idealLayerAssignments, frame, toUpdate);
++                                                   *idealLayerAssignments, frame, toUpdate, activeFullscreenItem);
+         }
+ 
+         // if this still doesn't work, fall back to primary only
+@@ -1095,7 +1210,7 @@ void Compositor::composite(RenderLoop *renderLoop)
+             }
+             idealLayerAssignments = assignLayers(primaryView, sceneOnly, allowedOutputLayers);
+             std::tie(layers, result) = setupLayers(primaryView, logicalOutput, output, allowedOutputLayers,
+-                                                   *idealLayerAssignments, frame, toUpdate);
++                                                   *idealLayerAssignments, frame, toUpdate, activeFullscreenItem);
+         }
+     }
+     if (s_latencyCaptureEnabled) {
+@@ -1110,12 +1225,18 @@ void Compositor::composite(RenderLoop *renderLoop)
              }
          });
          for (auto &layer : layers) {
@@ -162,11 +511,160 @@ index 9d5051f..445c00c 100644
              layer.view->layer()->resetRepaints();
              if (layer.view->layer()->isEnabled() && !layer.directScanout) {
                  if (!renderLayer(layer.view, logicalOutput, output, frame, layer.surfaceDamage)) {
+@@ -1168,7 +1289,7 @@ void Compositor::composite(RenderLoop *renderLoop)
+         });
+         if (!fallback1) {
+             idealLayerAssignments = assignLayers(primaryView, scenePlusCursor, allowedOutputLayers);
+-            std::tie(layers, result) = setupLayers(primaryView, logicalOutput, output, allowedOutputLayers, *idealLayerAssignments, frame, toUpdate);
++            std::tie(layers, result) = setupLayers(primaryView, logicalOutput, output, allowedOutputLayers, *idealLayerAssignments, frame, toUpdate, activeFullscreenItem);
+             result = result.and_then(renderLayers).and_then(present);
+         }
+ 
+@@ -1176,7 +1297,7 @@ void Compositor::composite(RenderLoop *renderLoop)
+         const bool fallback2 = layers.size() == 1 && layers.front().view == primaryView;
+         if (!result && !fallback2) {
+             idealLayerAssignments = assignLayers(primaryView, sceneOnly, allowedOutputLayers);
+-            std::tie(layers, result) = setupLayers(primaryView, logicalOutput, output, allowedOutputLayers, *idealLayerAssignments, frame, toUpdate);
++            std::tie(layers, result) = setupLayers(primaryView, logicalOutput, output, allowedOutputLayers, *idealLayerAssignments, frame, toUpdate, activeFullscreenItem);
+             result = result.and_then(renderLayers).and_then(present);
+             if (result && !fallback1) {
+                 // Disabling the cursor layer helped... so disable it permanently,
+@@ -1230,6 +1351,14 @@ void Compositor::handleOutputsChanged()
+     for (auto &[loop, layer] : m_primaryViews) {
+         disconnect(loop, &RenderLoop::frameRequested, this, &Compositor::handleFrameRequested);
+     }
++    for (auto &[loop, hint] : m_proactiveScanoutHints) {
++        if (hint.item) {
++            hint.item->setScanoutHint(nullptr, {});
++        }
++    }
++    m_proactiveScanoutHints.clear();
++    m_postBlendCache.clear();
++    m_layerColorCache.clear();
+     m_overlayTimers.clear();
+     m_overlayViews.clear();
+     m_primaryViews.clear();
+@@ -1256,6 +1385,16 @@ void Compositor::removeOutput(BackendOutput *output)
+         return;
+     }
+     disconnect(output->renderLoop(), &RenderLoop::frameRequested, this, &Compositor::handleFrameRequested);
++    if (const auto it = m_proactiveScanoutHints.find(output->renderLoop()); it != m_proactiveScanoutHints.end()) {
++        if (it->second.item) {
++            it->second.item->setScanoutHint(nullptr, {});
++        }
++        m_proactiveScanoutHints.erase(it);
++    }
++    m_postBlendCache.erase(output->renderLoop());
++    for (OutputLayer *layer : m_backend->compatibleOutputLayers(output)) {
++        m_layerColorCache.erase(layer);
++    }
+     m_overlayTimers.erase(output->renderLoop());
+     m_overlayViews.erase(output->renderLoop());
+     m_primaryViews.erase(output->renderLoop());
+diff --git a/src/compositor.h b/src/compositor.h
+index 91f8561..710d782 100644
+--- a/src/compositor.h
++++ b/src/compositor.h
+@@ -10,12 +10,15 @@
+ #pragma once
+ 
+ #include "core/backendoutput.h"
++#include "core/colorpipeline.h"
+ #include "core/region.h"
+ #include "effect/globals.h"
+ #include "kwin_export.h"
+ 
+ #include <QHash>
++#include <QMatrix4x4>
+ #include <QObject>
++#include <QPointer>
+ 
+ #include <memory>
+ 
+@@ -38,6 +41,8 @@ class RenderLoopDrivenQAnimationDriver;
+ class RenderView;
+ class Item;
+ class RenderDevice;
++class SurfaceItem;
++class DrmDevice;
+ 
+ class KWIN_EXPORT Compositor : public QObject
+ {
+@@ -113,13 +118,46 @@ protected:
+         Region surfaceDamage;
+         uint32_t requiredAlphaBits;
+     };
++    struct CachedPostBlend
++    {
++        std::shared_ptr<ColorDescription> baseBlend;
++        std::shared_ptr<ColorDescription> linearBlend;
++        ColorPipeline postBlend;
++    };
++    struct CachedLayerColor
++    {
++        std::shared_ptr<ColorDescription> encodeFrom;
++        std::shared_ptr<ColorDescription> encodeTo;
++        RenderingIntent encodeIntent = RenderingIntent::Perceptual;
++        ColorPipeline::InputType encodeInputType = ColorPipeline::InputType::FixedPoint;
++        bool needsEncode = false;
++
++        std::shared_ptr<ColorDescription> from;
++        std::shared_ptr<ColorDescription> to;
++        RenderingIntent intent = RenderingIntent::Perceptual;
++        ColorPipeline::InputType inputType = ColorPipeline::InputType::FixedPoint;
++        QMatrix4x4 postMatrix;
++        ColorPipeline pipeline;
++    };
++    struct ProactiveScanoutHint
++    {
++        QPointer<SurfaceItem> item;
++        DrmDevice *device = nullptr;
++        bool tearing = false;
++    };
++    bool prepareDirectScanout(RenderView *view,
++                              LogicalOutput *logicalOutput,
++                              BackendOutput *backendOutput,
++                              const std::shared_ptr<OutputFrame> &frame,
++                              SurfaceItem *activeFullscreenItem);
+     std::pair<QList<Compositor::LayerData>, std::expected<void, OutputError>> setupLayers(SceneView *primaryView,
+                                                                                           LogicalOutput *logicalOutput,
+                                                                                           BackendOutput *backendOutput,
+                                                                                           const QList<OutputLayer *> &outputLayers,
+                                                                                           const std::unordered_map<OutputLayer *, Item *> &assignments,
+                                                                                           const std::shared_ptr<OutputFrame> &frame,
+-                                                                                          std::unordered_set<OutputLayer *> &toUpdate);
++                                                                                          std::unordered_set<OutputLayer *> &toUpdate,
++                                                                                          SurfaceItem *activeFullscreenItem);
+ 
+     CompositingType m_selectedCompositor = NoCompositing;
+ 
+@@ -128,6 +166,9 @@ protected:
+     std::unordered_map<RenderLoop *, std::unique_ptr<SceneView>> m_primaryViews;
+     std::unordered_map<RenderLoop *, std::unordered_map<OutputLayer *, std::unique_ptr<ItemView>>> m_overlayViews;
+     std::unordered_map<RenderLoop *, std::unordered_map<OutputLayer *, std::unique_ptr<QTimer>>> m_overlayTimers;
++    std::unordered_map<RenderLoop *, CachedPostBlend> m_postBlendCache;
++    std::unordered_map<OutputLayer *, CachedLayerColor> m_layerColorCache;
++    std::unordered_map<RenderLoop *, ProactiveScanoutHint> m_proactiveScanoutHints;
+     std::unordered_set<RenderLoop *> m_brokenCursors;
+     std::optional<bool> m_allowOverlaysEnv;
+     RenderLoopDrivenQAnimationDriver *m_renderLoopDrivenAnimationDriver;
 diff --git a/src/core/outputlayer.cpp b/src/core/outputlayer.cpp
-index 4c6e719..b228ef4 100644
+index 4c6e719..9d77409 100644
 --- a/src/core/outputlayer.cpp
 +++ b/src/core/outputlayer.cpp
-@@ -224,6 +224,11 @@ bool OutputLayer::preparePresentationTest()
+@@ -131,6 +131,11 @@ void OutputLayer::setScanoutCandidate(SurfaceItem *item)
+     m_scanoutCandidate = item;
+ }
+ 
++SurfaceItem *OutputLayer::scanoutCandidate() const
++{
++    return m_scanoutCandidate;
++}
++
+ void OutputLayer::setEnabled(bool enable)
+ {
+     m_enabled = enable;
+@@ -224,6 +229,11 @@ bool OutputLayer::preparePresentationTest()
      return true;
  }
  
@@ -179,7 +677,7 @@ index 4c6e719..b228ef4 100644
  {
      m_requiredAlphaBits = bits;
 diff --git a/src/core/outputlayer.h b/src/core/outputlayer.h
-index cede427..9c4d79f 100644
+index cede427..6c7717b 100644
 --- a/src/core/outputlayer.h
 +++ b/src/core/outputlayer.h
 @@ -109,6 +109,12 @@ public:
@@ -195,8 +693,179 @@ index cede427..9c4d79f 100644
      virtual std::optional<OutputLayerBeginFrameInfo> beginFrame(OutputFrame *frame = nullptr) = 0;
      virtual bool endFrame(const Region &renderedDeviceRegion, const Region &damagedDeviceRegion, OutputFrame *frame) = 0;
  
+@@ -136,6 +142,7 @@ public:
+     virtual SurfaceItem *presentedDirectScanoutItem() const;
+ 
+     void setScanoutCandidate(SurfaceItem *item);
++    SurfaceItem *scanoutCandidate() const;
+ 
+     DrmDevice *scanoutDevice() const;
+     virtual FormatModifierMap supportedDrmFormats() const = 0;
+diff --git a/src/effect/effect.cpp b/src/effect/effect.cpp
+index fe99884..259d6e0 100644
+--- a/src/effect/effect.cpp
++++ b/src/effect/effect.cpp
+@@ -537,6 +537,12 @@ bool Effect::blocksDirectScanout() const
+     return true;
+ }
+ 
++bool Effect::blocksDirectScanoutOnOutput(const LogicalOutput *output) const
++{
++    Q_UNUSED(output);
++    return blocksDirectScanout();
++}
++
+ EffectPluginFactory::EffectPluginFactory()
+ {
+ }
+diff --git a/src/effect/effect.h b/src/effect/effect.h
+index 587a41b..f749721 100644
+--- a/src/effect/effect.h
++++ b/src/effect/effect.h
+@@ -1070,6 +1070,7 @@ public:
+      * overwrite this method to return \c false if your effect does not need to be drawn over opaque fullscreen windows
+      */
+     virtual bool blocksDirectScanout() const;
++    virtual bool blocksDirectScanoutOnOutput(const LogicalOutput *output) const;
+ 
+ public Q_SLOTS:
+     /*!
+diff --git a/src/effect/effecthandler.cpp b/src/effect/effecthandler.cpp
+index c01787b..bbadb7b 100644
+--- a/src/effect/effecthandler.cpp
++++ b/src/effect/effecthandler.cpp
+@@ -1329,6 +1329,18 @@ bool EffectsHandler::blocksDirectScanout() const
+     });
+ }
+ 
++bool EffectsHandler::blocksDirectScanoutOnOutput(const LogicalOutput *output) const
++{
++    return std::any_of(m_activeEffects.constBegin(), m_activeEffects.constEnd(), [output](const Effect *effect) {
++        return effect->blocksDirectScanoutOnOutput(output);
++    });
++}
++
++bool EffectsHandler::hasActiveEffects() const
++{
++    return !m_activeEffects.isEmpty();
++}
++
+ Display *EffectsHandler::waylandDisplay() const
+ {
+     return waylandServer()->display();
+diff --git a/src/effect/effecthandler.h b/src/effect/effecthandler.h
+index c0ad976..bf1894e 100644
+--- a/src/effect/effecthandler.h
++++ b/src/effect/effecthandler.h
+@@ -721,6 +721,8 @@ public:
+      * @returns whether or not any effect is currently active where KWin should not use direct scanout
+      */
+     bool blocksDirectScanout() const;
++    bool blocksDirectScanoutOnOutput(const LogicalOutput *output) const;
++    bool hasActiveEffects() const;
+ 
+     WorkspaceScene *scene() const
+     {
+diff --git a/src/plugins/diminactive/diminactive.cpp b/src/plugins/diminactive/diminactive.cpp
+index d2307ab..5f8426d 100644
+--- a/src/plugins/diminactive/diminactive.cpp
++++ b/src/plugins/diminactive/diminactive.cpp
+@@ -413,6 +413,21 @@ void DimInactiveEffect::updateActiveWindow(EffectWindow *w)
+     m_activeWindow = canDimWindow(w) ? w : nullptr;
+ }
+ 
++bool DimInactiveEffect::blocksDirectScanoutOnOutput(const LogicalOutput *output) const
++{
++    if (!output || m_fullScreenTransition.active) {
++        return true;
++    }
++    if (m_activeWindow
++        && m_activeWindow->isFullScreen()
++        && m_activeWindow->screen() == output
++        && !m_transitions.contains(m_activeWindow)
++        && !m_forceDim.contains(m_activeWindow)) {
++        return false;
++    }
++    return true;
++}
++
+ } // namespace KWin
+ 
+ #include "moc_diminactive.cpp"
+diff --git a/src/plugins/diminactive/diminactive.h b/src/plugins/diminactive/diminactive.h
+index 4f7ccfa..f708832 100644
+--- a/src/plugins/diminactive/diminactive.h
++++ b/src/plugins/diminactive/diminactive.h
+@@ -42,6 +42,7 @@ public:
+ 
+     int requestedEffectChainPosition() const override;
+     bool isActive() const override;
++    bool blocksDirectScanoutOnOutput(const LogicalOutput *output) const override;
+ 
+     int dimStrength() const;
+     bool dimPanels() const;
+diff --git a/src/plugins/screenedge/screenedgeeffect.h b/src/plugins/screenedge/screenedgeeffect.h
+index da6fc0b..2a00e4a 100644
+--- a/src/plugins/screenedge/screenedgeeffect.h
++++ b/src/plugins/screenedge/screenedgeeffect.h
+@@ -32,6 +32,10 @@ public:
+     ScreenEdgeEffect();
+     ~ScreenEdgeEffect() override;
+     bool isActive() const override;
++    bool blocksDirectScanout() const override
++    {
++        return false;
++    }
+ 
+     int requestedEffectChainPosition() const override
+     {
+diff --git a/src/plugins/screentransform/screentransform.h b/src/plugins/screentransform/screentransform.h
+index f9149e5..6591f26 100644
+--- a/src/plugins/screentransform/screentransform.h
++++ b/src/plugins/screentransform/screentransform.h
+@@ -31,6 +31,10 @@ public:
+     bool paintScreen(const RenderTarget &renderTarget, const RenderViewport &viewport, int mask, const Region &deviceRegion, LogicalOutput *screen) override;
+ 
+     bool isActive() const override;
++    bool blocksDirectScanoutOnOutput(const LogicalOutput *output) const override
++    {
++        return !output || m_states.contains(const_cast<LogicalOutput *>(output));
++    }
+ 
+     int requestedEffectChainPosition() const override
+     {
+diff --git a/src/plugins/shakecursor/shakecursor.h b/src/plugins/shakecursor/shakecursor.h
+index 994c590..0edaa30 100644
+--- a/src/plugins/shakecursor/shakecursor.h
++++ b/src/plugins/shakecursor/shakecursor.h
+@@ -47,6 +47,10 @@ public:
+     static bool supported();
+ 
+     bool isActive() const override;
++    bool blocksDirectScanout() const override
++    {
++        return false;
++    }
+     void reconfigure(ReconfigureFlags flags) override;
+     void pointerMotion(PointerMotionEvent *event) override;
+ 
+diff --git a/src/plugins/startupfeedback/startupfeedback.h b/src/plugins/startupfeedback/startupfeedback.h
+index eab45ed..5e3d860 100644
+--- a/src/plugins/startupfeedback/startupfeedback.h
++++ b/src/plugins/startupfeedback/startupfeedback.h
+@@ -35,6 +35,10 @@ public:
+     void prePaintScreen(ScreenPrePaintData &data) override;
+     void postPaintScreen() override;
+     bool isActive() const override;
++    bool blocksDirectScanout() const override
++    {
++        return false;
++    }
+ 
+     int requestedEffectChainPosition() const override
+     {
 diff --git a/src/scene/workspacescene.cpp b/src/scene/workspacescene.cpp
-index 2c7d7a3..ef52a65 100644
+index 2c7d7a3..ba5ad42 100644
 --- a/src/scene/workspacescene.cpp
 +++ b/src/scene/workspacescene.cpp
 @@ -56,6 +56,7 @@
@@ -207,15 +876,186 @@ index 2c7d7a3..ef52a65 100644
  #include "core/output.h"
  #include "core/outputlayer.h"
  #include "core/pixelgrid.h"
-@@ -276,7 +277,7 @@ static bool isCandidate(SurfaceItem *item, const Rect &deviceRect, bool isOpaque
+@@ -82,6 +83,7 @@
+ #include <KGlobalAccel>
+ #include <KLocalizedString>
+ #include <QAction>
++#include <QMetaMethod>
+ #include <QtMath>
+ 
+ namespace KWin
+@@ -260,6 +262,25 @@ static Region mapToDevice(SceneView *view, Item *item, const RegionF &itemLocal)
+     return ret;
+ }
+ 
++static bool isFullscreenOpaqueCandidate(SurfaceItem *surfaceItem, const Rect &deviceRect, SceneView *view)
++{
++    if (!LatencyExperiment::directScanoutFirst() || !surfaceItem || !deviceRect.contains(view->deviceRect())) {
++        return false;
++    }
++    WindowItem *windowItem = nullptr;
++    for (Item *parent = surfaceItem->parentItem(); parent; parent = parent->parentItem()) {
++        if (auto *wi = qobject_cast<WindowItem *>(parent)) {
++            windowItem = wi;
++            break;
++        }
++    }
++    if (!windowItem || windowItem->surfaceItem() != surfaceItem) {
++        return false;
++    }
++    Window *const window = windowItem->window();
++    return window && window->isFullScreen() && window->isNormalWindow() && window->opacity() == 1.0;
++}
++
+ static bool isCandidate(SurfaceItem *item, const Rect &deviceRect, bool isOpaque, SceneView *view)
+ {
+     if (!item || !item->buffer() || !item->buffer()->dmabufAttributes()) {
+@@ -276,7 +297,7 @@ static bool isCandidate(SurfaceItem *item, const Rect &deviceRect, bool isOpaque
      if (!info) {
          return false;
      }
 -    return isOpaque && info->bitsPerPixel <= 32 && deviceRect.contains(view->deviceRect());
-+    return isOpaque && (LatencyExperiment::linearCursorOffload() || info->bitsPerPixel <= 32) && deviceRect.contains(view->deviceRect());
++    return isOpaque && (LatencyExperiment::linearCursorOffload() || LatencyExperiment::directScanoutFirst() || info->bitsPerPixel <= 32) && deviceRect.contains(view->deviceRect());
  }
  
  /**
--- 
-2.56.1
-
+@@ -341,7 +362,8 @@ static std::optional<bool> findOverlayCandidates(SceneView *view, Item *item, ss
+         // - not have any surface-wide opacity (for now)
+         const Region deviceOpaque = mapToDevice(view, item, item->opaque());
+         SurfaceItem *surfaceItem = dynamic_cast<SurfaceItem *>(item);
+-        const bool isOpaque = deviceOpaque.contains(deviceRect);
++        const bool fullscreenOpaque = isFullscreenOpaqueCandidate(surfaceItem, deviceRect, view);
++        const bool isOpaque = deviceOpaque.contains(deviceRect) || fullscreenOpaque;
+         if (!effected.intersects(deviceRect) && isCandidate(surfaceItem, deviceRect, isOpaque, view)) {
+             if (occupied.intersects(deviceRect) || (!corners.isEmpty() && corners.top().radius.clips(item->rect(), corners.top().box))) {
+                 if (!isOpaque) {
+@@ -373,7 +395,7 @@ static std::optional<bool> findOverlayCandidates(SceneView *view, Item *item, ss
+             }
+             needsCompositedScene = true;
+         }
+-        opaque += deviceOpaque;
++        opaque += fullscreenOpaque ? Region(deviceRect) : deviceOpaque;
+         if (opaque.contains(view->deviceRect())) {
+             return true;
+         }
+@@ -414,7 +436,10 @@ QList<Item *> WorkspaceScene::layerCandidates(ssize_t maxTotalCount) const
+     // as the highest priority item for an overlay, since its responsiveness
+     // is especially noticeable to users.
+ 
+-    if (effects->blocksDirectScanout()) {
++    const bool blockedByEffects = LatencyExperiment::directScanoutFirst()
++        ? effects->blocksDirectScanoutOnOutput(painted_screen)
++        : effects->blocksDirectScanout();
++    if (blockedByEffects) {
+         return {containerItem()};
+     }
+ 
+@@ -508,6 +533,7 @@ static double getDesiredHdrHeadroom(Item *item)
+ 
+ double WorkspaceScene::desiredHdrHeadroom() const
+ {
++    const_cast<WorkspaceScene *>(this)->ensurePhase2Prepared();
+     double maxHeadroom = 1;
+     for (const auto &item : stacking_order) {
+         if (!item->window()->frameGeometry().intersects(painted_delegate->viewport())) {
+@@ -528,6 +554,20 @@ void WorkspaceScene::frame(SceneView *delegate, OutputFrame *frame)
+     }
+ }
+ 
++void WorkspaceScene::ensurePhase2Prepared()
++{
++    if (m_phase2Prepared) {
++        return;
++    }
++    m_phase2Prepared = true;
++    createStackingOrder();
++    if (m_paintContext.mask & (PAINT_SCREEN_TRANSFORMED | PAINT_SCREEN_WITH_TRANSFORMED_WINDOWS)) {
++        preparePaintGenericScreen();
++    } else {
++        preparePaintSimpleScreen();
++    }
++}
++
+ void WorkspaceScene::prePaint(SceneView *delegate, OutputFrame *frame)
+ {
+     painted_delegate = delegate;
+@@ -536,11 +576,25 @@ void WorkspaceScene::prePaint(SceneView *delegate, OutputFrame *frame)
+     m_containerItem->prepareFrame(painted_delegate, painted_screen, painted_delegate->nextPresentationTimestamp());
+     m_overlayItem->prepareFrame(painted_delegate, painted_screen, painted_delegate->nextPresentationTimestamp());
+ 
+-    createStackingOrder();
+-
+     // preparation step
+     effects->startPaint();
+ 
++    m_paintContext.deviceDamage = Region();
++    m_paintContext.mask = 0;
++    m_paintContext.phase2Data.clear();
++    m_phase2Prepared = false;
++
++    static const QMetaMethod s_preFrameRenderSignal = QMetaMethod::fromSignal(&WorkspaceScene::preFrameRender);
++    const bool hasPreFrameListeners = isSignalConnected(s_preFrameRenderSignal);
++    if (LatencyExperiment::directScanoutFirst() && !effects->hasActiveEffects() && !hasPreFrameListeners) {
++        // Pure direct-scanout frames do not need an OpenGL context bind, stacking
++        // order rebuild, or occluded-window opaque regions; defer phase-2 prep
++        // until collectDamage()/paint() actually needs compositing.
++        return;
++    }
++
++    createStackingOrder();
++
+     ScreenPrePaintData prePaintData;
+     prePaintData.mask = 0;
+     prePaintData.screen = painted_screen;
+@@ -553,8 +607,8 @@ void WorkspaceScene::prePaint(SceneView *delegate, OutputFrame *frame)
+     effects->prePaintScreen(prePaintData);
+     m_paintContext.deviceDamage = painted_delegate->mapToDeviceCoordinatesAligned(prePaintData.paint) & painted_delegate->deviceRect();
+     m_paintContext.mask = prePaintData.mask;
+-    m_paintContext.phase2Data.clear();
+ 
++    m_phase2Prepared = true;
+     if (m_paintContext.mask & (PAINT_SCREEN_TRANSFORMED | PAINT_SCREEN_WITH_TRANSFORMED_WINDOWS)) {
+         preparePaintGenericScreen();
+     } else {
+@@ -666,6 +720,7 @@ void WorkspaceScene::preparePaintSimpleScreen()
+ 
+ Region WorkspaceScene::collectDamage()
+ {
++    ensurePhase2Prepared();
+     if (m_paintContext.mask & (PAINT_SCREEN_TRANSFORMED | PAINT_SCREEN_WITH_TRANSFORMED_WINDOWS)) {
+         resetRepaintsHelper(m_overlayItem.get(), painted_delegate);
+         m_paintContext.deviceDamage = painted_delegate->deviceRect();
+@@ -708,11 +763,13 @@ void WorkspaceScene::postPaint()
+ 
+     painted_delegate = nullptr;
+     painted_screen = nullptr;
++    m_phase2Prepared = false;
+     clearStackingOrder();
+ }
+ 
+ void WorkspaceScene::paint(const RenderTarget &renderTarget, const QPoint &deviceOffset, const Region &deviceRegion)
+ {
++    ensurePhase2Prepared();
+     RenderViewport viewport(painted_delegate->viewport(), painted_delegate->scale(), renderTarget, deviceOffset);
+     auto &renderer = m_renderers[painted_delegate->renderDevice()];
+ 
+diff --git a/src/scene/workspacescene.h b/src/scene/workspacescene.h
+index 21d56df..4803b47 100644
+--- a/src/scene/workspacescene.h
++++ b/src/scene/workspacescene.h
+@@ -116,6 +116,7 @@ private:
+     void createDndIconItem();
+     void destroyDndIconItem();
+     void updateCursor();
++    void ensurePhase2Prepared();
+ 
+     PaintContext m_paintContext;
+     std::unique_ptr<Item> m_containerItem;
+@@ -123,6 +124,7 @@ private:
+     std::unique_ptr<DragAndDropIconItem> m_dndIcon;
+     std::unique_ptr<CursorItem> m_cursorItem;
+     bool m_layerDebugging = false;
++    bool m_phase2Prepared = false;
+ };
+ 
+ } // namespace

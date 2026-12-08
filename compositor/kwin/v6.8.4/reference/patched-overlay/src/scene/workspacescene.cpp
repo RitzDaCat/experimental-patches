@@ -83,6 +83,7 @@
 #include <KGlobalAccel>
 #include <KLocalizedString>
 #include <QAction>
+#include <QMetaMethod>
 #include <QtMath>
 
 namespace KWin
@@ -261,6 +262,25 @@ static Region mapToDevice(SceneView *view, Item *item, const RegionF &itemLocal)
     return ret;
 }
 
+static bool isFullscreenOpaqueCandidate(SurfaceItem *surfaceItem, const Rect &deviceRect, SceneView *view)
+{
+    if (!LatencyExperiment::directScanoutFirst() || !surfaceItem || !deviceRect.contains(view->deviceRect())) {
+        return false;
+    }
+    WindowItem *windowItem = nullptr;
+    for (Item *parent = surfaceItem->parentItem(); parent; parent = parent->parentItem()) {
+        if (auto *wi = qobject_cast<WindowItem *>(parent)) {
+            windowItem = wi;
+            break;
+        }
+    }
+    if (!windowItem || windowItem->surfaceItem() != surfaceItem) {
+        return false;
+    }
+    Window *const window = windowItem->window();
+    return window && window->isFullScreen() && window->isNormalWindow() && window->opacity() == 1.0;
+}
+
 static bool isCandidate(SurfaceItem *item, const Rect &deviceRect, bool isOpaque, SceneView *view)
 {
     if (!item || !item->buffer() || !item->buffer()->dmabufAttributes()) {
@@ -277,7 +297,7 @@ static bool isCandidate(SurfaceItem *item, const Rect &deviceRect, bool isOpaque
     if (!info) {
         return false;
     }
-    return isOpaque && (LatencyExperiment::linearCursorOffload() || info->bitsPerPixel <= 32) && deviceRect.contains(view->deviceRect());
+    return isOpaque && (LatencyExperiment::linearCursorOffload() || LatencyExperiment::directScanoutFirst() || info->bitsPerPixel <= 32) && deviceRect.contains(view->deviceRect());
 }
 
 /**
@@ -342,7 +362,8 @@ static std::optional<bool> findOverlayCandidates(SceneView *view, Item *item, ss
         // - not have any surface-wide opacity (for now)
         const Region deviceOpaque = mapToDevice(view, item, item->opaque());
         SurfaceItem *surfaceItem = dynamic_cast<SurfaceItem *>(item);
-        const bool isOpaque = deviceOpaque.contains(deviceRect);
+        const bool fullscreenOpaque = isFullscreenOpaqueCandidate(surfaceItem, deviceRect, view);
+        const bool isOpaque = deviceOpaque.contains(deviceRect) || fullscreenOpaque;
         if (!effected.intersects(deviceRect) && isCandidate(surfaceItem, deviceRect, isOpaque, view)) {
             if (occupied.intersects(deviceRect) || (!corners.isEmpty() && corners.top().radius.clips(item->rect(), corners.top().box))) {
                 if (!isOpaque) {
@@ -374,7 +395,7 @@ static std::optional<bool> findOverlayCandidates(SceneView *view, Item *item, ss
             }
             needsCompositedScene = true;
         }
-        opaque += deviceOpaque;
+        opaque += fullscreenOpaque ? Region(deviceRect) : deviceOpaque;
         if (opaque.contains(view->deviceRect())) {
             return true;
         }
@@ -415,7 +436,10 @@ QList<Item *> WorkspaceScene::layerCandidates(ssize_t maxTotalCount) const
     // as the highest priority item for an overlay, since its responsiveness
     // is especially noticeable to users.
 
-    if (effects->blocksDirectScanout()) {
+    const bool blockedByEffects = LatencyExperiment::directScanoutFirst()
+        ? effects->blocksDirectScanoutOnOutput(painted_screen)
+        : effects->blocksDirectScanout();
+    if (blockedByEffects) {
         return {containerItem()};
     }
 
@@ -509,6 +533,7 @@ static double getDesiredHdrHeadroom(Item *item)
 
 double WorkspaceScene::desiredHdrHeadroom() const
 {
+    const_cast<WorkspaceScene *>(this)->ensurePhase2Prepared();
     double maxHeadroom = 1;
     for (const auto &item : stacking_order) {
         if (!item->window()->frameGeometry().intersects(painted_delegate->viewport())) {
@@ -529,6 +554,20 @@ void WorkspaceScene::frame(SceneView *delegate, OutputFrame *frame)
     }
 }
 
+void WorkspaceScene::ensurePhase2Prepared()
+{
+    if (m_phase2Prepared) {
+        return;
+    }
+    m_phase2Prepared = true;
+    createStackingOrder();
+    if (m_paintContext.mask & (PAINT_SCREEN_TRANSFORMED | PAINT_SCREEN_WITH_TRANSFORMED_WINDOWS)) {
+        preparePaintGenericScreen();
+    } else {
+        preparePaintSimpleScreen();
+    }
+}
+
 void WorkspaceScene::prePaint(SceneView *delegate, OutputFrame *frame)
 {
     painted_delegate = delegate;
@@ -537,10 +576,24 @@ void WorkspaceScene::prePaint(SceneView *delegate, OutputFrame *frame)
     m_containerItem->prepareFrame(painted_delegate, painted_screen, painted_delegate->nextPresentationTimestamp());
     m_overlayItem->prepareFrame(painted_delegate, painted_screen, painted_delegate->nextPresentationTimestamp());
 
-    createStackingOrder();
-
     // preparation step
     effects->startPaint();
+
+    m_paintContext.deviceDamage = Region();
+    m_paintContext.mask = 0;
+    m_paintContext.phase2Data.clear();
+    m_phase2Prepared = false;
+
+    static const QMetaMethod s_preFrameRenderSignal = QMetaMethod::fromSignal(&WorkspaceScene::preFrameRender);
+    const bool hasPreFrameListeners = isSignalConnected(s_preFrameRenderSignal);
+    if (LatencyExperiment::directScanoutFirst() && !effects->hasActiveEffects() && !hasPreFrameListeners) {
+        // Pure direct-scanout frames do not need an OpenGL context bind, stacking
+        // order rebuild, or occluded-window opaque regions; defer phase-2 prep
+        // until collectDamage()/paint() actually needs compositing.
+        return;
+    }
+
+    createStackingOrder();
 
     ScreenPrePaintData prePaintData;
     prePaintData.mask = 0;
@@ -554,8 +607,8 @@ void WorkspaceScene::prePaint(SceneView *delegate, OutputFrame *frame)
     effects->prePaintScreen(prePaintData);
     m_paintContext.deviceDamage = painted_delegate->mapToDeviceCoordinatesAligned(prePaintData.paint) & painted_delegate->deviceRect();
     m_paintContext.mask = prePaintData.mask;
-    m_paintContext.phase2Data.clear();
 
+    m_phase2Prepared = true;
     if (m_paintContext.mask & (PAINT_SCREEN_TRANSFORMED | PAINT_SCREEN_WITH_TRANSFORMED_WINDOWS)) {
         preparePaintGenericScreen();
     } else {
@@ -667,6 +720,7 @@ void WorkspaceScene::preparePaintSimpleScreen()
 
 Region WorkspaceScene::collectDamage()
 {
+    ensurePhase2Prepared();
     if (m_paintContext.mask & (PAINT_SCREEN_TRANSFORMED | PAINT_SCREEN_WITH_TRANSFORMED_WINDOWS)) {
         resetRepaintsHelper(m_overlayItem.get(), painted_delegate);
         m_paintContext.deviceDamage = painted_delegate->deviceRect();
@@ -709,11 +763,13 @@ void WorkspaceScene::postPaint()
 
     painted_delegate = nullptr;
     painted_screen = nullptr;
+    m_phase2Prepared = false;
     clearStackingOrder();
 }
 
 void WorkspaceScene::paint(const RenderTarget &renderTarget, const QPoint &deviceOffset, const Region &deviceRegion)
 {
+    ensurePhase2Prepared();
     RenderViewport viewport(painted_delegate->viewport(), painted_delegate->scale(), renderTarget, deviceOffset);
     auto &renderer = m_renderers[painted_delegate->renderDevice()];
 

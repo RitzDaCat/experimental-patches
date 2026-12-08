@@ -142,6 +142,7 @@ public:
     virtual SurfaceItem *presentedDirectScanoutItem() const;
 
     void setScanoutCandidate(SurfaceItem *item);
+    SurfaceItem *scanoutCandidate() const;
 
     DrmDevice *scanoutDevice() const;
     virtual FormatModifierMap supportedDrmFormats() const = 0;

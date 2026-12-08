@@ -74,7 +74,7 @@ revision = 35
 paths = ["scripts/sample_gpus.sh", "tests/test_gpu_sampler.py"]
 
 [feature.latencyctl]
-revision = 36
+revision = 42
 paths = [
     "bin/kwin-latencyctl",
     "install.sh",
@@ -103,7 +103,7 @@ revision = 35
 paths = ["tools/evdev_latency_probe.py", "tools/stats.py", "tests/test_evdev_probe.py"]
 
 [feature.package-versioning]
-revision = 39
+revision = 42
 # Every file:// source in PKGBUILD is hashed against its pinned sum.
 paths = [
     "PKGBUILD",

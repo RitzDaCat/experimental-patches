@@ -125,6 +125,7 @@ struct PolicySettings
     bool linearCursorOffload;
     bool tearingWithOtherPlanes;
     bool earlyBufferApply;
+    bool directScanoutFirst;
 };
 
 static PolicySettings readEnvironmentDefaults()
@@ -140,6 +141,7 @@ static PolicySettings readEnvironmentDefaults()
         .linearCursorOffload = environmentVariableIntValue("KWIN_LINEAR_CURSOR_OFFLOAD").value_or(1) == 1,
         .tearingWithOtherPlanes = environmentVariableIntValue("KWIN_TEARING_WITH_OTHER_PLANES").value_or(1) == 1,
         .earlyBufferApply = environmentVariableIntValue("KWIN_EARLY_BUFFER_APPLY").value_or(1) == 1,
+        .directScanoutFirst = environmentVariableIntValue("KWIN_DIRECT_SCANOUT_FIRST").value_or(1) == 1,
     };
 }
 
@@ -164,17 +166,19 @@ static void apply(const PolicySettings &settings)
     policy.linearCursorOffload.store(active && settings.linearCursorOffload, std::memory_order_relaxed);
     policy.tearingWithOtherPlanes.store(active && settings.tearingWithOtherPlanes, std::memory_order_relaxed);
     policy.earlyBufferApply.store(active && settings.earlyBufferApply, std::memory_order_relaxed);
+    policy.directScanoutFirst.store(active && settings.directScanoutFirst, std::memory_order_relaxed);
 
     // "I installed it and saw no difference" is the report a kernel mismatch or
     // an Enabled=false override produces, so the active policy has to be stated
     // rather than inferred. This runs on policy application only, never on a
     // frame path.
-    qCDebug(KWIN_CORE, "Latency experiment policy: active=%d (kernel gate=%d, enabled=%d), margin mode=%d, budget mode=%d, vrr coalescing=%d, margin=%dus, adaptive drm safety margin=%d, nvidia output lut=%d, linear cursor offload=%d, tearing with other planes=%d, early buffer apply=%d",
+    qCDebug(KWIN_CORE, "Latency experiment policy: active=%d (kernel gate=%d, enabled=%d), margin mode=%d, budget mode=%d, vrr coalescing=%d, margin=%dus, adaptive drm safety margin=%d, nvidia output lut=%d, linear cursor offload=%d, tearing with other planes=%d, early buffer apply=%d, direct scanout first=%d",
             active ? 1 : 0, kernelAllowed() ? 1 : 0, settings.enabled ? 1 : 0,
             LatencyExperiment::schedulerMarginMode(), LatencyExperiment::renderBudgetMode(), LatencyExperiment::vrrRepaintCoalescing() ? 1 : 0,
             policy.schedulerMarginUs.load(std::memory_order_relaxed), LatencyExperiment::adaptiveSafetyMargin() ? 1 : 0,
             LatencyExperiment::nvidiaOutputLut() ? 1 : 0, LatencyExperiment::linearCursorOffload() ? 1 : 0,
-            LatencyExperiment::tearingWithOtherPlanes() ? 1 : 0, LatencyExperiment::earlyBufferApply() ? 1 : 0);
+            LatencyExperiment::tearingWithOtherPlanes() ? 1 : 0, LatencyExperiment::earlyBufferApply() ? 1 : 0,
+            LatencyExperiment::directScanoutFirst() ? 1 : 0);
 }
 
 static void load(const KSharedConfig::Ptr &config)
@@ -192,6 +196,7 @@ static void load(const KSharedConfig::Ptr &config)
         .linearCursorOffload = group.readEntry("LinearCursorOffload", defaults.linearCursorOffload),
         .tearingWithOtherPlanes = group.readEntry("TearingWithOtherPlanes", defaults.tearingWithOtherPlanes),
         .earlyBufferApply = group.readEntry("EarlyBufferApply", defaults.earlyBufferApply),
+        .directScanoutFirst = group.readEntry("DirectScanoutFirst", defaults.directScanoutFirst),
     });
 }
 

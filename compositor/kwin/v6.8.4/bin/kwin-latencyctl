@@ -52,6 +52,7 @@ kwinrc_keys=(
     LinearCursorOffload
     TearingWithOtherPlanes
     EarlyBufferApply
+    DirectScanoutFirst
 )
 
 # Every environment variable the patch series reads. tests/test_latencyctl.py
@@ -71,6 +72,7 @@ managed_variables=(
     KWIN_LINEAR_CURSOR_OFFLOAD
     KWIN_TEARING_WITH_OTHER_PLANES
     KWIN_EARLY_BUFFER_APPLY
+    KWIN_DIRECT_SCANOUT_FIRST
     KWIN_INPUT_LATENCY_TELEMETRY
     KWIN_INPUT_LATENCY_TELEMETRY_SAMPLE_DIVISOR
     KWIN_INPUT_LATENCY_TELEMETRY_INTERVAL_MS
@@ -295,6 +297,7 @@ candidate_markers=(
     'exact|KWIN_TEARING_WITH_OTHER_PLANES|tearing with the cursor plane'
     'substring|(kernel gate=%d, enabled=%d)|the default-on policy'
     'exact|KWIN_EARLY_BUFFER_APPLY|early buffer apply'
+    'exact|KWIN_DIRECT_SCANOUT_FIRST|direct-scanout-first compositor engine'
 )
 
 # Confirm the compiled binary carries every feature the promoted revision claims.

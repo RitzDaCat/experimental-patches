@@ -26,6 +26,13 @@ For each update:
 - Update compatibility, known issues, evidence dates and license/author notices.
 - Check the whole series against fresh matching source and verify its resulting
   files. A compile, boot, daily-use claim and measured gain are distinct gates.
+- For KWin compositor changes, zero-copy direct scanout on fullscreen
+  single-surface interactive and gaming workloads is mandatory for latency
+  purposes (across SDR, FP16 HDR, and PQ HDR, with or without a visible
+  hardware cursor, and even when `nvidia_drm.color_pipeline=0` /
+  `KWIN_DRM_USE_COLOR_PIPELINE=0` is set). Do not accept shader compositing as
+  a steady-state fallback; resolve scanout blockers with a correct hardware
+  offload path while preserving color and synchronization correctness.
 
 `sched_ext` kernel sets are kept in the kernel fork
 [RitzDaCat/linux-exp](https://github.com/RitzDaCat/linux-exp) as one branch
@@ -81,7 +88,7 @@ targets match and apply, and 1 if a pin moved, a check failed, or a target
 needs porting).
 Source application checks and per-target commands are in [compatibility/](compatibility/).
 Inside `compositor/kwin/v6.8.4/`, `bash scripts/verify_reference_sources.sh`
-verifies the 9-patch series and 50-file overlay against the hash-pinned public
+verifies the 9-patch series and 78-file overlay against the hash-pinned public
 release archive (downloading it to `artifacts/sources/` if not already cached
 locally); `bin/kwin-latencyctl test` runs the full package-backed verification
 against a locally built candidate package.

@@ -16,6 +16,7 @@
 #include "core/brightnessdevice.h"
 #include "core/colortransformation.h"
 #include "core/iccprofile.h"
+#include "core/latencyexperiment.h"
 #include "core/outputconfiguration.h"
 #include "core/renderbackend.h"
 #include "core/renderloop.h"
@@ -369,6 +370,9 @@ void DrmOutput::repairPresentation()
 
 bool DrmOutput::recommendsOverlayUse() const
 {
+    if (LatencyExperiment::directScanoutFirst() && m_gpu->atomicModeSetting()) {
+        return true;
+    }
     // Two drivers are known to have issues with overlays:
     // - amdgpu on some hardware has really slow atomic tests when overlays are involved
     // - Nvidia has more severe issues
@@ -770,7 +774,11 @@ void DrmOutput::tryKmsColorOffloading(State &next)
         m_baseLayerBlendingColor = next.layerBlendingColor;
         m_appliedPostBlendPipeline = ColorPipeline{};
         m_appliedLayerBlendingColor = nullptr;
+        m_appliedMhc2Offload = false;
     });
+
+    m_mhc2CrtcTailPipeline = ColorPipeline{};
+    m_mhc2PlaneMatrix = QMatrix4x4();
 
     constexpr TransferFunction::Type blendingSpace = TransferFunction::gamma22;
     const double maxLuminance = next.colorDescription->maxHdrLuminance().value_or(next.colorDescription->referenceLuminance());
@@ -792,7 +800,11 @@ void DrmOutput::tryKmsColorOffloading(State &next)
     const auto &iccProfile = hdr ? next.hdrIccProfile : next.iccProfile;
     const ColorProfileSource profileSource = hdr ? next.hdrColorProfileSource : next.colorProfileSource;
     const bool usesICC = profileSource == ColorProfileSource::ICC && iccProfile;
-    if (next.colorPowerTradeoff == ColorPowerTradeoff::PreferAccuracy) {
+    const bool allowAccurateNvidiaOffload = LatencyExperiment::directScanoutFirst()
+        && LatencyExperiment::nvidiaOutputLut()
+        && m_gpu->drmDevice()->isNvidia()
+        && !usesICC;
+    if (next.colorPowerTradeoff == ColorPowerTradeoff::PreferAccuracy && !allowAccurateNvidiaOffload) {
         next.layerBlendingColor = encoding;
         m_pipeline->setCrtcColorPipeline(ColorPipeline{});
         m_pipeline->applyPendingChanges();
@@ -827,6 +839,30 @@ void DrmOutput::tryKmsColorOffloading(State &next)
         m_needsShadowBuffer = false;
         return;
     }
+    if (usesICC && iccProfile->hasMHC2Tag() && LatencyExperiment::directScanoutFirst() && LatencyExperiment::nvidiaOutputLut()) {
+        // On NVIDIA (no post-blend 3x3 CRTC CTM), split MHC2 into a 3x3 linear matrix
+        // applied by direct-scanout planes (NV_PLANE_BLEND_CTM) plus the 1D wire/VCGT
+        // tail on the CRTC output LUT (NV_CRTC_REGAMMA_*). Composited frames still use
+        // the shadow buffer / IccShader so cursor and desktop layers remain color-exact.
+        const auto nightLight = next.blendingColor->toOther(*encoding, RenderingIntent::AbsoluteColorimetricNoAdaptation);
+        const auto calibration = wireColor(next).fromXYZ() * iccProfile->mhc2Matrix() * encoding->containerColorimetry().toXYZ() * nightLight;
+        ColorPipeline tail(ValueRange{0, 1}, ColorspaceType::LinearRGB);
+        tail.addTransferFunction(TransferFunction(TransferFunction::linear, 0, next.blendingColor->transferFunction().maxLuminance), ColorspaceType::LinearRGB);
+        if (auto wireTF = wireTransfer(next); wireTF == TransferFunction::PerceptualQuantizer) {
+            tail.addInverseTransferFunction(TransferFunction(wireTF, 0, 10'000), ColorspaceType::NonLinearRGB);
+        } else {
+            tail.addMultiplier(1.0 / encoding->transferFunction().maxLuminance);
+            tail.addInverseTransferFunction(TransferFunction(TransferFunction::gamma22, 0, 1.0), ColorspaceType::NonLinearRGB);
+        }
+        if (iccProfile->vcgt()) {
+            tail.add1DLUT(iccProfile->vcgt(), ColorspaceType::NonLinearRGB);
+        }
+        m_pipeline->setCrtcColorPipeline(tail);
+        if (DrmPipeline::commitPipelines({m_pipeline}, m_gpu, DrmPipeline::CommitMode::Test)) {
+            m_mhc2CrtcTailPipeline = tail;
+            m_mhc2PlaneMatrix = calibration;
+        }
+    }
     if (next.colorDescription->transferFunction().type == blendingSpace && !usesICC) {
         // Allow falling back to applying night light in non-linear space.
         // This isn't technically correct, but the difference is quite small and not worth
@@ -850,26 +886,38 @@ void DrmOutput::tryKmsColorOffloading(State &next)
         || !colorPipeline.isIdentity();
 }
 
-bool DrmOutput::setPostBlendPipeline(const ColorPipeline &pipeline, const std::shared_ptr<ColorDescription> &newLayerBlendColor)
+bool DrmOutput::setPostBlendPipeline(const ColorPipeline &pipeline, const std::shared_ptr<ColorDescription> &newLayerBlendColor, bool allowPlaneMatrixOffload)
 {
     // like in tryKmsColorOffloading, and additionally only when we're doing color management
-    // on the CRTC, instead of in the shadow buffer
+    // on the CRTC, instead of in the shadow buffer (except MHC2 split offload when every
+    // visible layer is a direct-scanout plane with a per-plane 3x4 CTM)
+    const bool hasPlaneColorPipeline = m_gpu->colorPipelineSupported()
+        || std::ranges::any_of(m_pipeline->layers(), [](DrmPipelineLayer *layer) {
+               return layer->plane() && !layer->plane()->vendorColorPipelines().isEmpty();
+           });
+    const bool useMhc2Split = m_needsShadowBuffer
+        && allowPlaneMatrixOffload
+        && LatencyExperiment::directScanoutFirst()
+        && LatencyExperiment::nvidiaOutputLut()
+        && !m_mhc2CrtcTailPipeline.isIdentity();
     if (!m_pipeline->activePending()
         || !m_pipeline->gpu()->atomicModeSetting()
-        || !m_gpu->colorPipelineSupported()
+        || !hasPlaneColorPipeline
         || m_pipeline->layers().empty()
         || m_lease
-        || m_needsShadowBuffer) {
+        || (m_needsShadowBuffer && !useMhc2Split)) {
         return false;
     }
     // steady state: the same offload is already applied, don't re-test the commit every frame
-    if (pipeline == m_appliedPostBlendPipeline && newLayerBlendColor == m_appliedLayerBlendingColor) {
+    const bool sameBlendColor = newLayerBlendColor == m_appliedLayerBlendingColor
+        || (newLayerBlendColor && m_appliedLayerBlendingColor && *newLayerBlendColor == *m_appliedLayerBlendingColor);
+    if (pipeline == m_appliedPostBlendPipeline && sameBlendColor && useMhc2Split == m_appliedMhc2Offload) {
         return true;
     }
 
     // the compositor's pipeline goes newLayerBlendColor -> layerBlendingColor, so merging it
     // before the base pipeline (layerBlendingColor -> panel) yields newLayerBlendColor -> panel
-    const ColorPipeline combined = pipeline.merged(m_baseCrtcColorPipeline);
+    const ColorPipeline combined = useMhc2Split ? m_mhc2CrtcTailPipeline : pipeline.merged(m_baseCrtcColorPipeline);
     m_pipeline->setCrtcColorPipeline(combined);
     if (!DrmPipeline::commitPipelines({m_pipeline}, m_gpu, DrmPipeline::CommitMode::Test)) {
         // restore the base and let the caller fall back
@@ -885,6 +933,7 @@ bool DrmOutput::setPostBlendPipeline(const ColorPipeline &pipeline, const std::s
 
     m_appliedPostBlendPipeline = pipeline;
     m_appliedLayerBlendingColor = newLayerBlendColor;
+    m_appliedMhc2Offload = useMhc2Split;
     return true;
 }
 
@@ -902,6 +951,22 @@ void DrmOutput::resetPostBlendPipeline()
 
     m_appliedPostBlendPipeline = ColorPipeline{};
     m_appliedLayerBlendingColor = nullptr;
+    m_appliedMhc2Offload = false;
+}
+
+QMatrix4x4 DrmOutput::directScanoutPlaneMatrix() const
+{
+    return m_appliedMhc2Offload ? m_mhc2PlaneMatrix : QMatrix4x4();
+}
+
+bool DrmOutput::supportsDirectScanoutPlaneMatrixOffload() const
+{
+    return !m_mhc2CrtcTailPipeline.isIdentity();
+}
+
+bool DrmOutput::hasActiveDirectScanoutPlaneMatrixOffload() const
+{
+    return m_appliedMhc2Offload;
 }
 
 void DrmOutput::maybeScheduleRepaints(const State &next)

@@ -1,4 +1,4 @@
-From 51aab7b004c0c00d006141038375f043da96160b Mon Sep 17 00:00:00 2001
+From cf64d4b00121f2a2622df84fca0fe51c6b91743f Mon Sep 17 00:00:00 2001
 From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
 Date: Thu, 3 Dec 2026 12:15:00 -0600
 Subject: [PATCH] utils/precisetimer: clamp non-positive deadlines and skip
@@ -8,6 +8,9 @@ Clamp deadlines at or before the monotonic epoch to 1 ns so
 timerfd_settime() arms and expires immediately instead of disarming or
 hitting qFatal(). Skip redundant timerfd disarm and drain syscalls when
 the timer is already inactive.
+---
+ src/utils/precisetimer.cpp | 19 ++++++++++++++++++-
+ 1 file changed, 18 insertions(+), 1 deletion(-)
 
 diff --git a/src/utils/precisetimer.cpp b/src/utils/precisetimer.cpp
 index 7e27454..ffa9762 100644
@@ -46,6 +49,3 @@ index 7e27454..ffa9762 100644
      const itimerspec spec = {};
      if (timerfd_settime(m_timerFd.get(), 0, &spec, nullptr) != 0) {
          qCWarning(KWIN_CORE) << "Failed to disarm PreciseTimer timerfd:" << strerror(errno);
--- 
-2.56.1
-

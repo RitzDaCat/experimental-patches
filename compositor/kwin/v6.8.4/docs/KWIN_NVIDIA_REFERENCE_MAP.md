@@ -11,7 +11,7 @@ is the current one.
 
 | Component | Version | Source read |
 | --- | --- | --- |
-| KWin | 6.8.4 plus this repository's series, revision 40 | upstream `v6.8.4` (`0cfbdfe0`, incorporating `19404161`, `47f03822`, `4881e5cd`, `d645dc2d`) + consolidated patches `0001`–`0009` |
+| KWin | 6.8.4 plus this repository's series, revision 42 | upstream `v6.8.4` (`0cfbdfe0`, incorporating `19404161`, `47f03822`, `4881e5cd`, `d645dc2d`) + consolidated patches `0001`–`0009` |
 | NVIDIA | open kernel modules 620.73.04 | `/usr/src/nvidia-620.73.04` (`kernel-open/nvidia-drm`, `src/nvidia-modeset`) |
 | Kernel | 7.3.5-2-cachyos (capture baseline) | |
 | GPU | GeForce RTX 4090 | |
@@ -93,9 +93,7 @@ Facts from the source that the colorop API does not show:
   colorop offers PQ only, so sRGB or gamma 2.2 decode must go through the LUT.
   PQ 125 adds an implicit 125x to the multiplier
   (`nvidia-drm-color-pipeline.c:386-403`, `430-441`).
-- TMO is one channel. It works on intensity (I of ICtCp), so RGB data fed
-  through it loses its colour balance. This is the cause of the pink tint that
-  revision 30 removed.
+- TMO is one channel. It works on intensity (I of ICtCp) via hardware channel 1 (G), while `create_drm_tmo_surface()` enforces `r == g == b` (`nvidia-drm-crtc.c:887-898`). Raw RGB data fed through it loses its colour balance (the pink tint that revision 30 removed). Revision 42's Vendor Full ICtCp TMO pipeline (`0006`) swaps R↔G in `NV_PLANE_LMS_TO_ITP_CTM` and `NV_PLANE_ITP_TO_LMS_CTM` so `I` lands on hardware channel 1 (G) while `Ct`/`Cp` pass through untouched.
 - CSC0LUT and CSC1LUT are switched on in hardware only when the driver's own
   ICtCp mode is on or CSC01 or CSC10 is not identity
   (`src/nvidia-modeset/src/nvkms-evo3.c:700-745`, `1130-1180`). Otherwise

@@ -41,6 +41,7 @@ public:
     void disable(DrmAtomicCommit *commit) override;
 
     bool isCrtcSupported(int pipeIndex) const;
+    uint32_t possibleCrtcs() const;
     FormatModifierMap lowBandwidthFormats() const;
     FormatModifierMap formats() const;
     FormatModifierMap tearingFormats() const;
@@ -64,6 +65,9 @@ public:
 
     QList<QSize> recommendedSizes() const;
     QList<DrmColorOp *> colorPipelines() const;
+    QList<DrmAbstractColorOp *> vendorColorPipelines() const;
+    bool hasVendorColorProperties() const;
+    void bypassVendorColorPipeline(DrmAtomicCommit *commit);
 
     enum class TypeIndex : uint64_t {
         Overlay = 0,
@@ -121,6 +125,17 @@ public:
     DrmProperty zpos;
     DrmProperty colorPipeline;
     DrmProperty fbDamage;
+    DrmEnumProperty<NvidiaPlaneDegammaTransferFunction> nvidiaDegammaTf;
+    DrmProperty nvidiaDegammaLut;
+    DrmProperty nvidiaDegammaLutSize;
+    DrmProperty nvidiaDegammaMultiplier;
+    DrmProperty nvidiaLmsCtm;
+    DrmProperty nvidiaLmsToItpCtm;
+    DrmProperty nvidiaTmoLut;
+    DrmProperty nvidiaTmoLutSize;
+    DrmProperty nvidiaTmoSatCorrEnable;
+    DrmProperty nvidiaItpToLmsCtm;
+    DrmProperty nvidiaBlendCtm;
 
 private:
     std::shared_ptr<DrmFramebuffer> m_current;
@@ -136,6 +151,8 @@ private:
 
     std::vector<std::unique_ptr<DrmColorOp>> m_colorPipelineObjects;
     QList<DrmColorOp *> m_colorPipelines;
+    std::vector<std::unique_ptr<DrmAbstractColorOp>> m_vendorColorOps;
+    QList<DrmAbstractColorOp *> m_vendorColorPipelines;
 };
 
 }

@@ -1,4 +1,4 @@
-From 71e68fd4d567762ae89ba4a91543f4f29b24f3c3 Mon Sep 17 00:00:00 2001
+From 4609e813ef24798b548f48d226d1183bda66d273 Mon Sep 17 00:00:00 2001
 From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
 Date: Thu, 3 Dec 2026 12:15:00 -0600
 Subject: [PATCH] core/renderloop: add adaptive timing controllers and VRR
@@ -16,6 +16,22 @@ controllers bounded in nanoseconds relative to the output refresh period:
 - Foreground-fast VRR cadence repaint coalescing replacing the fixed
   30 Hz unrelated-damage fallback.
 - OutputFrame phase timestamps for gated bounded latency capture.
+---
+ src/backends/drm/drm_egl_layer_surface.cpp  |   4 +-
+ src/compositor.cpp                          |  11 +-
+ src/core/renderbackend.cpp                  |  69 +++
+ src/core/renderbackend.h                    |  54 ++
+ src/core/renderloop.cpp                     | 567 ++++++++++++++++++--
+ src/core/renderloop.h                       |   8 +
+ src/core/renderloop_p.h                     |  81 ++-
+ src/opengl/eglcontext.cpp                   |  26 +
+ src/opengl/eglcontext.h                     |   4 +
+ src/opengl/glrendertimequery.cpp            |  17 +-
+ src/plugins/screencast/screencaststream.cpp |   7 +-
+ src/scene/surfaceitem.cpp                   |  34 +-
+ src/utils/vsyncsource.cpp                   |  15 +
+ src/utils/vsyncsource.h                     |   1 +
+ 14 files changed, 840 insertions(+), 58 deletions(-)
 
 diff --git a/src/backends/drm/drm_egl_layer_surface.cpp b/src/backends/drm/drm_egl_layer_surface.cpp
 index 9c6bb41..fa69430 100644
@@ -1356,6 +1372,3 @@ index c95beda..6fce38f 100644
      void disarm();
  
  Q_SIGNALS:
--- 
-2.56.1
-

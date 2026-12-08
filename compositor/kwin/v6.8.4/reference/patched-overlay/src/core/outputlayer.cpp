@@ -131,6 +131,11 @@ void OutputLayer::setScanoutCandidate(SurfaceItem *item)
     m_scanoutCandidate = item;
 }
 
+SurfaceItem *OutputLayer::scanoutCandidate() const
+{
+    return m_scanoutCandidate;
+}
+
 void OutputLayer::setEnabled(bool enable)
 {
     m_enabled = enable;

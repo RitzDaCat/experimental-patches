@@ -191,6 +191,188 @@ private:
     NvidiaOutputLutConfig m_config;
 };
 
+/**
+ * The values of the NV_PLANE_DEGAMMA_TF property, in its enum order
+ */
+enum class NvidiaPlaneDegammaTransferFunction : uint64_t {
+    Linear,
+    PQ,
+    Default,
+};
+
+/**
+ * NVIDIA vendor plane degamma transfer function (NV_PLANE_DEGAMMA_TF).
+ * When set to PQ without a custom LUT, nvidia-drm populates the 512-entry
+ * VSS PQ EOTF normalized to [0, 1] (where 1.0 corresponds to 10,000 nits).
+ */
+class NvidiaVendorDegammaTfColorOp : public DrmAbstractColorOp
+{
+public:
+    explicit NvidiaVendorDegammaTfColorOp(DrmAbstractColorOp *next, DrmEnumProperty<NvidiaPlaneDegammaTransferFunction> *prop);
+
+    std::optional<Priority> colorOpPreference(const ColorOp::Operation &op) override;
+    void program(DrmAtomicCommit *commit, const std::deque<ColorOp::Operation> &operations) override;
+    void bypass(DrmAtomicCommit *commit) override;
+    std::optional<Scaling> outputScaling(const ColorOp &op) const override;
+
+private:
+    DrmEnumProperty<NvidiaPlaneDegammaTransferFunction> *const m_prop;
+};
+
+/**
+ * NVIDIA vendor plane degamma multiplier (NV_PLANE_DEGAMMA_MULTIPLIER).
+ * Unsigned S31.32 fixed point; 1.0 (1ULL << 32) is identity/bypass.
+ */
+class NvidiaVendorMultiplierColorOp : public DrmAbstractColorOp
+{
+public:
+    explicit NvidiaVendorMultiplierColorOp(DrmAbstractColorOp *next, DrmProperty *value);
+
+    std::optional<Priority> colorOpPreference(const ColorOp::Operation &op) override;
+    void program(DrmAtomicCommit *commit, const std::deque<ColorOp::Operation> &operations) override;
+    void bypass(DrmAtomicCommit *commit) override;
+    std::optional<Scaling> outputScaling(const ColorOp &op) const override;
+
+private:
+    DrmProperty *const m_value;
+};
+
+/**
+ * NVIDIA vendor plane 3x4 blend matrix (NV_PLANE_BLEND_CTM).
+ * Bypasses by setting the blob property to nullptr (0).
+ */
+class NvidiaVendorMatrix3x4ColorOp : public DrmAbstractColorOp
+{
+public:
+    enum class ChannelSwap : uint8_t {
+        None,
+        // Swap rows 0 and 1 (R <-> G) on output: maps KWin's (I, Ct, Cp) to NVDisplay's (Ct, I, Cp).
+        SwapOutputRG,
+        // Swap columns 0 and 1 (R <-> G) on input: maps NVDisplay's (Ct, I', Cp) back to (I', Ct, Cp).
+        SwapInputRG,
+    };
+
+    explicit NvidiaVendorMatrix3x4ColorOp(DrmAbstractColorOp *next, DrmProperty *prop, ChannelSwap channelSwap = ChannelSwap::None);
+
+    std::optional<Priority> colorOpPreference(const ColorOp::Operation &op) override;
+    void program(DrmAtomicCommit *commit, const std::deque<ColorOp::Operation> &operations) override;
+    void bypass(DrmAtomicCommit *commit) override;
+
+private:
+    DrmProperty *const m_prop;
+    const ChannelSwap m_channelSwap;
+};
+
+/**
+ * Forces NV_PLANE_DEGAMMA_{TF,LUT,MULTIPLIER} into bypass inside a cached
+ * matrix-only (FP Lite / FP Full) vendor plane pipeline so FP16 buffers never
+ * trigger ILUT creation and transitioning from SDR clears stale ILUT state atomically.
+ */
+class NvidiaVendorDegammaBypassOp : public DrmAbstractColorOp
+{
+public:
+    explicit NvidiaVendorDegammaBypassOp(DrmAbstractColorOp *next,
+                                         DrmEnumProperty<NvidiaPlaneDegammaTransferFunction> *tf,
+                                         DrmProperty *lut,
+                                         DrmProperty *multiplier);
+
+    std::optional<Priority> colorOpPreference(const ColorOp::Operation &op) override;
+    void program(DrmAtomicCommit *commit, const std::deque<ColorOp::Operation> &operations) override;
+    void bypass(DrmAtomicCommit *commit) override;
+
+private:
+    DrmEnumProperty<NvidiaPlaneDegammaTransferFunction> *const m_tf;
+    DrmProperty *const m_lut;
+    DrmProperty *const m_multiplier;
+};
+
+/**
+ * Forces NV_PLANE_{LMS_CTM,LMS_TO_ITP_CTM,TMO_LUT,TMO_SAT_CORR_ENABLE,ITP_TO_LMS_CTM}
+ * into bypass inside Vendor Lite / FP Lite pipelines so transitions away from
+ * tone-mapped HDR clear stale TMO state atomically.
+ */
+class NvidiaVendorTmoBypassOp : public DrmAbstractColorOp
+{
+public:
+    explicit NvidiaVendorTmoBypassOp(DrmAbstractColorOp *next,
+                                     DrmProperty *lmsCtm,
+                                     DrmProperty *lmsToItpCtm,
+                                     DrmProperty *tmoLut,
+                                     DrmProperty *tmoSatCorrEnable,
+                                     DrmProperty *itpToLmsCtm);
+
+    std::optional<Priority> colorOpPreference(const ColorOp::Operation &op) override;
+    void program(DrmAtomicCommit *commit, const std::deque<ColorOp::Operation> &operations) override;
+    void bypass(DrmAtomicCommit *commit) override;
+
+private:
+    DrmProperty *const m_lmsCtm;
+    DrmProperty *const m_lmsToItpCtm;
+    DrmProperty *const m_tmoLut;
+    DrmProperty *const m_tmoSatCorrEnable;
+    DrmProperty *const m_itpToLmsCtm;
+};
+
+/**
+ * Models NVIDIA's hardwired CSC0LUT (PQ_125_INV_EOTF) and CSC1LUT (PQ_125_EOTF)
+ * inside the ICtCp tone-mapping stage. Non-bypassable so Vendor Full pipelines
+ * only match pipelines that actually traverse the PQ ICtCp tone mapper.
+ */
+class NvidiaVendorFixedPqCurveColorOp : public DrmAbstractColorOp
+{
+public:
+    explicit NvidiaVendorFixedPqCurveColorOp(DrmAbstractColorOp *next, bool inverse);
+
+    std::optional<Priority> colorOpPreference(const ColorOp::Operation &op) override;
+    void program(DrmAtomicCommit *commit, const std::deque<ColorOp::Operation> &operations) override;
+    void bypass(DrmAtomicCommit *commit) override;
+    std::optional<Scaling> inputScaling(const ColorOp &op) const override;
+    std::optional<Scaling> outputScaling(const ColorOp &op) const override;
+
+private:
+    const bool m_inverse;
+};
+
+/**
+ * Programs NV_PLANE_TMO_LUT (1024-entry 16-bit single-channel VSS LUT where
+ * nvidia-drm requires R == G == B and hardware transforms channel G = intensity I).
+ * Accepts strictly ColorTonemapper so RGB data can never be routed through TMO.
+ */
+class NvidiaVendorTmoLutColorOp : public DrmAbstractColorOp
+{
+public:
+    explicit NvidiaVendorTmoLutColorOp(DrmAbstractColorOp *next,
+                                       DrmProperty *lut,
+                                       DrmProperty *satCorrEnable,
+                                       uint32_t maxSize);
+
+    std::optional<Priority> colorOpPreference(const ColorOp::Operation &op) override;
+    void program(DrmAtomicCommit *commit, const std::deque<ColorOp::Operation> &operations) override;
+    void bypass(DrmAtomicCommit *commit) override;
+
+private:
+    DrmProperty *const m_lut;
+    DrmProperty *const m_satCorrEnable;
+    const uint32_t m_maxSize;
+    QList<drm_color_lut> m_components;
+};
+
+/**
+ * Represents the implicit [0, 1] clamp performed by NVIDIA's head blender /
+ * output LUT after NV_PLANE_BLEND_CTM. Only accepts unit-range clamps within
+ * +-0.001 of [0, 1]; rejects any tighter clamp so color correctness is never
+ * compromised.
+ */
+class NvidiaVendorOutputClampOp : public DrmAbstractColorOp
+{
+public:
+    explicit NvidiaVendorOutputClampOp(DrmAbstractColorOp *next);
+
+    std::optional<Priority> colorOpPreference(const ColorOp::Operation &op) override;
+    void program(DrmAtomicCommit *commit, const std::deque<ColorOp::Operation> &operations) override;
+    void bypass(DrmAtomicCommit *commit) override;
+};
+
 // TODO replace with drm_color_lut_32 once we can rely on it
 struct LutComponent32
 {

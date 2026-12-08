@@ -289,6 +289,7 @@ void DrmCommitThread::submit(TimePoint workStart)
         }
         m_safetyMargin = m_baseSafetyMargin + m_additionalSafetyMargin;
     } else {
+        m_failedCommitEpoch.fetch_add(1, std::memory_order_release);
         if (s_latencyCaptureEnabled) {
             const auto telemetryEnd = std::chrono::steady_clock::now();
             writeCommitTelemetry(commitTelemetry(*commit, telemetryStart, telemetryEnd, telemetryQueueDepth), false, 0ns, telemetryEnd);
@@ -689,6 +690,11 @@ bool DrmCommitThread::pageflipsPending()
 {
     std::unique_lock lock(m_mutex);
     return !m_commits.empty() || m_committed;
+}
+
+uint64_t DrmCommitThread::failedCommitEpoch() const
+{
+    return m_failedCommitEpoch.load(std::memory_order_acquire);
 }
 
 TimePoint DrmCommitThread::estimateNextVblank(TimePoint now) const

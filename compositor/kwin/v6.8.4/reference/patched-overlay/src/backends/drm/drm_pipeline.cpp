@@ -59,21 +59,50 @@ std::expected<void, OutputError> DrmPipeline::testPresent(const std::shared_ptr<
         // the compositor will have to do a fallback for when the real present fails
         return {};
     }
-    const bool tearingCommit = tearsWithOtherPlanes() && isTearingPending() && !needsModeset() && !m_pending.needsModesetProperties && !isCrtcColorChanged();
+    const bool directScanoutFirst = LatencyExperiment::directScanoutFirst();
+    const bool steadyPresentEligible = directScanoutFirst
+        && activePending()
+        && !needsModeset()
+        && !m_pending.needsModesetProperties;
+    const uint64_t failedEpoch = m_commitThread ? m_commitThread->failedCommitEpoch() : 0;
+    const uint64_t modesetEpoch = gpu()->modesetEpoch();
+    const auto validatedState = steadyPresentEligible ? currentFullState(/*matchNonPrimaryByFormat=*/true) : std::nullopt;
+    if (validatedState
+        && m_validatedPresentState
+        && m_validatedFailedEpoch == failedEpoch
+        && m_validatedModesetEpoch == modesetEpoch
+        && !isCrtcColorChanged()
+        && !isPrimaryColorChanged()
+        && *validatedState == *m_validatedPresentState) {
+        return {};
+    }
+    if (!directScanoutFirst) {
+        m_validatedPresentState.reset();
+    }
+
+    const bool tearingCommit = tearsWithOtherPlanes() && isTearingPending() && !needsModeset() && !m_pending.needsModesetProperties && !isCrtcColorChanged() && !isPrimaryColorChanged();
     const bool nonPrimaryEnabled = std::ranges::any_of(m_pending.layers, [](DrmPipelineLayer *layer) {
         return layer->isEnabled() && layer->type() != OutputLayerType::Primary;
     });
-    const auto fullState = (tearingCommit && nonPrimaryEnabled) ? currentFullState() : std::nullopt;
+    const auto fullState = (tearingCommit && nonPrimaryEnabled) ? currentFullState(/*matchNonPrimaryByFormat=*/false) : std::nullopt;
     const bool fullStateUnchanged = fullState && m_testedFullState && *fullState == *m_testedFullState;
     if (!tearingCommit || (nonPrimaryEnabled && !fullStateUnchanged)) {
         // test the full state with all planes, to take pending commits into account
         const auto ret = DrmPipeline::commitPipelinesAtomic({this}, gpu(), CommitMode::Test, frame, {});
         if (!ret) {
             m_testedFullState.reset();
+            m_validatedPresentState.reset();
             return ret;
         }
         if (!tearingCommit) {
             m_testedFullState.reset();
+            if (validatedState) {
+                m_validatedPresentState = validatedState;
+                m_validatedFailedEpoch = failedEpoch;
+                m_validatedModesetEpoch = modesetEpoch;
+            } else {
+                m_validatedPresentState.reset();
+            }
             return ret;
         }
         m_testedFullState = fullState;
@@ -85,6 +114,7 @@ std::expected<void, OutputError> DrmPipeline::testPresent(const std::shared_ptr<
     auto ret = prepareAtomicPresentation(commit.get(), frame);
     if (!ret) {
         m_testedFullState.reset();
+        m_validatedPresentState.reset();
         return ret;
     }
     for (DrmPipelineLayer *layer : m_pending.layers) {
@@ -92,6 +122,7 @@ std::expected<void, OutputError> DrmPipeline::testPresent(const std::shared_ptr<
             ret = prepareAtomicPlane(commit.get(), layer->plane(), layer, frame);
             if (!ret) {
                 m_testedFullState.reset();
+                m_validatedPresentState.reset();
                 return ret;
             }
         }
@@ -99,16 +130,24 @@ std::expected<void, OutputError> DrmPipeline::testPresent(const std::shared_ptr<
     ret = commit->test();
     if (!ret) {
         m_testedFullState.reset();
+        m_validatedPresentState.reset();
+    } else if (validatedState) {
+        m_validatedPresentState = validatedState;
+        m_validatedFailedEpoch = failedEpoch;
+        m_validatedModesetEpoch = modesetEpoch;
+    } else {
+        m_validatedPresentState.reset();
     }
     return ret;
 }
 
-std::optional<DrmPipeline::TestedFullState> DrmPipeline::currentFullState() const
+std::optional<DrmPipeline::TestedFullState> DrmPipeline::currentFullState(bool matchNonPrimaryByFormat) const
 {
     TestedFullState state{
         .crtc = m_pending.crtc,
         .mode = m_pending.mode,
-        .vrr = m_pending.presentationMode == PresentationMode::AdaptiveAsync,
+        .presentationMode = m_pending.presentationMode,
+        .contentType = m_pending.contentType,
         .crtcColorPipeline = m_pending.crtcColorPipeline,
         .layers = {},
     };
@@ -123,10 +162,14 @@ std::optional<DrmPipeline::TestedFullState> DrmPipeline::currentFullState() cons
             if (!fb) {
                 return std::nullopt;
             }
-            if (entry.type == OutputLayerType::Primary) {
+            const bool byFormat = entry.type == OutputLayerType::Primary || matchNonPrimaryByFormat;
+            if (byFormat) {
                 if (const auto *dmabuf = fb->buffer() ? fb->buffer()->dmabufAttributes() : nullptr) {
                     entry.format = dmabuf->format;
                     entry.modifier = dmabuf->modifier;
+                    entry.bufferSize = fb->buffer()->size();
+                    entry.planeCount = dmabuf->planeCount;
+                    entry.pitch0 = dmabuf->pitch[0];
                 } else {
                     entry.fbId = fb->framebufferId();
                 }
@@ -164,6 +207,25 @@ bool DrmPipeline::isCrtcColorChanged() const
         || *m_presentedCrtcColorPipeline != m_pending.crtcColorPipeline;
 }
 
+DrmPipelineLayer *DrmPipeline::primaryLayer() const
+{
+    const auto it = std::ranges::find_if(m_pending.layers, [](DrmPipelineLayer *layer) {
+        return layer->type() == OutputLayerType::Primary;
+    });
+    return it != m_pending.layers.end() ? *it : nullptr;
+}
+
+bool DrmPipeline::isPrimaryColorChanged() const
+{
+    DrmPipelineLayer *const primary = primaryLayer();
+    if (!primary || !primary->plane()) {
+        return false;
+    }
+    return m_presentedPrimaryColorPlane != primary->plane()
+        || !m_presentedPrimaryColorPipeline.has_value()
+        || *m_presentedPrimaryColorPipeline != primary->colorPipeline();
+}
+
 std::expected<void, OutputError> DrmPipeline::present(const QList<OutputLayer *> &layersToUpdate, const std::shared_ptr<OutputFrame> &frame)
 {
     Q_ASSERT(m_pending.crtc);
@@ -174,14 +236,18 @@ std::expected<void, OutputError> DrmPipeline::present(const QList<OutputLayer *>
         partialUpdate->requestPageflipEvent(m_pending.crtc->id());
         auto ret = prepareAtomicPresentation(partialUpdate.get(), frame);
         if (!ret) {
+            m_testedFullState.reset();
+            m_validatedPresentState.reset();
             return ret;
         }
         // The kernel rejects async commits that change anything but the primary plane FB_ID
-        bool mayTear = !m_pending.needsModesetProperties && !isCrtcColorChanged();
+        bool mayTear = !m_pending.needsModesetProperties && !isCrtcColorChanged() && !isPrimaryColorChanged();
         for (const auto layer : layersToUpdate) {
             const auto pipelineLayer = static_cast<DrmPipelineLayer *>(layer);
             ret = prepareAtomicPlane(partialUpdate.get(), pipelineLayer->plane(), pipelineLayer, frame);
             if (!ret) {
+                m_testedFullState.reset();
+                m_validatedPresentState.reset();
                 return ret;
             }
             if (layer->type() != OutputLayerType::Primary) {
@@ -195,12 +261,16 @@ std::expected<void, OutputError> DrmPipeline::present(const QList<OutputLayer *>
             // if the commit doesn't contain a drm plane
             ret = prepareAtomicPlane(partialUpdate.get(), m_pending.layers.front()->plane(), m_pending.layers.front(), frame);
             if (!ret) {
+                m_testedFullState.reset();
+                m_validatedPresentState.reset();
                 return ret;
             }
         }
         if (m_pending.needsModesetProperties) {
             ret = prepareAtomicModeset(partialUpdate.get());
             if (!ret) {
+                m_testedFullState.reset();
+                m_validatedPresentState.reset();
                 return ret;
             }
         }
@@ -211,6 +281,10 @@ std::expected<void, OutputError> DrmPipeline::present(const QList<OutputLayer *>
         m_commitThread->addCommit(std::move(partialUpdate));
         m_presentedCrtcColorCrtc = m_pending.crtc;
         m_presentedCrtcColorPipeline = m_pending.crtcColorPipeline;
+        if (DrmPipelineLayer *const primary = primaryLayer(); primary && primary->plane()) {
+            m_presentedPrimaryColorPlane = primary->plane();
+            m_presentedPrimaryColorPipeline = primary->colorPipeline();
+        }
         return {};
     } else {
         return presentLegacy(layersToUpdate, frame);
@@ -289,15 +363,27 @@ std::expected<void, OutputError> DrmPipeline::commitPipelinesAtomic(const QList<
         if (!ret) {
             return ret;
         }
+        gpu->bumpModesetEpoch();
         for (const auto pipeline : pipelines) {
             pipeline->m_next.needsModeset = pipeline->m_pending.needsModeset = false;
+            pipeline->m_next.needsModesetProperties = pipeline->m_pending.needsModesetProperties = false;
             pipeline->m_testedFullState.reset();
+            pipeline->m_validatedPresentState.reset();
             if (pipeline->activePending()) {
                 pipeline->m_presentedCrtcColorCrtc = pipeline->m_pending.crtc;
                 pipeline->m_presentedCrtcColorPipeline = pipeline->m_pending.crtcColorPipeline;
+                if (DrmPipelineLayer *const primary = pipeline->primaryLayer(); primary && primary->plane()) {
+                    pipeline->m_presentedPrimaryColorPlane = primary->plane();
+                    pipeline->m_presentedPrimaryColorPipeline = primary->colorPipeline();
+                } else {
+                    pipeline->m_presentedPrimaryColorPlane = nullptr;
+                    pipeline->m_presentedPrimaryColorPipeline.reset();
+                }
             } else {
                 pipeline->m_presentedCrtcColorCrtc = nullptr;
                 pipeline->m_presentedCrtcColorPipeline.reset();
+                pipeline->m_presentedPrimaryColorPlane = nullptr;
+                pipeline->m_presentedPrimaryColorPipeline.reset();
             }
         }
         commit->pageFlipped(std::chrono::steady_clock::now().time_since_epoch());
@@ -424,22 +510,31 @@ std::expected<void, OutputError> DrmPipeline::prepareAtomicPlane(DrmAtomicCommit
     }
 
     const auto colorPipelines = plane->colorPipelines();
+    const auto vendorPipelines = plane->vendorColorPipelines();
     if (layer->colorPipeline().isIdentity()) {
         if (plane->colorPipeline.isValid()) {
             commit->addProperty(plane->colorPipeline, 0);
+        } else if (plane->hasVendorColorProperties()) {
+            plane->bypassVendorColorPipeline(commit);
         }
     } else {
         const auto it = std::ranges::find_if(colorPipelines, [&](DrmColorOp *pipeline) {
             return pipeline->colorOp()->matchPipeline(commit, layer->colorPipeline());
         });
-        if (it == colorPipelines.end()) {
-            // TODO re-allow merging with post-blending pipeline
-            return std::unexpected(OutputError{
-                .code = OutputErrorCode::ColorPipeline,
-                .message = QStringLiteral("Failed to match per-plane color pipeline"),
+        if (it != colorPipelines.end()) {
+            commit->addProperty(plane->colorPipeline, (*it)->id());
+        } else {
+            const bool vendorMatch = std::ranges::any_of(vendorPipelines, [&](DrmAbstractColorOp *pipeline) {
+                return pipeline->matchPipeline(commit, layer->colorPipeline());
             });
+            if (!vendorMatch) {
+                // TODO re-allow merging with post-blending pipeline
+                return std::unexpected(OutputError{
+                    .code = OutputErrorCode::ColorPipeline,
+                    .message = QStringLiteral("Failed to match per-plane color pipeline"),
+                });
+            }
         }
-        commit->addProperty(plane->colorPipeline, (*it)->id());
     }
 
     if (plane->colorPipeline.isValid()) {
@@ -488,7 +583,10 @@ void DrmPipeline::prepareAtomicDisable(DrmAtomicCommit *commit)
 {
     m_presentedCrtcColorCrtc = nullptr;
     m_presentedCrtcColorPipeline.reset();
+    m_presentedPrimaryColorPlane = nullptr;
+    m_presentedPrimaryColorPipeline.reset();
     m_testedFullState.reset();
+    m_validatedPresentState.reset();
     m_connector->disable(commit);
     if (m_pending.crtc) {
         m_pending.crtc->disable(commit);
@@ -640,6 +738,8 @@ std::expected<void, OutputError> DrmPipeline::presentAsync(OutputLayer *layer, s
         // test the full state, to take pending commits into account
         auto err = DrmPipeline::commitPipelinesAtomic({this}, gpu(), CommitMode::Test, nullptr, {});
         if (!err.has_value()) {
+            m_testedFullState.reset();
+            m_validatedPresentState.reset();
             return err;
         }
         // only give the actual state update to the commit thread, so that it can potentially reorder the commits
@@ -647,6 +747,8 @@ std::expected<void, OutputError> DrmPipeline::presentAsync(OutputLayer *layer, s
         partialUpdate->requestPageflipEvent(m_pending.crtc->id());
         err = prepareAtomicPlane(partialUpdate.get(), drmLayer->plane(), drmLayer, nullptr);
         if (!err.has_value()) {
+            m_testedFullState.reset();
+            m_validatedPresentState.reset();
             return err;
         }
         partialUpdate->setAllowedVrrDelay(allowedVrrDelay);
@@ -716,6 +818,8 @@ bool DrmPipeline::activePending() const
 void DrmPipeline::revertPendingChanges()
 {
     m_pending = m_next;
+    m_testedFullState.reset();
+    m_validatedPresentState.reset();
 }
 
 DrmCommitThread *DrmPipeline::commitThread() const

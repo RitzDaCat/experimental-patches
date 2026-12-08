@@ -1,5 +1,5 @@
 # Tracked verified release identity. PKGBUILD may stage a later revision, but
 # install remains pinned here until that package is built and validated.
-PROJECT_REVISION=40
+PROJECT_REVISION=42
 PACMAN_VERSION=6.8.4-1.1
 CANDIDATE_PACKAGE=kwin-6.8.4-1.1-x86_64.pkg.tar.zst
