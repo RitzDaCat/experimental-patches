@@ -263,9 +263,15 @@ bool Transaction::attachAcquireFence(TransactionEntry *entry) const
     }
     // When the acquire point has already signaled (CPU-bound or capped frames),
     // apply immediately without carrying a signaled sync_file fd through
-    // SurfaceItem, prepareDirectScanout, and DrmFramebuffer dup+poll churn.
+    // SurfaceItem, prepareDirectScanout, and DrmFramebuffer dup+poll churn, and
+    // mark it explicitly signaled so DrmFramebuffer does not fall back to
+    // DMA_BUF_IOCTL_EXPORT_SYNC_FILE.
     if (!fence.isReadable()) {
-        entry->state->acquireFence = std::move(fence);
+        entry->state->acquireFence = std::make_shared<FileDescriptor>(std::move(fence));
+        entry->state->acquireFenceSignaled = false;
+    } else {
+        entry->state->acquireFence.reset();
+        entry->state->acquireFenceSignaled = true;
     }
     return true;
 }
@@ -277,6 +283,7 @@ void Transaction::watchSyncObj(TransactionEntry *entry)
         return;
     }
 
+    entry->state->acquireFenceSignaled = true;
     if (eventFd.isReadable()) {
         return;
     }

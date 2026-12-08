@@ -14,6 +14,9 @@
 #include <QList>
 #include <QMap>
 #include <QRect>
+#include <QSet>
+#include <atomic>
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <vector>
@@ -206,7 +209,12 @@ public:
     QList<drmModeObjectPropertiesPtr> drmObjectProperties;
     QList<drmModePlaneResPtr> drmPlaneRes;
     QList<MockLease> leases;
-    uint64_t atomicTestCount = 0;
-    uint64_t atomicCommitCount = 0;
+    std::atomic<uint64_t> atomicTestCount{0};
+    std::atomic<uint64_t> atomicCommitCount{0};
+    std::atomic<uint64_t> lastCommitObjectCount{0};
+    std::atomic<uint64_t> lastCommitPropertyCount{0};
+    std::atomic<int64_t> lastCommitInFenceFd{-1};
+    std::atomic<uint64_t> lastCommitUserData{0};
+    std::atomic<bool> failNextAtomicCommit{false};
     std::mutex m_mutex;
 };

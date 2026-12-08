@@ -1,0 +1,3102 @@
+From 8d15146d72946451432031aea3fe4cba78c9d676 Mon Sep 17 00:00:00 2001
+From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 11:03:00 -0600
+Subject: [PATCH] compositor/drm: optimize direct-scanout hot path and add
+ opt-in NVIDIA IN_FENCE_FD
+
+Eliminate remaining per-frame syscalls, heap allocations, redundant DRM
+properties, and wakeup round-trips on the steady-state direct-scanout path:
+
+- RenderLoop ImmediateDispatchScope: dispatch already-due VRR-idle and
+  tearing repaints at the end of Display::dispatchEvents() and
+  DrmGpu::dispatchEvents() instead of arming an expired timerfd and
+  round-tripping through epoll_wait().
+- Steady-state delta atomic commits: once CRTC, connector, color pipelines,
+  and plane state have been committed, emit minimal FB_ID-only atomic
+  commits on unchanged direct-scanout flips, skip already-disabled unused
+  planes, and replace nested unordered_map/set/vector storage in
+  DrmAtomicCommit with inline QVarLengthArray containers.
+- Zero-churn acquire fences: pass explicit syncobj sync_file descriptors via
+  shared_ptr without F_DUPFD_CLOEXEC/close churn, preserve already-signaled
+  explicit sync state so DrmFramebuffer skips DMA_BUF_IOCTL_EXPORT_SYNC_FILE
+  and poll(), short-circuit commitsWaitForReadFence() before isReadable(),
+  skip SYNC_IOC_SET_DEADLINE on already-readable buffers, and mark
+  POLLIN-signaled sync_file buffers readable immediately after ppoll().
+- Zero-copy format checks, ColorPipeline generation IDs, cached per-layer
+  color-op matches, stationary brightness fast path, lazy fallback lists,
+  notify_one() commit thread wake, and immediate Wayland client flush after
+  frame() and pageflip event dispatch.
+- Opt-in toggle ([LatencyExperiment] NvidiaInFenceSubmit /
+  KWIN_NVIDIA_IN_FENCE_SUBMIT, default off): submit unsignaled non-cursor
+  primary sync_file fences via DRM IN_FENCE_FD on NVIDIA with automatic
+  pageflip unregister and userspace ppoll() fallback on any driver rejection.
+---
+ autotests/drm/mockDrmTest.cpp          | 349 ++++++++++++++++++++++++-
+ autotests/drm/mock_drm.cpp             |  18 +-
+ autotests/drm/mock_drm.h               |  12 +-
+ src/backends/drm/drm_buffer.cpp        |  39 +--
+ src/backends/drm/drm_buffer.h          |  13 +-
+ src/backends/drm/drm_commit.cpp        | 253 +++++++++++++++---
+ src/backends/drm/drm_commit.h          |  35 ++-
+ src/backends/drm/drm_commit_thread.cpp | 101 +++++--
+ src/backends/drm/drm_commit_thread.h   |   8 +
+ src/backends/drm/drm_egl_layer.cpp     |  53 +++-
+ src/backends/drm/drm_egl_layer.h       |   1 +
+ src/backends/drm/drm_gpu.cpp           |  16 +-
+ src/backends/drm/drm_gpu.h             |   1 +
+ src/backends/drm/drm_layer.cpp         |  25 ++
+ src/backends/drm/drm_layer.h           |  20 ++
+ src/backends/drm/drm_pipeline.cpp      | 264 ++++++++++++++++---
+ src/backends/drm/drm_pipeline.h        |  44 +++-
+ src/backends/drm/drm_plane.h           |  20 ++
+ src/compositor.cpp                     |  77 ++++--
+ src/compositor.h                       |   3 +-
+ src/core/latencyexperiment.cpp         |   8 +-
+ src/core/latencyexperiment.h           |  10 +
+ src/core/outputlayer.cpp               |  36 ++-
+ src/core/outputlayer.h                 |   8 +
+ src/core/renderloop.cpp                |  93 ++++++-
+ src/core/renderloop_p.h                |  14 +
+ src/scene/surfaceitem.cpp              |  23 +-
+ src/scene/surfaceitem.h                |   6 +-
+ src/scene/surfaceitem_wayland.cpp      |   4 +-
+ src/wayland/display.cpp                |   2 +
+ src/wayland/surface.cpp                |  17 +-
+ src/wayland/surface.h                  |   2 +
+ src/wayland/surface_p.h                |   7 +-
+ src/wayland/transaction.cpp            |  11 +-
+ 34 files changed, 1408 insertions(+), 185 deletions(-)
+
+diff --git a/autotests/drm/mockDrmTest.cpp b/autotests/drm/mockDrmTest.cpp
+index 67fa8fb..00bf70e 100644
+--- a/autotests/drm/mockDrmTest.cpp
++++ b/autotests/drm/mockDrmTest.cpp
+@@ -107,6 +107,10 @@ private Q_SLOTS:
+     void testNvidiaVendorPlaneTmoPipeline();
+     void testMultiMonitorDedicatedOverlayAssignment();
+     void testSteadyStatePresentCacheAndSourceRectEpsilon();
++    void testSteadyStateDeltaCommit();
++    void testExplicitSignaledAcquireFenceSkipsExport();
++    void testNvidiaInFenceCommitAndFallback();
++    void testImmediateBatchRenderLoopDispatch();
+     void testQueuedMergeTearing();
+     void testUnsignaledReadFenceHoldsCommit();
+     void testReadFenceWaitNeedsAtomic_data();
+@@ -1545,43 +1549,43 @@ void DrmTest::testSteadyStatePresentCacheAndSourceRectEpsilon()
+     const std::shared_ptr<OutputFrame> frame;
+ 
+     // Frame 1: cold cache -> executes TEST_ONLY once
+-    const uint64_t tests0 = mockGpu->atomicTestCount;
++    const uint64_t tests0 = mockGpu->atomicTestCount.load();
+     QVERIFY(pipeline->testPresent(frame).has_value());
+-    QCOMPARE(mockGpu->atomicTestCount, tests0 + 1);
++    QCOMPARE(mockGpu->atomicTestCount.load(), tests0 + 1);
+ 
+     // Frame 2: swap to fb2 (same format/modifier/size/stride) -> cache hit, 0 TEST_ONLY ioctls!
+     layer.setCurrentBuffer(fb2);
+     QVERIFY(pipeline->testPresent(frame).has_value());
+-    QCOMPARE(mockGpu->atomicTestCount, tests0 + 1);
++    QCOMPARE(mockGpu->atomicTestCount.load(), tests0 + 1);
+ 
+     // Frame 3: format changes to ABGR2101010 (fb3) -> cache miss, runs TEST_ONLY once
+     layer.setCurrentBuffer(fb3);
+     QVERIFY(pipeline->testPresent(frame).has_value());
+-    QCOMPARE(mockGpu->atomicTestCount, tests0 + 2);
++    QCOMPARE(mockGpu->atomicTestCount.load(), tests0 + 2);
+ 
+     // Frame 4: swap to fb4 (same new format) -> cache hit, 0 TEST_ONLY ioctls!
+     layer.setCurrentBuffer(fb4);
+     QVERIFY(pipeline->testPresent(frame).has_value());
+-    QCOMPARE(mockGpu->atomicTestCount, tests0 + 2);
++    QCOMPARE(mockGpu->atomicTestCount.load(), tests0 + 2);
+ 
+     // Frame 5: targetRect changes -> cache miss, runs TEST_ONLY once
+     layer.setTargetRect(Rect(0, 0, 1280, 720));
+     QVERIFY(pipeline->testPresent(frame).has_value());
+-    QCOMPARE(mockGpu->atomicTestCount, tests0 + 3);
++    QCOMPARE(mockGpu->atomicTestCount.load(), tests0 + 3);
+ 
+     // Frame 6: modesetEpoch bumps (e.g. another monitor reconfigured) -> cache miss!
+     gpu->bumpModesetEpoch();
+     QVERIFY(pipeline->testPresent(frame).has_value());
+-    QCOMPARE(mockGpu->atomicTestCount, tests0 + 4);
++    QCOMPARE(mockGpu->atomicTestCount.load(), tests0 + 4);
+ 
+     // Frame 7: steady state again -> cache hit
+     QVERIFY(pipeline->testPresent(frame).has_value());
+-    QCOMPARE(mockGpu->atomicTestCount, tests0 + 4);
++    QCOMPARE(mockGpu->atomicTestCount.load(), tests0 + 4);
+ 
+     // Frame 8: policy OFF -> fails closed, runs TEST_ONLY again
+     LatencyExperiment::policy.directScanoutFirst.store(false, std::memory_order_relaxed);
+     QVERIFY(pipeline->testPresent(frame).has_value());
+-    QCOMPARE(mockGpu->atomicTestCount, tests0 + 5);
++    QCOMPARE(mockGpu->atomicTestCount.load(), tests0 + 5);
+ 
+     layer.releaseBuffers();
+     fb1.reset();
+@@ -1595,6 +1599,333 @@ void DrmTest::testSteadyStatePresentCacheAndSourceRectEpsilon()
+     verifyCleanup(mockGpu.get());
+ }
+ 
++void DrmTest::testSteadyStateDeltaCommit()
++{
++    const auto mockGpu = findPrimaryDevice(1);
++    QVERIFY(mockGpu);
++    mockGpu->deviceCaps[MOCKDRM_DEVICE_CAP_ATOMIC] = 1;
++    mockGpu->connectors.push_back(std::make_shared<MockConnector>(mockGpu.get()));
++    mockGpu->planes.push_back(std::make_shared<MockPlane>(mockGpu.get(), PlaneType::Overlay, 0));
++
++    const auto session = Session::create(Session::Type::Noop);
++    const auto backend = std::make_unique<DrmBackend>(session.get());
++    TestDrmRenderBackend testRenderBackend;
++    backend->setRenderBackend(&testRenderBackend);
++    auto gpu = std::make_unique<DrmGpu>(backend.get(), mockGpu->fd, DrmDevice::open(mockGpu->devNode));
++    gpu->createLayers();
++
++    LatencyExperiment::ensureLoaded();
++    const bool previousDirectScanoutFirst = LatencyExperiment::directScanoutFirst();
++    const auto restorePolicy = qScopeGuard([previousDirectScanoutFirst]() {
++        LatencyExperiment::policy.directScanoutFirst.store(previousDirectScanoutFirst, std::memory_order_relaxed);
++    });
++    LatencyExperiment::policy.directScanoutFirst.store(true, std::memory_order_relaxed);
++
++    QVERIFY(gpu->updateOutputs());
++    QCOMPARE(gpu->drmOutputs().size(), 1);
++    DrmOutput *const output = gpu->drmOutputs().front();
++    output->renderLoop()->inhibit();
++    DrmPipeline *const pipeline = output->pipeline();
++    pipeline->setEnable(true);
++    pipeline->setActive(true);
++    QVERIFY(gpu->testPendingConfiguration().has_value());
++    pipeline->applyPendingChanges();
++    DrmPlane *const primaryPlane = pipeline->crtc()->primaryPlane();
++    QVERIFY(primaryPlane);
++    DrmPlane *overlayPlane = nullptr;
++    for (DrmPipelineLayer *layer : pipeline->layers()) {
++        if (layer->plane() && layer->plane() != primaryPlane) {
++            overlayPlane = layer->plane();
++            break;
++        }
++    }
++    QVERIFY(overlayPlane);
++
++    TestDrmLayer primaryLayer(primaryPlane);
++    TestDrmLayer overlayLayer(overlayPlane);
++    pipeline->setLayers({&primaryLayer, &overlayLayer});
++    pipeline->setCrtcColorPipeline(ColorPipeline{});
++    pipeline->setPresentationMode(PresentationMode::AdaptiveSync);
++
++    auto makeFb = [&](int w, int h, OwnedFakeBuffer &owner) -> std::shared_ptr<DrmFramebuffer> {
++        owner.reset(new FakeDmabufBuffer(w, h, DRM_FORMAT_XRGB8888, DRM_FORMAT_MOD_LINEAR, w * 4));
++        uint32_t fbId = 0;
++        if (drmModeAddFB2(mockGpu->fd, w, h, DRM_FORMAT_XRGB8888, nullptr, nullptr, nullptr, &fbId, 0) != 0) {
++            return nullptr;
++        }
++        return std::make_shared<DrmFramebuffer>(std::make_shared<DrmFramebufferData>(gpu.get(), fbId, owner.get()), owner.get(), FileDescriptor{}, /*alreadyReadable=*/true);
++    };
++
++    OwnedFakeBuffer buf1Owner, buf2Owner, buf3Owner;
++    auto fb1 = makeFb(1920, 1080, buf1Owner);
++    auto fb2 = makeFb(1920, 1080, buf2Owner);
++    auto fb3 = makeFb(1920, 1080, buf3Owner);
++    QVERIFY(fb1 && fb2 && fb3);
++
++    primaryLayer.setEnabled(true);
++    primaryLayer.setSourceRect(RectF(0, 0, 1920, 1080));
++    primaryLayer.setTargetRect(Rect(0, 0, 1920, 1080));
++    primaryLayer.setOffloadTransform(OutputTransform::Normal);
++    primaryLayer.setColor(ColorDescription::sRGB, RenderingIntent::Perceptual, ColorPipeline{});
++    primaryLayer.setCurrentBuffer(fb1);
++    overlayLayer.setEnabled(false);
++    overlayPlane->setQueuedEnabled(false);
++    pipeline->applyPendingChanges();
++
++    QVERIFY(DrmPipeline::commitPipelines({pipeline}, gpu.get(), DrmPipeline::CommitMode::CommitModeset).has_value());
++
++    LatencyExperiment::policy.directScanoutFirst.store(true, std::memory_order_relaxed);
++    auto presentAndFlip = [&](const QList<OutputLayer *> &layers, uint64_t expectedCommitCount) {
++        const auto frame = std::make_shared<OutputFrame>(output->renderLoop(), std::chrono::nanoseconds(4'166'667));
++        frame->setPresentationMode(PresentationMode::AdaptiveSync);
++        output->renderLoop()->prepareNewFrame();
++        QVERIFY(pipeline->present(layers, frame).has_value());
++        output->renderLoop()->newFramePrepared();
++        QTRY_COMPARE_WITH_TIMEOUT(mockGpu->atomicCommitCount.load(std::memory_order_acquire), expectedCommitCount, 2000);
++        DrmCommit *const committed = DrmCommit::take(mockGpu->lastCommitUserData.load(std::memory_order_relaxed));
++        QVERIFY(committed != nullptr);
++        committed->pageFlipped(std::chrono::steady_clock::now().time_since_epoch());
++    };
++
++    const uint64_t commits0 = mockGpu->atomicCommitCount.load(std::memory_order_acquire);
++
++    // Frame 1: first full commit sends full primary plane + presentation state (> 1 property)
++    presentAndFlip({&primaryLayer, &overlayLayer}, commits0 + 1);
++    QVERIFY(mockGpu->lastCommitPropertyCount.load() > 1);
++
++    // Frame 2: only primary FB_ID changed (even if already-disabled overlay is also passed) ->
++    // delta fast path sends ONLY 1 object (primary plane) and 1 property (FB_ID)!
++    primaryLayer.setCurrentBuffer(fb2);
++    presentAndFlip({&primaryLayer, &overlayLayer}, commits0 + 2);
++    QCOMPARE(mockGpu->lastCommitObjectCount.load(), uint64_t(1));
++    QCOMPARE(mockGpu->lastCommitPropertyCount.load(), uint64_t(1));
++
++    // Frame 3: targetRect changes -> must fall back to full commit (> 1 property)
++    primaryLayer.setTargetRect(Rect(0, 0, 1280, 720));
++    primaryLayer.setCurrentBuffer(fb3);
++    presentAndFlip({&primaryLayer}, commits0 + 3);
++    QVERIFY(mockGpu->lastCommitPropertyCount.load() > 1);
++
++    // Frame 4: back to steady state -> returns to 1-object / 1-property delta commit
++    primaryLayer.setCurrentBuffer(fb1);
++    presentAndFlip({&primaryLayer}, commits0 + 4);
++    QCOMPARE(mockGpu->lastCommitObjectCount.load(), uint64_t(1));
++    QCOMPARE(mockGpu->lastCommitPropertyCount.load(), uint64_t(1));
++
++    // Frame 5: modesetEpoch bumps -> forces full commit
++    gpu->bumpModesetEpoch();
++    primaryLayer.setCurrentBuffer(fb2);
++    presentAndFlip({&primaryLayer}, commits0 + 5);
++    QVERIFY(mockGpu->lastCommitPropertyCount.load() > 1);
++
++    // Frame 6: DirectScanoutFirst=false -> fails closed to stock full commit
++    LatencyExperiment::policy.directScanoutFirst.store(false, std::memory_order_relaxed);
++    primaryLayer.setCurrentBuffer(fb3);
++    presentAndFlip({&primaryLayer}, commits0 + 6);
++    QVERIFY(mockGpu->lastCommitPropertyCount.load() > 1);
++
++    primaryLayer.releaseBuffers();
++    overlayLayer.releaseBuffers();
++    fb1.reset();
++    fb2.reset();
++    fb3.reset();
++    pipeline->setLayers({});
++    pipeline->applyPendingChanges();
++    gpu->releaseBuffers();
++    gpu.reset();
++    verifyCleanup(mockGpu.get());
++}
++
++void DrmTest::testExplicitSignaledAcquireFenceSkipsExport()
++{
++    const auto mockGpu = findPrimaryDevice(1);
++    QVERIFY(mockGpu);
++    mockGpu->deviceCaps[MOCKDRM_DEVICE_CAP_ATOMIC] = 1;
++    const auto session = Session::create(Session::Type::Noop);
++    const auto backend = std::make_unique<DrmBackend>(session.get());
++    auto gpu = std::make_unique<DrmGpu>(backend.get(), mockGpu->fd, DrmDevice::open(mockGpu->devNode));
++
++    uint32_t fbId1 = 0;
++    QCOMPARE(drmModeAddFB2(mockGpu->fd, 64, 64, DRM_FORMAT_XRGB8888, nullptr, nullptr, nullptr, &fbId1, 0), 0);
++    auto signaledFb = std::make_shared<DrmFramebuffer>(std::make_shared<DrmFramebufferData>(gpu.get(), fbId1, nullptr), nullptr, std::shared_ptr<FileDescriptor>{}, /*alreadyReadable=*/true);
++    QVERIFY(signaledFb->isAlreadyReadable());
++    QVERIFY(signaledFb->isReadable());
++    QVERIFY(!signaledFb->syncFd().isValid());
++    std::vector<pollfd> fds;
++    signaledFb->addReadinessFds(fds);
++    QVERIFY(fds.empty());
++
++    // Sharing a ref-counted fence fd across two framebuffers avoids dup() churn
++    // while tracking readiness accurately.
++    auto sharedFence = std::make_shared<FileDescriptor>(eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK));
++    QVERIFY(sharedFence->isValid());
++    uint32_t fbId2 = 0;
++    QCOMPARE(drmModeAddFB2(mockGpu->fd, 64, 64, DRM_FORMAT_XRGB8888, nullptr, nullptr, nullptr, &fbId2, 0), 0);
++    auto pendingFb = std::make_shared<DrmFramebuffer>(std::make_shared<DrmFramebufferData>(gpu.get(), fbId2, nullptr), nullptr, sharedFence, /*alreadyReadable=*/false);
++    QVERIFY(!pendingFb->isAlreadyReadable());
++    QVERIFY(!pendingFb->isReadable());
++    QCOMPARE(pendingFb->syncFd().get(), sharedFence->get());
++    pendingFb->addReadinessFds(fds);
++    QCOMPARE(fds.size(), size_t(1));
++    QCOMPARE(fds.front().fd, sharedFence->get());
++
++    QCOMPARE(eventfd_write(sharedFence->get(), 1), 0);
++    QVERIFY(pendingFb->isReadable());
++    QVERIFY(pendingFb->isAlreadyReadable());
++
++    pendingFb.reset();
++    signaledFb.reset();
++    gpu.reset();
++    verifyCleanup(mockGpu.get());
++}
++
++void DrmTest::testNvidiaInFenceCommitAndFallback()
++{
++    const auto mockGpu = findPrimaryDevice(1);
++    QVERIFY(mockGpu);
++    mockGpu->name = QByteArrayLiteral("nvidia-drm");
++    mockGpu->deviceCaps[MOCKDRM_DEVICE_CAP_ATOMIC] = 1;
++    mockGpu->connectors.push_back(std::make_shared<MockConnector>(mockGpu.get()));
++    mockGpu->planes.front()->props << MockProperty(mockGpu->planes.front().get(), QStringLiteral("IN_FENCE_FD"), static_cast<uint64_t>(-1), DRM_MODE_PROP_RANGE);
++    auto cursorMockPlane = std::make_shared<MockPlane>(mockGpu.get(), PlaneType::Cursor, 0);
++    cursorMockPlane->props << MockProperty(cursorMockPlane.get(), QStringLiteral("IN_FENCE_FD"), static_cast<uint64_t>(-1), DRM_MODE_PROP_RANGE);
++    mockGpu->planes.push_back(cursorMockPlane);
++
++    const auto session = Session::create(Session::Type::Noop);
++    const auto backend = std::make_unique<DrmBackend>(session.get());
++    TestDrmRenderBackend testRenderBackend;
++    backend->setRenderBackend(&testRenderBackend);
++    auto gpu = std::make_unique<DrmGpu>(backend.get(), mockGpu->fd, DrmDevice::open(mockGpu->devNode));
++    gpu->createLayers();
++
++    LatencyExperiment::ensureLoaded();
++    const bool previousNvidiaInFence = LatencyExperiment::nvidiaInFenceSubmit();
++    const auto restorePolicy = qScopeGuard([previousNvidiaInFence]() {
++        LatencyExperiment::policy.nvidiaInFenceSubmit.store(previousNvidiaInFence, std::memory_order_relaxed);
++    });
++
++    QVERIFY(gpu->updateOutputs());
++    DrmOutput *const output = gpu->drmOutputs().front();
++    output->renderLoop()->inhibit();
++    DrmPipeline *const pipeline = output->pipeline();
++    pipeline->setEnable(true);
++    pipeline->setActive(true);
++    QVERIFY(gpu->testPendingConfiguration().has_value());
++    pipeline->applyPendingChanges();
++    DrmPlane *const primaryPlane = pipeline->crtc()->primaryPlane();
++    QVERIFY(primaryPlane && primaryPlane->inFenceFd.isValid());
++    DrmPlane *cursorPlane = nullptr;
++    for (DrmPipelineLayer *layer : pipeline->layers()) {
++        if (layer->plane() && layer->plane()->type.enumValue() == DrmPlane::TypeIndex::Cursor) {
++            cursorPlane = layer->plane();
++            break;
++        }
++    }
++    QVERIFY(cursorPlane);
++
++    TestDrmLayer primaryLayer(primaryPlane);
++    pipeline->setLayers({&primaryLayer});
++    uint32_t fbId = 0;
++    QCOMPARE(drmModeAddFB2(mockGpu->fd, 1920, 1080, DRM_FORMAT_XRGB8888, nullptr, nullptr, nullptr, &fbId, 0), 0);
++    auto initFb = std::make_shared<DrmFramebuffer>(std::make_shared<DrmFramebufferData>(gpu.get(), fbId, nullptr), nullptr, FileDescriptor{}, /*alreadyReadable=*/true);
++    primaryLayer.setEnabled(true);
++    primaryLayer.setSourceRect(RectF(0, 0, 1920, 1080));
++    primaryLayer.setTargetRect(Rect(0, 0, 1920, 1080));
++    primaryLayer.setOffloadTransform(OutputTransform::Normal);
++    primaryLayer.setColor(ColorDescription::sRGB, RenderingIntent::Perceptual, ColorPipeline{});
++    primaryLayer.setCurrentBuffer(initFb);
++    pipeline->applyPendingChanges();
++    QVERIFY(DrmPipeline::commitPipelines({pipeline}, gpu.get(), DrmPipeline::CommitMode::CommitModeset).has_value());
++
++    // Unsignaled primary buffer fence
++    auto pendingFence = std::make_shared<FileDescriptor>(eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK));
++    QVERIFY(pendingFence->isValid());
++    uint32_t fbId2 = 0;
++    QCOMPARE(drmModeAddFB2(mockGpu->fd, 1920, 1080, DRM_FORMAT_XRGB8888, nullptr, nullptr, nullptr, &fbId2, 0), 0);
++    auto pendingFb = std::make_shared<DrmFramebuffer>(std::make_shared<DrmFramebufferData>(gpu.get(), fbId2, nullptr), nullptr, pendingFence, /*alreadyReadable=*/false);
++
++    // Off by default: canSubmitWithNvidiaInFence() is false
++    LatencyExperiment::policy.nvidiaInFenceSubmit.store(false, std::memory_order_relaxed);
++    auto commit = std::make_unique<DrmAtomicCommit>(gpu.get(), pipeline);
++    commit->requestPageflipEvent(pipeline->crtc()->id());
++    commit->setPresentationMode(PresentationMode::AdaptiveSync);
++    commit->addBuffer(primaryPlane, pendingFb, nullptr);
++    QVERIFY(!commit->canSubmitWithNvidiaInFence());
++
++    // Opt-in ON: primary unsignaled fence qualifies, test() never injects IN_FENCE_FD, commit() does
++    LatencyExperiment::policy.nvidiaInFenceSubmit.store(true, std::memory_order_relaxed);
++    QVERIFY(commit->canSubmitWithNvidiaInFence());
++    commit->setUseNvidiaInFence(true);
++    QVERIFY(commit->test().has_value());
++
++    // Simulate driver rejection on first commit() -> must cleanly unregister pageflip so retry succeeds
++    mockGpu->failNextAtomicCommit.store(true, std::memory_order_release);
++    QVERIFY(!commit->commit().has_value());
++    // Retry with IN_FENCE_FD still enabled: succeeds and passes the exact fence fd
++    QVERIFY(commit->commit().has_value());
++    QCOMPARE(mockGpu->lastCommitInFenceFd.load(std::memory_order_relaxed), static_cast<int64_t>(pendingFence->get()));
++    DrmCommit *const taken = DrmCommit::take(mockGpu->lastCommitUserData.load(std::memory_order_relaxed));
++    QCOMPARE(taken, commit.get());
++
++    // Cursor plane must NEVER qualify for NVIDIA IN_FENCE_FD (nvidia-drm ignores cursor fences)
++    auto cursorCommit = std::make_unique<DrmAtomicCommit>(gpu.get(), pipeline);
++    cursorCommit->addBuffer(cursorPlane, pendingFb, nullptr);
++    QVERIFY(!cursorCommit->canSubmitWithNvidiaInFence());
++
++    cursorCommit.reset();
++    commit.reset();
++    primaryLayer.releaseBuffers();
++    pendingFb.reset();
++    initFb.reset();
++    pipeline->setLayers({});
++    pipeline->applyPendingChanges();
++    gpu->releaseBuffers();
++    gpu.reset();
++    verifyCleanup(mockGpu.get());
++}
++
++void DrmTest::testImmediateBatchRenderLoopDispatch()
++{
++    LatencyExperiment::ensureLoaded();
++    const bool previousDirectScanoutFirst = LatencyExperiment::directScanoutFirst();
++    const auto restorePolicy = qScopeGuard([previousDirectScanoutFirst]() {
++        LatencyExperiment::policy.directScanoutFirst.store(previousDirectScanoutFirst, std::memory_order_relaxed);
++    });
++
++    RenderLoop loop(nullptr);
++    loop.setRefreshRate(240000);
++    loop.setPresentationMode(PresentationMode::Async);
++    auto *priv = RenderLoopPrivate::get(&loop);
++    int dispatches = 0;
++    QObject::connect(&loop, &RenderLoop::frameRequested, &loop, [&dispatches]() {
++        ++dispatches;
++    });
++
++    // Inside ImmediateDispatchScope with DirectScanoutFirst=true and past deadline:
++    // compositeTimer is NOT armed and dispatch runs synchronously on scope exit.
++    LatencyExperiment::policy.directScanoutFirst.store(true, std::memory_order_relaxed);
++    {
++        RenderLoopPrivate::ImmediateDispatchScope scope;
++        loop.scheduleRepaint();
++        QVERIFY(!priv->isTimerActive());
++        QVERIFY(priv->immediateDispatchPending);
++        QCOMPARE(dispatches, 0);
++    }
++    QCOMPARE(dispatches, 1);
++    QVERIFY(!priv->immediateDispatchPending);
++
++    // With DirectScanoutFirst=false, fails closed to stock PreciseTimer arming.
++    LatencyExperiment::policy.directScanoutFirst.store(false, std::memory_order_relaxed);
++    {
++        RenderLoopPrivate::ImmediateDispatchScope scope;
++        loop.scheduleRepaint();
++        QVERIFY(priv->isTimerActive());
++        QVERIFY(!priv->immediateDispatchPending);
++    }
++    QCOMPARE(dispatches, 1);
++    loop.inhibit();
++}
++
+ void DrmTest::testQueuedMergeTearing()
+ {
+     // catches a queued cursor update keeping the async flag of the frame it is
+diff --git a/autotests/drm/mock_drm.cpp b/autotests/drm/mock_drm.cpp
+index 80a16b1..4644932 100644
+--- a/autotests/drm/mock_drm.cpp
++++ b/autotests/drm/mock_drm.cpp
+@@ -1047,13 +1047,18 @@ int drmModeAtomicCommit(int fd, drmModeAtomicReqPtr req, uint32_t flags, void *u
+     }
+ 
+     if (flags & DRM_MODE_ATOMIC_TEST_ONLY) {
+-        ++gpu->atomicTestCount;
++        gpu->atomicTestCount.fetch_add(1, std::memory_order_relaxed);
+     } else {
+-        ++gpu->atomicCommitCount;
++        if (gpu->failNextAtomicCommit.exchange(false, std::memory_order_acq_rel)) {
++            return -(errno = EINVAL);
++        }
+     }
++    int64_t inFenceFdSeen = -1;
++    QSet<uint32_t> uniqueObjs;
+     // apply changes to the copies
+     for (int i = 0; i < req->props.count(); i++) {
+         auto p = req->props[i];
++        uniqueObjs.insert(p.obj);
+         auto it = std::find_if(objects.constBegin(), objects.constEnd(), [p](const auto &obj) {
+             return obj->id == p.obj;
+         });
+@@ -1070,6 +1075,9 @@ int drmModeAtomicCommit(int fd, drmModeAtomicReqPtr req, uint32_t flags, void *u
+                 qWarning("Property %u in atomic request for object %u not found!", p.prop, p.obj);
+                 return -(errno = EINVAL);
+             }
++            if (prop->name == QStringLiteral("IN_FENCE_FD")) {
++                inFenceFdSeen = static_cast<int64_t>(p.value);
++            }
+             if (prop->value != p.value) {
+                 if (!(flags & DRM_MODE_ATOMIC_ALLOW_MODESET) && (prop->name == QStringLiteral("CRTC_ID") || prop->name == QStringLiteral("ACTIVE"))) {
+                     qWarning("Atomic request without DRM_MODE_ATOMIC_ALLOW_MODESET tries to do a modeset with object %u", obj->id);
+@@ -1222,6 +1230,12 @@ int drmModeAtomicCommit(int fd, drmModeAtomicReqPtr req, uint32_t flags, void *u
+             *plane = *it;
+         }
+ 
++        gpu->lastCommitObjectCount.store(static_cast<uint64_t>(uniqueObjs.size()), std::memory_order_relaxed);
++        gpu->lastCommitPropertyCount.store(static_cast<uint64_t>(req->props.count()), std::memory_order_relaxed);
++        gpu->lastCommitInFenceFd.store(inFenceFdSeen, std::memory_order_relaxed);
++        gpu->lastCommitUserData.store(reinterpret_cast<uintptr_t>(user_data), std::memory_order_relaxed);
++        gpu->atomicCommitCount.fetch_add(1, std::memory_order_release);
++
+         if (flags & DRM_MODE_PAGE_FLIP_EVENT) {
+             // Unsupported
+         }
+diff --git a/autotests/drm/mock_drm.h b/autotests/drm/mock_drm.h
+index 3bb83ad..4c63d45 100644
+--- a/autotests/drm/mock_drm.h
++++ b/autotests/drm/mock_drm.h
+@@ -14,6 +14,9 @@
+ #include <QList>
+ #include <QMap>
+ #include <QRect>
++#include <QSet>
++#include <atomic>
++#include <cstdint>
+ #include <memory>
+ #include <mutex>
+ #include <vector>
+@@ -206,7 +209,12 @@ public:
+     QList<drmModeObjectPropertiesPtr> drmObjectProperties;
+     QList<drmModePlaneResPtr> drmPlaneRes;
+     QList<MockLease> leases;
+-    uint64_t atomicTestCount = 0;
+-    uint64_t atomicCommitCount = 0;
++    std::atomic<uint64_t> atomicTestCount{0};
++    std::atomic<uint64_t> atomicCommitCount{0};
++    std::atomic<uint64_t> lastCommitObjectCount{0};
++    std::atomic<uint64_t> lastCommitPropertyCount{0};
++    std::atomic<int64_t> lastCommitInFenceFd{-1};
++    std::atomic<uint64_t> lastCommitUserData{0};
++    std::atomic<bool> failNextAtomicCommit{false};
+     std::mutex m_mutex;
+ };
+diff --git a/src/backends/drm/drm_buffer.cpp b/src/backends/drm/drm_buffer.cpp
+index 7788b4e..e3bca58 100644
+--- a/src/backends/drm/drm_buffer.cpp
++++ b/src/backends/drm/drm_buffer.cpp
+@@ -56,22 +56,27 @@ DrmFramebufferData::~DrmFramebufferData()
+     }
+ }
+ 
+-DrmFramebuffer::DrmFramebuffer(const std::shared_ptr<DrmFramebufferData> &data, GraphicsBuffer *buffer, FileDescriptor &&readFence)
++DrmFramebuffer::DrmFramebuffer(const std::shared_ptr<DrmFramebufferData> &data, GraphicsBuffer *buffer, FileDescriptor &&readFence, bool alreadyReadable)
++    : DrmFramebuffer(data, buffer, readFence.isValid() ? std::make_shared<FileDescriptor>(std::move(readFence)) : nullptr, alreadyReadable)
++{
++}
++
++DrmFramebuffer::DrmFramebuffer(const std::shared_ptr<DrmFramebufferData> &data, GraphicsBuffer *buffer, std::shared_ptr<FileDescriptor> readFence, bool alreadyReadable)
+     : m_data(data)
+     , m_bufferRef(buffer)
++    , m_syncFd(std::move(readFence))
+ {
+-    if (readabilityChecksDisabled(data->m_gpu)) {
++    if (alreadyReadable || readabilityChecksDisabled(data->m_gpu)) {
+         m_readable = true;
+     }
+-    m_syncFd = std::move(readFence);
+ #if defined(Q_OS_LINUX)
+-    if (!m_syncFd.isValid() && buffer && buffer->dmabufAttributes() && buffer->dmabufAttributes()->fd[0].isValid()) {
++    if (!m_readable && (!m_syncFd || !m_syncFd->isValid()) && buffer && buffer->dmabufAttributes() && buffer->dmabufAttributes()->fd[0].isValid()) {
+         dma_buf_export_sync_file req{
+             .flags = DMA_BUF_SYNC_READ,
+             .fd = -1,
+         };
+         if (drmIoctl(buffer->dmabufAttributes()->fd[0].get(), DMA_BUF_IOCTL_EXPORT_SYNC_FILE, &req) == 0) {
+-            m_syncFd = FileDescriptor{req.fd};
++            m_syncFd = std::make_shared<FileDescriptor>(req.fd);
+         }
+     }
+ #endif
+@@ -94,15 +99,16 @@ void DrmFramebuffer::releaseBuffer()
+ 
+ const FileDescriptor &DrmFramebuffer::syncFd() const
+ {
+-    return m_syncFd;
++    static const FileDescriptor s_empty;
++    return m_syncFd ? *m_syncFd : s_empty;
+ }
+ 
+ bool DrmFramebuffer::isReadable()
+ {
+     if (m_readable) {
+         return true;
+-    } else if (m_syncFd.isValid()) {
+-        return m_readable = m_syncFd.isReadable();
++    } else if (m_syncFd && m_syncFd->isValid()) {
++        return m_readable = m_syncFd->isReadable();
+     } else {
+         const auto *dmabuf = m_bufferRef ? m_bufferRef->dmabufAttributes() : nullptr;
+         if (!dmabuf) {
+@@ -119,16 +125,16 @@ bool DrmFramebuffer::isReadable()
+ std::optional<std::chrono::nanoseconds> DrmFramebuffer::readFenceSignalTime() const
+ {
+ #if defined(Q_OS_LINUX)
+-    if (!m_syncFd.isValid()) {
++    if (!m_syncFd || !m_syncFd->isValid()) {
+         return std::nullopt;
+     }
+     sync_file_info info{};
+-    if (drmIoctl(m_syncFd.get(), SYNC_IOC_FILE_INFO, &info) != 0 || info.status != 1 || info.num_fences == 0) {
++    if (drmIoctl(m_syncFd->get(), SYNC_IOC_FILE_INFO, &info) != 0 || info.status != 1 || info.num_fences == 0) {
+         return std::nullopt;
+     }
+     std::vector<sync_fence_info> fences(info.num_fences);
+     info.sync_fence_info = reinterpret_cast<uintptr_t>(fences.data());
+-    if (drmIoctl(m_syncFd.get(), SYNC_IOC_FILE_INFO, &info) != 0) {
++    if (drmIoctl(m_syncFd->get(), SYNC_IOC_FILE_INFO, &info) != 0) {
+         return std::nullopt;
+     }
+     // A point or dma-buf that was idle when it was exported hands out the
+@@ -147,8 +153,11 @@ std::optional<std::chrono::nanoseconds> DrmFramebuffer::readFenceSignalTime() co
+ 
+ void DrmFramebuffer::addReadinessFds(std::vector<pollfd> &fds) const
+ {
+-    if (m_syncFd.isValid()) {
+-        fds.push_back(pollfd{.fd = m_syncFd.get(), .events = POLLIN, .revents = 0});
++    if (m_readable) {
++        return;
++    }
++    if (m_syncFd && m_syncFd->isValid()) {
++        fds.push_back(pollfd{.fd = m_syncFd->get(), .events = POLLIN, .revents = 0});
+         return;
+     }
+     const auto *dmabuf = m_bufferRef ? m_bufferRef->dmabufAttributes() : nullptr;
+@@ -171,14 +180,14 @@ bool DrmFramebuffer::commitsWaitForReadFence(DrmGpu *gpu)
+ void DrmFramebuffer::setDeadline(std::chrono::steady_clock::time_point deadline)
+ {
+ #ifdef SYNC_IOC_SET_DEADLINE
+-    if (!m_syncFd.isValid()) {
++    if (m_readable || !m_syncFd || !m_syncFd->isValid()) {
+         return;
+     }
+     sync_set_deadline args{
+         .deadline_ns = uint64_t(deadline.time_since_epoch().count()),
+         .pad = 0,
+     };
+-    drmIoctl(m_syncFd.get(), SYNC_IOC_SET_DEADLINE, &args);
++    drmIoctl(m_syncFd->get(), SYNC_IOC_SET_DEADLINE, &args);
+ #endif
+ }
+ 
+diff --git a/src/backends/drm/drm_buffer.h b/src/backends/drm/drm_buffer.h
+index 622ba3a..97f640b 100644
+--- a/src/backends/drm/drm_buffer.h
++++ b/src/backends/drm/drm_buffer.h
+@@ -37,7 +37,8 @@ public:
+ class KWIN_EXPORT DrmFramebuffer
+ {
+ public:
+-    DrmFramebuffer(const std::shared_ptr<DrmFramebufferData> &data, GraphicsBuffer *buffer, FileDescriptor &&readFence);
++    DrmFramebuffer(const std::shared_ptr<DrmFramebufferData> &data, GraphicsBuffer *buffer, FileDescriptor &&readFence, bool alreadyReadable = false);
++    DrmFramebuffer(const std::shared_ptr<DrmFramebufferData> &data, GraphicsBuffer *buffer, std::shared_ptr<FileDescriptor> readFence, bool alreadyReadable = false);
+ 
+     uint32_t framebufferId() const;
+ 
+@@ -48,6 +49,14 @@ public:
+ 
+     void releaseBuffer();
+     bool isReadable();
++    bool isAlreadyReadable() const
++    {
++        return m_readable;
++    }
++    void markReadable()
++    {
++        m_readable = true;
++    }
+     /**
+      * Adds the file descriptors that poll readable once isReadable() turns
+      * true: the read fence, or the dma-buf planes when there is none.
+@@ -74,7 +83,7 @@ protected:
+     const std::shared_ptr<DrmFramebufferData> m_data;
+     GraphicsBufferRef m_bufferRef;
+     bool m_readable = false;
+-    FileDescriptor m_syncFd;
++    std::shared_ptr<FileDescriptor> m_syncFd;
+ };
+ 
+ }
+diff --git a/src/backends/drm/drm_commit.cpp b/src/backends/drm/drm_commit.cpp
+index df4e72f..b32a794 100644
+--- a/src/backends/drm/drm_commit.cpp
++++ b/src/backends/drm/drm_commit.cpp
+@@ -7,6 +7,7 @@
+     SPDX-License-Identifier: GPL-2.0-or-later
+ */
+ #include "drm_commit.h"
++#include "core/latencyexperiment.h"
+ #include "core/renderbackend.h"
+ #include "drm_blob.h"
+ #include "drm_buffer.h"
+@@ -14,13 +15,13 @@
+ #include "drm_crtc.h"
+ #include "drm_gpu.h"
+ #include "drm_object.h"
++#include "drm_plane.h"
+ #include "drm_property.h"
+ 
+ #include <QCoreApplication>
+ #include <QThread>
+ #include <algorithm>
+ #include <mutex>
+-#include <set>
+ 
+ using namespace std::chrono_literals;
+ 
+@@ -63,6 +64,16 @@ uintptr_t DrmCommit::registerPageflip()
+     return *m_id;
+ }
+ 
++void DrmCommit::unregisterPageflip()
++{
++    if (!m_id) {
++        return;
++    }
++    std::lock_guard lock(s_commitsMutex);
++    s_commits.remove(*m_id);
++    m_id.reset();
++}
++
+ DrmCommit *DrmCommit::take(uintptr_t id)
+ {
+     std::lock_guard lock(s_commitsMutex);
+@@ -102,8 +113,47 @@ std::expected<void, OutputError> DrmCommit::errnoToError()
+ 
+ DrmAtomicCommit::DrmAtomicCommit(DrmGpu *gpu, const QList<DrmPipeline *> &pipelines)
+     : DrmCommit(gpu)
+-    , m_pipelines(pipelines)
+ {
++    m_pipelines.reserve(pipelines.size());
++    for (DrmPipeline *pipeline : pipelines) {
++        m_pipelines.push_back(pipeline);
++    }
++}
++
++DrmAtomicCommit::DrmAtomicCommit(DrmGpu *gpu, DrmPipeline *pipeline)
++    : DrmCommit(gpu)
++{
++    if (pipeline) {
++        m_pipelines.push_back(pipeline);
++    }
++}
++
++void DrmAtomicCommit::setPropertyRaw(uint32_t objectId, uint32_t propId, uint64_t value)
++{
++    for (ObjectProperties &entry : m_properties) {
++        if (entry.objectId == objectId) {
++            for (auto &[existingProp, existingValue] : entry.properties) {
++                if (existingProp == propId) {
++                    existingValue = value;
++                    return;
++                }
++            }
++            entry.properties.push_back({propId, value});
++            return;
++        }
++    }
++    m_properties.push_back(ObjectProperties{
++        .objectId = objectId,
++        .properties = {{propId, value}},
++    });
++}
++
++void DrmAtomicCommit::insertModifiedPlane(DrmPlane *plane)
++{
++    auto it = std::lower_bound(m_planes.begin(), m_planes.end(), plane);
++    if (it == m_planes.end() || *it != plane) {
++        m_planes.insert(it, plane);
++    }
+ }
+ 
+ void DrmAtomicCommit::addProperty(const DrmProperty &prop, uint64_t value)
+@@ -113,25 +163,52 @@ void DrmAtomicCommit::addProperty(const DrmProperty &prop, uint64_t value)
+         return;
+     }
+     prop.checkValueInRange(value);
+-    m_properties[prop.drmObject()->id()][prop.propId()] = value;
++    setPropertyRaw(prop.drmObject()->id(), prop.propId(), value);
+ }
+ 
+ void DrmAtomicCommit::addBlob(const DrmProperty &prop, const std::shared_ptr<DrmBlob> &blob)
+ {
+     addProperty(prop, blob ? blob->blobId() : 0);
+-    m_blobs[&prop] = blob;
++    for (auto &[existingProp, existingBlob] : m_blobs) {
++        if (existingProp == &prop) {
++            existingBlob = blob;
++            return;
++        }
++    }
++    m_blobs.push_back({&prop, blob});
+ }
+ 
+ void DrmAtomicCommit::addBuffer(DrmPlane *plane, const std::shared_ptr<DrmFramebuffer> &buffer, const std::shared_ptr<OutputFrame> &frame)
+ {
+     addProperty(plane->fbId, buffer ? buffer->framebufferId() : 0);
+-    m_buffers[plane] = buffer;
+-    m_frames[plane] = frame;
+-    // commits with IN_FENCE_FD fail on old versions of the proprietary NVidia driver
++    bool foundBuffer = false;
++    for (auto &[existingPlane, existingBuffer] : m_buffers) {
++        if (existingPlane == plane) {
++            existingBuffer = buffer;
++            foundBuffer = true;
++            break;
++        }
++    }
++    if (!foundBuffer) {
++        m_buffers.push_back({plane, buffer});
++    }
++    bool foundFrame = false;
++    for (auto &[existingPlane, existingFrame] : m_frames) {
++        if (existingPlane == plane) {
++            existingFrame = frame;
++            foundFrame = true;
++            break;
++        }
++    }
++    if (!foundFrame) {
++        m_frames.push_back({plane, frame});
++    }
++    // commits with IN_FENCE_FD fail on old versions of the proprietary NVidia driver;
++    // opt-in NVIDIA IN_FENCE_FD submission injects IN_FENCE_FD transiently in doCommit().
+     if (plane->inFenceFd.isValid() && !plane->gpu()->drmDevice()->isNvidia()) {
+         addProperty(plane->inFenceFd, buffer ? buffer->syncFd().get() : -1);
+     }
+-    m_planes.emplace(plane);
++    insertModifiedPlane(plane);
+     if (frame) {
+         if (m_targetPageflipTime) {
+             m_targetPageflipTime = std::min(*m_targetPageflipTime, frame->targetPageflipTime());
+@@ -200,25 +277,53 @@ std::expected<void, OutputError> DrmAtomicCommit::commitModeset()
+ 
+ std::expected<void, OutputError> DrmAtomicCommit::doCommit(uint32_t flags)
+ {
+-    std::vector<uint32_t> objects;
+-    std::vector<uint32_t> propertyCounts;
+-    std::vector<uint32_t> propertyIds;
+-    std::vector<uint64_t> values;
++    const bool attachNvidiaInFence = m_useNvidiaInFence
++        && !(flags & (DRM_MODE_ATOMIC_TEST_ONLY | DRM_MODE_ATOMIC_ALLOW_MODESET));
++    QVarLengthArray<uint32_t, 8> objects;
++    QVarLengthArray<uint32_t, 8> propertyCounts;
++    QVarLengthArray<uint32_t, 64> propertyIds;
++    QVarLengthArray<uint64_t, 64> values;
+     objects.reserve(m_properties.size());
+     propertyCounts.reserve(m_properties.size());
+-    uint64_t totalPropertiesCount = 0;
+-    for (const auto &[object, properties] : m_properties) {
+-        objects.push_back(object);
+-        propertyCounts.push_back(properties.size());
+-        totalPropertiesCount += properties.size();
++    qsizetype totalPropertiesCount = 0;
++    for (const ObjectProperties &entry : m_properties) {
++        totalPropertiesCount += entry.properties.size();
++    }
++    if (attachNvidiaInFence) {
++        totalPropertiesCount += m_buffers.size();
+     }
+     propertyIds.reserve(totalPropertiesCount);
+     values.reserve(totalPropertiesCount);
+-    for (const auto &[object, properties] : m_properties) {
+-        for (const auto &[property, value] : properties) {
++    for (const ObjectProperties &entry : m_properties) {
++        uint32_t count = static_cast<uint32_t>(entry.properties.size());
++        bool hasInFence = false;
++        for (const auto &[property, value] : entry.properties) {
+             propertyIds.push_back(property);
+             values.push_back(value);
+         }
++        if (attachNvidiaInFence) {
++            for (const auto &[plane, buffer] : m_buffers) {
++                if (plane->id() == entry.objectId
++                    && buffer
++                    && !buffer->isAlreadyReadable()
++                    && buffer->syncFd().isValid()
++                    && plane->inFenceFd.isValid()
++                    && plane->type.enumValue() != DrmPlane::TypeIndex::Cursor) {
++                    const uint32_t fencePropId = plane->inFenceFd.propId();
++                    hasInFence = std::ranges::any_of(entry.properties, [fencePropId](const auto &prop) {
++                        return prop.first == fencePropId;
++                    });
++                    if (!hasInFence) {
++                        propertyIds.push_back(fencePropId);
++                        values.push_back(static_cast<uint64_t>(buffer->syncFd().get()));
++                        ++count;
++                    }
++                    break;
++                }
++            }
++        }
++        objects.push_back(entry.objectId);
++        propertyCounts.push_back(count);
+     }
+     drm_mode_atomic commitData{
+         .flags = flags,
+@@ -232,6 +337,9 @@ std::expected<void, OutputError> DrmAtomicCommit::doCommit(uint32_t flags)
+     };
+     const bool success = drmIoctl(m_gpu->fd(), DRM_IOCTL_MODE_ATOMIC, &commitData) == 0;
+     if (!success) {
++        if (flags & DRM_MODE_PAGE_FLIP_EVENT) {
++            unregisterPageflip();
++        }
+         return errnoToError();
+     }
+     return {};
+@@ -248,13 +356,13 @@ void DrmAtomicCommit::pageFlipped(std::chrono::nanoseconds timestamp)
+     }
+     // de-duplicate frames, so that two planes committed
+     // together don't cause problems
+-    std::set<OutputFrame *> frames;
++    QVarLengthArray<OutputFrame *, 4> frames;
+     for (const auto &[plane, frame] : m_frames) {
+-        if (frame) {
+-            frames.insert(frame.get());
++        if (frame && !frames.contains(frame.get())) {
++            frames.push_back(frame.get());
+         }
+     }
+-    for (const auto &frame : frames) {
++    for (OutputFrame *frame : frames) {
+         frame->presented(timestamp, m_mode.value_or(PresentationMode::VSync));
+     }
+     m_frames.clear();
+@@ -274,6 +382,44 @@ bool DrmAtomicCommit::areBuffersReadable() const
+     });
+ }
+ 
++bool DrmAtomicCommit::areBuffersAlreadyReadable() const
++{
++    return std::ranges::all_of(m_buffers, [](const auto &pair) {
++        const auto &[plane, buffer] = pair;
++        return !buffer || buffer->isAlreadyReadable();
++    });
++}
++
++bool DrmAtomicCommit::canSubmitWithNvidiaInFence() const
++{
++    if (!LatencyExperiment::nvidiaInFenceSubmit() || !m_gpu->drmDevice()->isNvidia() || m_buffers.isEmpty()) {
++        return false;
++    }
++    bool hasPendingFence = false;
++    for (const auto &[plane, buffer] : m_buffers) {
++        if (!buffer || buffer->isAlreadyReadable()) {
++            continue;
++        }
++        if (plane->type.enumValue() == DrmPlane::TypeIndex::Cursor
++            || !plane->inFenceFd.isValid()
++            || !buffer->syncFd().isValid()) {
++            return false;
++        }
++        hasPendingFence = true;
++    }
++    return hasPendingFence;
++}
++
++void DrmAtomicCommit::setUseNvidiaInFence(bool use)
++{
++    m_useNvidiaInFence = use;
++}
++
++bool DrmAtomicCommit::useNvidiaInFence() const
++{
++    return m_useNvidiaInFence;
++}
++
+ void DrmAtomicCommit::addUnreadableBuffers(std::vector<std::shared_ptr<DrmFramebuffer>> &buffers) const
+ {
+     for (const auto &[plane, buffer] : m_buffers) {
+@@ -308,26 +454,62 @@ std::optional<bool> DrmAtomicCommit::isVrr() const
+     return m_vrr;
+ }
+ 
+-const std::unordered_set<DrmPlane *> &DrmAtomicCommit::modifiedPlanes() const
++const QVarLengthArray<DrmPlane *, 4> &DrmAtomicCommit::modifiedPlanes() const
+ {
+     return m_planes;
+ }
+ 
+ void DrmAtomicCommit::merge(DrmAtomicCommit *onTop)
+ {
+-    for (const auto &[obj, properties] : onTop->m_properties) {
+-        auto &ownProperties = m_properties[obj];
+-        for (const auto &[prop, value] : properties) {
+-            ownProperties[prop] = value;
++    for (const ObjectProperties &entry : onTop->m_properties) {
++        for (const auto &[prop, value] : entry.properties) {
++            setPropertyRaw(entry.objectId, prop, value);
+         }
+     }
+     for (const auto &[plane, buffer] : onTop->m_buffers) {
+-        m_buffers[plane] = buffer;
+-        m_frames[plane] = onTop->m_frames[plane];
+-        m_planes.emplace(plane);
++        bool foundBuffer = false;
++        for (auto &[existingPlane, existingBuffer] : m_buffers) {
++            if (existingPlane == plane) {
++                existingBuffer = buffer;
++                foundBuffer = true;
++                break;
++            }
++        }
++        if (!foundBuffer) {
++            m_buffers.push_back({plane, buffer});
++        }
++        std::shared_ptr<OutputFrame> topFrame;
++        for (const auto &[framePlane, frame] : onTop->m_frames) {
++            if (framePlane == plane) {
++                topFrame = frame;
++                break;
++            }
++        }
++        bool foundFrame = false;
++        for (auto &[existingPlane, existingFrame] : m_frames) {
++            if (existingPlane == plane) {
++                existingFrame = topFrame;
++                foundFrame = true;
++                break;
++            }
++        }
++        if (!foundFrame) {
++            m_frames.push_back({plane, topFrame});
++        }
++        insertModifiedPlane(plane);
+     }
+     for (const auto &[prop, blob] : onTop->m_blobs) {
+-        m_blobs[prop] = blob;
++        bool foundBlob = false;
++        for (auto &[existingProp, existingBlob] : m_blobs) {
++            if (existingProp == prop) {
++                existingBlob = blob;
++                foundBlob = true;
++                break;
++            }
++        }
++        if (!foundBlob) {
++            m_blobs.push_back({prop, blob});
++        }
+     }
+     if (onTop->m_vrr) {
+         m_vrr = onTop->m_vrr;
+@@ -382,9 +564,14 @@ std::optional<std::chrono::steady_clock::time_point> DrmAtomicCommit::earliestRe
+     return *m_targetPageflipTime - slop;
+ }
+ 
++bool DrmAtomicCommit::isTargetTimeReached(std::chrono::steady_clock::time_point pageflipTarget, std::chrono::nanoseconds slop) const
++{
++    return !m_targetPageflipTime || pageflipTarget + slop >= *m_targetPageflipTime;
++}
++
+ bool DrmAtomicCommit::isReadyFor(std::chrono::steady_clock::time_point pageflipTarget, std::chrono::nanoseconds slop) const
+ {
+-    return (!m_targetPageflipTime || pageflipTarget + slop >= *m_targetPageflipTime) && areBuffersReadable();
++    return isTargetTimeReached(pageflipTarget, slop) && areBuffersReadable();
+ }
+ 
+ bool DrmAtomicCommit::isTearing() const
+diff --git a/src/backends/drm/drm_commit.h b/src/backends/drm/drm_commit.h
+index bb2bfcc..b13ab43 100644
+--- a/src/backends/drm/drm_commit.h
++++ b/src/backends/drm/drm_commit.h
+@@ -13,9 +13,10 @@
+ #include <xf86drmMode.h>
+ 
+ #include <QHash>
++#include <QVarLengthArray>
+ #include <chrono>
+-#include <unordered_map>
+-#include <unordered_set>
++#include <utility>
++#include <vector>
+ 
+ #include "core/backendoutput.h"
+ #include "core/renderloop.h"
+@@ -54,6 +55,7 @@ protected:
+     DrmCommit(const DrmCommit &other);
+ 
+     uintptr_t registerPageflip();
++    void unregisterPageflip();
+ 
+     DrmGpu *const m_gpu;
+     bool m_defunct = false;
+@@ -66,6 +68,7 @@ class DrmAtomicCommit : public DrmCommit
+ {
+ public:
+     explicit DrmAtomicCommit(DrmGpu *gpu, const QList<DrmPipeline *> &pipelines = {});
++    explicit DrmAtomicCommit(DrmGpu *gpu, DrmPipeline *pipeline);
+     explicit DrmAtomicCommit(const DrmAtomicCommit &copy) = default;
+ 
+     void addProperty(const DrmProperty &prop, uint64_t value);
+@@ -97,6 +100,10 @@ public:
+     void pageFlipped(std::chrono::nanoseconds timestamp) override;
+ 
+     bool areBuffersReadable() const;
++    bool areBuffersAlreadyReadable() const;
++    bool canSubmitWithNvidiaInFence() const;
++    void setUseNvidiaInFence(bool use);
++    bool useNvidiaInFence() const;
+     /**
+      * Adds the buffers that aren't readable yet, so the caller can wait for
+      * them while it holds a reference.
+@@ -108,7 +115,7 @@ public:
+      */
+     std::optional<std::chrono::nanoseconds> buffersReadyTime() const;
+     std::optional<bool> isVrr() const;
+-    const std::unordered_set<DrmPlane *> &modifiedPlanes() const;
++    const QVarLengthArray<DrmPlane *, 4> &modifiedPlanes() const;
+ 
+     void merge(DrmAtomicCommit *onTop);
+     /**
+@@ -129,6 +136,7 @@ public:
+      * for this commit's own target time.
+      */
+     std::optional<std::chrono::steady_clock::time_point> earliestReadyTarget(std::chrono::nanoseconds slop = s_defaultPageflipSlop) const;
++    bool isTargetTimeReached(std::chrono::steady_clock::time_point pageflipTarget, std::chrono::nanoseconds slop = s_defaultPageflipSlop) const;
+     bool isReadyFor(std::chrono::steady_clock::time_point pageflipTarget, std::chrono::nanoseconds slop = s_defaultPageflipSlop) const;
+     bool isTearing() const;
+ 
+@@ -139,18 +147,27 @@ public:
+     void requestPageflipEvent(uint32_t crtcId);
+ 
+ private:
++    struct ObjectProperties
++    {
++        uint32_t objectId = 0;
++        QVarLengthArray<std::pair<uint32_t, uint64_t>, 16> properties;
++    };
++
++    void setPropertyRaw(uint32_t objectId, uint32_t propId, uint64_t value);
++    void insertModifiedPlane(DrmPlane *plane);
+     std::expected<void, OutputError> doCommit(uint32_t flags);
+ 
+-    const QList<DrmPipeline *> m_pipelines;
++    QVarLengthArray<DrmPipeline *, 2> m_pipelines;
+     std::optional<std::chrono::steady_clock::time_point> m_targetPageflipTime;
+     std::optional<std::chrono::nanoseconds> m_allowedVrrDelay;
+-    std::unordered_map<const DrmProperty *, std::shared_ptr<DrmBlob>> m_blobs;
+-    std::unordered_map<DrmPlane *, std::shared_ptr<DrmFramebuffer>> m_buffers;
+-    std::unordered_map<DrmPlane *, std::shared_ptr<OutputFrame>> m_frames;
+-    std::unordered_set<DrmPlane *> m_planes;
++    QVarLengthArray<std::pair<const DrmProperty *, std::shared_ptr<DrmBlob>>, 8> m_blobs;
++    QVarLengthArray<std::pair<DrmPlane *, std::shared_ptr<DrmFramebuffer>>, 4> m_buffers;
++    QVarLengthArray<std::pair<DrmPlane *, std::shared_ptr<OutputFrame>>, 4> m_frames;
++    QVarLengthArray<DrmPlane *, 4> m_planes;
+     std::optional<bool> m_vrr;
+-    std::unordered_map<uint32_t /* object */, std::unordered_map<uint32_t /* property */, uint64_t /* value */>> m_properties;
++    QVarLengthArray<ObjectProperties, 4> m_properties;
+     bool m_modeset = false;
++    bool m_useNvidiaInFence = false;
+     std::optional<uint32_t> m_crtc;
+     std::optional<PresentationMode> m_mode;
+ };
+diff --git a/src/backends/drm/drm_commit_thread.cpp b/src/backends/drm/drm_commit_thread.cpp
+index ccb28b2..fd6b524 100644
+--- a/src/backends/drm/drm_commit_thread.cpp
++++ b/src/backends/drm/drm_commit_thread.cpp
+@@ -111,20 +111,35 @@ DrmCommitThread::DrmCommitThread(DrmGpu *gpu, const QString &name)
+             }
+             optimizeCommits(m_targetPageflipTime);
+             const auto slop = pageflipSlop();
+-            if (!m_commits.front()->isReadyFor(m_targetPageflipTime, slop)) {
+-                // no commit is ready yet, reschedule
+-                if (s_latencyCaptureEnabled) {
+-                    m_readinessRetries++;
+-                }
+-                if (m_vrr || m_tearing || m_commits.front()->isTearing()) {
+-                    if (LatencyExperiment::earlyBufferApply()) {
+-                        const auto waitResult = waitForBuffers(lock);
+-                        if (waitResult == BufferWaitResult::Ready) {
+-                            m_targetPageflipTime = std::max(m_targetPageflipTime, std::chrono::steady_clock::now());
+-                        } else if (waitResult == BufferWaitResult::NoUnreadableBuffers && !m_commits.empty()) {
+-                            const auto readyTarget = m_commits.front()->earliestReadyTarget(slop);
+-                            if (readyTarget && *readyTarget > m_targetPageflipTime) {
+-                                m_targetPageflipTime = *readyTarget;
++            const bool isVrrOrTearing = m_vrr || m_tearing || m_commits.front()->isTearing();
++            const bool frontReady = m_commits.front()->isReadyFor(m_targetPageflipTime, slop);
++            if (!frontReady) {
++                const bool inFenceAllowed = isVrrOrTearing
++                    && m_commits.size() == 1
++                    && !m_commits.front()->allowedVrrDelay()
++                    && !m_nvidiaInFenceRejected
++                    && !(m_commits.front()->isTearing() && m_nvidiaInFenceAsyncRejected)
++                    && m_commits.front()->isTargetTimeReached(m_targetPageflipTime, slop)
++                    && m_commits.front()->canSubmitWithNvidiaInFence();
++                if (inFenceAllowed) {
++                    m_commits.front()->setUseNvidiaInFence(true);
++                } else {
++                    // no commit is ready yet, reschedule
++                    if (s_latencyCaptureEnabled) {
++                        m_readinessRetries++;
++                    }
++                    if (isVrrOrTearing) {
++                        if (LatencyExperiment::earlyBufferApply()) {
++                            const auto waitResult = waitForBuffers(lock);
++                            if (waitResult == BufferWaitResult::Ready) {
++                                m_targetPageflipTime = std::max(m_targetPageflipTime, std::chrono::steady_clock::now());
++                            } else if (waitResult == BufferWaitResult::NoUnreadableBuffers && !m_commits.empty()) {
++                                const auto readyTarget = m_commits.front()->earliestReadyTarget(slop);
++                                if (readyTarget && *readyTarget > m_targetPageflipTime) {
++                                    m_targetPageflipTime = *readyTarget;
++                                } else {
++                                    m_targetPageflipTime += 50us;
++                                }
+                             } else {
+                                 m_targetPageflipTime += 50us;
+                             }
+@@ -132,12 +147,10 @@ DrmCommitThread::DrmCommitThread(DrmGpu *gpu, const QString &name)
+                             m_targetPageflipTime += 50us;
+                         }
+                     } else {
+-                        m_targetPageflipTime += 50us;
++                        m_targetPageflipTime += m_minVblankInterval;
+                     }
+-                } else {
+-                    m_targetPageflipTime += m_minVblankInterval;
++                    continue;
+                 }
+-                continue;
+             }
+             if (m_commits.front()->allowedVrrDelay() && m_vrr) {
+                 // wait for a higher priority commit to be in, or the timeout to be hit
+@@ -289,6 +302,22 @@ void DrmCommitThread::submit(TimePoint workStart)
+         }
+         m_safetyMargin = m_baseSafetyMargin + m_additionalSafetyMargin;
+     } else {
++        if (commit->useNvidiaInFence()) {
++            const bool wasTearingCommit = commit->isTearing();
++            commit->setUseNvidiaInFence(false);
++            if (success.error().code != OutputErrorCode::InvalidApiUsage) {
++                if (wasTearingCommit) {
++                    m_nvidiaInFenceAsyncRejected = true;
++                } else {
++                    m_nvidiaInFenceRejected = true;
++                }
++                qCWarning(KWIN_DRM, "NVIDIA IN_FENCE_FD atomic commit rejected (%s); falling back to userspace fence wait",
++                          qPrintable(success.error().message));
++            }
++            // Keep the commit queued so the main loop waits on its fence and
++            // submits cleanly without dropping this frame.
++            return;
++        }
+         m_failedCommitEpoch.fetch_add(1, std::memory_order_release);
+         if (s_latencyCaptureEnabled) {
+             const auto telemetryEnd = std::chrono::steady_clock::now();
+@@ -469,8 +498,10 @@ void DrmCommitThread::addCommit(std::unique_ptr<DrmAtomicCommit> &&commit)
+         newTarget = estimateNextVblank(now);
+     }
+     m_targetPageflipTime = std::max(m_targetPageflipTime, newTarget);
+-    m_commits.back()->setDeadline(m_targetPageflipTime - m_safetyMargin);
+-    m_commitPending.notify_all();
++    if (!m_commits.back()->areBuffersAlreadyReadable()) {
++        m_commits.back()->setDeadline(m_targetPageflipTime - m_safetyMargin);
++    }
++    m_commitPending.notify_one();
+     wakeBufferWait();
+ }
+ 
+@@ -501,12 +532,22 @@ DrmCommitThread::BufferWaitResult DrmCommitThread::waitForBuffers(std::unique_lo
+         return BufferWaitResult::NoUnreadableBuffers;
+     }
+     m_waitFds.clear();
++    m_waitBufferSpans.clear();
+     m_waitFds.push_back(pollfd{.fd = m_bufferWaitWake.get(), .events = POLLIN, .revents = 0});
+     for (const auto &buffer : m_waitBuffers) {
++        const size_t firstIdx = m_waitFds.size();
+         buffer->addReadinessFds(m_waitFds);
++        m_waitBufferSpans.push_back(WaitBufferSpan{
++            .firstFdIndex = firstIdx,
++            .fdCount = m_waitFds.size() - firstIdx,
++        });
+     }
+     if (m_waitFds.size() == 1) {
++        for (const auto &buffer : m_waitBuffers) {
++            buffer->markReadable();
++        }
+         m_waitBuffers.clear();
++        m_waitBufferSpans.clear();
+         return BufferWaitResult::Ready;
+     }
+     timespec timeout{};
+@@ -521,8 +562,9 @@ DrmCommitThread::BufferWaitResult DrmCommitThread::waitForBuffers(std::unique_lo
+     const int pollError = errno;
+     lock.lock();
+     m_waitingForBuffers = false;
+-    m_waitBuffers.clear();
+     if (ready < 0 && pollError != EINTR) {
++        m_waitBuffers.clear();
++        m_waitBufferSpans.clear();
+         qCWarning(KWIN_DRM, "Waiting for buffers failed: %s", strerror(pollError));
+         return BufferWaitResult::Failed;
+     }
+@@ -533,10 +575,27 @@ DrmCommitThread::BufferWaitResult DrmCommitThread::waitForBuffers(std::unique_lo
+     for (size_t i = 1; i < m_waitFds.size(); ++i) {
+         const short revents = m_waitFds[i].revents;
+         if ((revents & (POLLERR | POLLHUP | POLLNVAL)) && !(revents & POLLIN)) {
++            m_waitBuffers.clear();
++            m_waitBufferSpans.clear();
+             qCWarning(KWIN_DRM, "Buffer readiness fd reported error revents=0x%x; falling back to timed retry", revents);
+             return BufferWaitResult::Failed;
+         }
+     }
++    // A sync_file fd is monotonic once signaled: mark any buffer whose wait fds
++    // all reported POLLIN readable so the immediately following isReadyFor()
++    // skips redundant poll() syscalls.
++    for (size_t b = 0; b < m_waitBuffers.size(); ++b) {
++        const auto &span = m_waitBufferSpans[b];
++        if (span.fdCount == 0) {
++            m_waitBuffers[b]->markReadable();
++            continue;
++        }
++        if (m_waitBuffers[b]->syncFd().isValid() && span.fdCount == 1 && (m_waitFds[span.firstFdIndex].revents & POLLIN)) {
++            m_waitBuffers[b]->markReadable();
++        }
++    }
++    m_waitBuffers.clear();
++    m_waitBufferSpans.clear();
+     return BufferWaitResult::Ready;
+ }
+ 
+diff --git a/src/backends/drm/drm_commit_thread.h b/src/backends/drm/drm_commit_thread.h
+index 8f0e024..a98d7b2 100644
+--- a/src/backends/drm/drm_commit_thread.h
++++ b/src/backends/drm/drm_commit_thread.h
+@@ -109,6 +109,12 @@ private:
+     uint64_t m_commitGeneration = 0;
+     // reused by waitForBuffers(), so the wait doesn't allocate every frame
+     std::vector<std::shared_ptr<DrmFramebuffer>> m_waitBuffers;
++    struct WaitBufferSpan
++    {
++        size_t firstFdIndex = 0;
++        size_t fdCount = 0;
++    };
++    std::vector<WaitBufferSpan> m_waitBufferSpans;
+     std::vector<pollfd> m_waitFds;
+     TimePoint m_lastPageflip;
+     TimePoint m_targetPageflipTime;
+@@ -137,6 +143,8 @@ private:
+     uint64_t m_latencySequence = 0;
+     uint64_t m_readinessRetries = 0;
+     uint64_t m_latencyRowsSinceFlush = 0;
++    bool m_nvidiaInFenceRejected = false;
++    bool m_nvidiaInFenceAsyncRejected = false;
+     std::atomic<uint64_t> m_failedCommitEpoch{0};
+ };
+ 
+diff --git a/src/backends/drm/drm_egl_layer.cpp b/src/backends/drm/drm_egl_layer.cpp
+index 4b553a9..a273cef 100644
+--- a/src/backends/drm/drm_egl_layer.cpp
++++ b/src/backends/drm/drm_egl_layer.cpp
+@@ -127,19 +127,43 @@ DirectScanoutCheckResult EglGbmLayer::earlyScanoutCheckResult()
+         const bool allowAccurateVendorOffload = LatencyExperiment::directScanoutFirst()
+             && LatencyExperiment::nvidiaOutputLut()
+             && m_plane
+-            && !m_plane->vendorColorPipelines().isEmpty();
++            && !m_plane->vendorColorPipelinesRef().isEmpty();
+         if (!m_plane || (drmOutput()->colorPowerTradeoff() == BackendOutput::ColorPowerTradeoff::PreferAccuracy && !allowAccurateVendorOffload)) {
+             return DirectScanoutCheckResult::ColorPipelineUnsupported;
+         }
+-        const auto pipelines = m_plane->colorPipelines();
+-        const auto vendorPipelines = m_plane->vendorColorPipelines();
+-        const bool match = std::ranges::any_of(pipelines, [this](DrmColorOp *colorop) {
+-            return colorop->colorOp()->matchPipeline(gpu(), m_colorPipeline);
+-        }) || std::ranges::any_of(vendorPipelines, [this](DrmAbstractColorOp *colorop) {
+-            return colorop->matchPipeline(gpu(), m_colorPipeline);
+-        });
+-        if (!match) {
+-            return DirectScanoutCheckResult::ColorPipelineUnsupported;
++        const auto &cached = cachedColorMatch();
++        if (cached.pipelineId == m_colorPipelineId && cached.plane == m_plane) {
++            if (!cached.matched) {
++                return DirectScanoutCheckResult::ColorPipelineUnsupported;
++            }
++        } else {
++            DrmColorOp *matchedColorOp = nullptr;
++            DrmAbstractColorOp *matchedVendorOp = nullptr;
++            for (DrmColorOp *colorop : m_plane->colorPipelinesRef()) {
++                if (colorop->colorOp()->matchPipeline(gpu(), m_colorPipeline)) {
++                    matchedColorOp = colorop;
++                    break;
++                }
++            }
++            if (!matchedColorOp) {
++                for (DrmAbstractColorOp *colorop : m_plane->vendorColorPipelinesRef()) {
++                    if (colorop->matchPipeline(gpu(), m_colorPipeline)) {
++                        matchedVendorOp = colorop;
++                        break;
++                    }
++                }
++            }
++            const bool match = matchedColorOp != nullptr || matchedVendorOp != nullptr;
++            setCachedColorMatch(CachedColorPipelineMatch{
++                .pipelineId = m_colorPipelineId,
++                .plane = m_plane,
++                .colorOp = matchedColorOp,
++                .vendorOp = matchedVendorOp,
++                .matched = match,
++            });
++            if (!match) {
++                return DirectScanoutCheckResult::ColorPipelineUnsupported;
++            }
+         }
+     }
+     // kernel documentation says that
+@@ -173,10 +197,15 @@ DirectScanoutCheckResult EglGbmLayer::earlyScanoutCheckResult()
+ 
+ bool EglGbmLayer::importScanoutBuffer(GraphicsBuffer *buffer, FileDescriptor &&syncFd, const std::shared_ptr<OutputFrame> &frame)
+ {
+-    if (syncFd.isValid() && !syncFd.isReadable() && !DrmFramebuffer::commitsWaitForReadFence(gpu())) {
++    return importScanoutBufferShared(buffer, syncFd.isValid() ? std::make_shared<FileDescriptor>(std::move(syncFd)) : nullptr, false, frame);
++}
++
++bool EglGbmLayer::importScanoutBufferShared(GraphicsBuffer *buffer, std::shared_ptr<FileDescriptor> syncFd, bool alreadyReadable, const std::shared_ptr<OutputFrame> &frame)
++{
++    if (!alreadyReadable && !DrmFramebuffer::commitsWaitForReadFence(gpu()) && syncFd && syncFd->isValid() && !syncFd->isReadable()) {
+         return false;
+     }
+-    m_scanoutBuffer = gpu()->importBuffer(buffer, std::move(syncFd));
++    m_scanoutBuffer = gpu()->importBuffer(buffer, std::move(syncFd), alreadyReadable);
+     if (m_scanoutBuffer) {
+         m_surface.forgetDamage(); // TODO: Use absolute frame sequence numbers for indexing the DamageJournal. It's more flexible and less error-prone
+     }
+diff --git a/src/backends/drm/drm_egl_layer.h b/src/backends/drm/drm_egl_layer.h
+index b88a96a..1ad63b7 100644
+--- a/src/backends/drm/drm_egl_layer.h
++++ b/src/backends/drm/drm_egl_layer.h
+@@ -39,6 +39,7 @@ private:
+     bool earlyScanoutChecks() override;
+     DirectScanoutCheckResult earlyScanoutCheckResult() override;
+     bool importScanoutBuffer(GraphicsBuffer *buffer, FileDescriptor &&syncFd, const std::shared_ptr<OutputFrame> &frame) override;
++    bool importScanoutBufferShared(GraphicsBuffer *buffer, std::shared_ptr<FileDescriptor> syncFd, bool alreadyReadable, const std::shared_ptr<OutputFrame> &frame) override;
+     SurfaceItem *presentedDirectScanoutItem() const override;
+ 
+     EglGbmLayerSurface m_surface;
+diff --git a/src/backends/drm/drm_gpu.cpp b/src/backends/drm/drm_gpu.cpp
+index fafcf35..22f512c 100644
+--- a/src/backends/drm/drm_gpu.cpp
++++ b/src/backends/drm/drm_gpu.cpp
+@@ -13,6 +13,7 @@
+ #include "core/gbmgraphicsbufferallocator.h"
+ #include "core/gpumanager.h"
+ #include "core/latencyexperiment.h"
++#include "core/renderloop_p.h"
+ #include "core/session.h"
+ #include "drm_backend.h"
+ #include "drm_buffer.h"
+@@ -28,6 +29,8 @@
+ #include "drm_plane.h"
+ #include "drm_virtual_output.h"
+ #include "utils/envvar.h"
++#include "wayland/display.h"
++#include "wayland_server.h"
+ 
+ #include <QFile>
+ #include <algorithm>
+@@ -626,10 +629,14 @@ void DrmGpu::pageFlipHandler(int fd, unsigned int sequence, unsigned int sec, un
+ 
+ void DrmGpu::dispatchEvents()
+ {
++    RenderLoopPrivate::ImmediateDispatchScope batchDispatch;
+     drmEventContext context = {};
+     context.version = 3;
+     context.page_flip_handler2 = pageFlipHandler;
+     drmHandleEvent(m_fd, &context);
++    if (LatencyExperiment::directScanoutFirst() && waylandServer() && waylandServer()->display()) {
++        waylandServer()->display()->flush();
++    }
+ }
+ 
+ void DrmGpu::addDefunctCommit(std::unique_ptr<DrmCommit> &&commit)
+@@ -965,6 +972,11 @@ void DrmGpu::assignOutputLayers()
+ }
+ 
+ std::shared_ptr<DrmFramebuffer> DrmGpu::importBuffer(GraphicsBuffer *buffer, FileDescriptor &&readFence)
++{
++    return importBuffer(buffer, readFence.isValid() ? std::make_shared<FileDescriptor>(std::move(readFence)) : nullptr, false);
++}
++
++std::shared_ptr<DrmFramebuffer> DrmGpu::importBuffer(GraphicsBuffer *buffer, std::shared_ptr<FileDescriptor> readFence, bool alreadyReadable)
+ {
+     const DmaBufAttributes *attributes = buffer->dmabufAttributes();
+     if (Q_UNLIKELY(!attributes)) {
+@@ -973,7 +985,7 @@ std::shared_ptr<DrmFramebuffer> DrmGpu::importBuffer(GraphicsBuffer *buffer, Fil
+ 
+     const auto it = m_fbCache.constFind(buffer);
+     if (it != m_fbCache.constEnd()) {
+-        return std::make_shared<DrmFramebuffer>(it->lock(), buffer, std::move(readFence));
++        return std::make_shared<DrmFramebuffer>(it->lock(), buffer, std::move(readFence), alreadyReadable);
+     }
+ 
+     uint32_t handles[] = {0, 0, 0, 0};
+@@ -1047,7 +1059,7 @@ std::shared_ptr<DrmFramebuffer> DrmGpu::importBuffer(GraphicsBuffer *buffer, Fil
+     auto fbData = std::make_shared<DrmFramebufferData>(this, framebufferId, buffer);
+     m_fbCache[buffer] = fbData;
+     connect(buffer, &GraphicsBuffer::destroyed, this, &DrmGpu::forgetBufferObject);
+-    return std::make_shared<DrmFramebuffer>(fbData, buffer, std::move(readFence));
++    return std::make_shared<DrmFramebuffer>(fbData, buffer, std::move(readFence), alreadyReadable);
+ }
+ 
+ void DrmGpu::forgetBuffer(GraphicsBuffer *buf)
+diff --git a/src/backends/drm/drm_gpu.h b/src/backends/drm/drm_gpu.h
+index 899c14e..5bca97d 100644
+--- a/src/backends/drm/drm_gpu.h
++++ b/src/backends/drm/drm_gpu.h
+@@ -114,6 +114,7 @@ public:
+     void maybeModeset(DrmPipeline *pipeline, const std::shared_ptr<OutputFrame> &frame);
+ 
+     std::shared_ptr<DrmFramebuffer> importBuffer(GraphicsBuffer *buffer, FileDescriptor &&explicitFence);
++    std::shared_ptr<DrmFramebuffer> importBuffer(GraphicsBuffer *buffer, std::shared_ptr<FileDescriptor> explicitFence, bool alreadyReadable);
+     void forgetBuffer(GraphicsBuffer *buf);
+     void releaseBuffers();
+     void createLayers();
+diff --git a/src/backends/drm/drm_layer.cpp b/src/backends/drm/drm_layer.cpp
+index 8638df4..6223f39 100644
+--- a/src/backends/drm/drm_layer.cpp
++++ b/src/backends/drm/drm_layer.cpp
+@@ -141,6 +141,31 @@ FormatModifierMap DrmPipelineLayer::supportedAsyncDrmFormats() const
+     }
+ }
+ 
++bool DrmPipelineLayer::supportsDrmFormat(uint32_t format, uint64_t modifier, bool async) const
++{
++    const FormatModifierMap *formats = nullptr;
++    if (async) {
++        if (!m_plane) {
++            return false;
++        }
++        formats = &m_plane->tearingFormatsRef();
++    } else if (m_plane) {
++        formats = (m_plane->gpu()->forceLowBandwidthMode() && m_type == OutputLayerType::Primary)
++            ? &m_plane->lowBandwidthFormatsRef()
++            : &m_plane->formatsRef();
++    } else if (m_type == OutputLayerType::CursorOnly) {
++        formats = &s_legacyCursorFormats;
++    } else {
++        formats = &s_legacyFormats;
++    }
++    return formats->containsFormat(format, modifier);
++}
++
++bool DrmPipelineLayer::needsDisableCommit() const
++{
++    return m_plane ? !m_plane->isDisableNoop() : false;
++}
++
+ QList<QSize> DrmPipelineLayer::recommendedSizes() const
+ {
+     if (m_plane) {
+diff --git a/src/backends/drm/drm_layer.h b/src/backends/drm/drm_layer.h
+index c5129c9..dfcbea8 100644
+--- a/src/backends/drm/drm_layer.h
++++ b/src/backends/drm/drm_layer.h
+@@ -40,6 +40,25 @@ public:
+     FormatModifierMap supportedDrmFormats() const override;
+     QList<QSize> recommendedSizes() const override;
+     FormatModifierMap supportedAsyncDrmFormats() const override;
++    bool supportsDrmFormat(uint32_t format, uint64_t modifier, bool async = false) const override;
++    bool needsDisableCommit() const override;
++
++    struct CachedColorPipelineMatch
++    {
++        uint64_t pipelineId = 0;
++        DrmPlane *plane = nullptr;
++        DrmColorOp *colorOp = nullptr;
++        DrmAbstractColorOp *vendorOp = nullptr;
++        bool matched = false;
++    };
++    const CachedColorPipelineMatch &cachedColorMatch() const
++    {
++        return m_cachedColorMatch;
++    }
++    void setCachedColorMatch(const CachedColorPipelineMatch &match)
++    {
++        m_cachedColorMatch = match;
++    }
+ 
+     virtual std::shared_ptr<DrmFramebuffer> currentBuffer() const = 0;
+ 
+@@ -51,6 +70,7 @@ protected:
+     DrmOutput *drmOutput() const;
+ 
+     DrmPlane *m_plane = nullptr;
++    CachedColorPipelineMatch m_cachedColorMatch;
+ };
+ 
+ }
+diff --git a/src/backends/drm/drm_pipeline.cpp b/src/backends/drm/drm_pipeline.cpp
+index e5e8ae7..12c994d 100644
+--- a/src/backends/drm/drm_pipeline.cpp
++++ b/src/backends/drm/drm_pipeline.cpp
+@@ -31,6 +31,7 @@
+ #include "utils/envvar.h"
+ #include "utils/kernel.h"
+ 
++#include <atomic>
+ #include <drm_fourcc.h>
+ #include <gbm.h>
+ 
+@@ -39,6 +40,13 @@ using namespace std::literals;
+ namespace KWin
+ {
+ 
++namespace
++{
++
++std::atomic<uint64_t> s_nextCrtcColorPipelineId{2};
++
++}
++
+ DrmPipeline::DrmPipeline(DrmConnector *conn)
+     : m_connector(conn)
+     , m_commitThread(std::make_unique<DrmCommitThread>(conn->gpu(), conn->connectorName()))
+@@ -148,7 +156,7 @@ std::optional<DrmPipeline::TestedFullState> DrmPipeline::currentFullState(bool m
+         .mode = m_pending.mode,
+         .presentationMode = m_pending.presentationMode,
+         .contentType = m_pending.contentType,
+-        .crtcColorPipeline = m_pending.crtcColorPipeline,
++        .crtcColorPipelineId = m_pending.crtcColorPipelineId,
+         .layers = {},
+     };
+     state.layers.reserve(m_pending.layers.size());
+@@ -181,7 +189,7 @@ std::optional<DrmPipeline::TestedFullState> DrmPipeline::currentFullState(bool m
+             entry.targetRect = layer->targetRect();
+             entry.hotspot = layer->hotspot();
+             entry.zpos = layer->zpos();
+-            entry.colorPipeline = layer->colorPipeline();
++            entry.colorPipelineId = layer->colorPipelineId();
+             entry.yuvCoefficients = layer->colorDescription()->yuvCoefficients();
+             entry.encodingRange = layer->colorDescription()->range();
+         }
+@@ -190,6 +198,41 @@ std::optional<DrmPipeline::TestedFullState> DrmPipeline::currentFullState(bool m
+     return state;
+ }
+ 
++DrmPipeline::CommittedLayerDeltaState DrmPipeline::buildLayerDeltaState(DrmPipelineLayer *layer)
++{
++    CommittedLayerDeltaState entry;
++    entry.plane = layer->plane();
++    entry.type = layer->type();
++    entry.enabled = layer->isEnabled();
++    if (entry.enabled) {
++        entry.transform = layer->offloadTransform();
++        entry.sourceRect = layer->sourceRect().toRect();
++        entry.targetRect = layer->targetRect();
++        entry.hotspot = layer->hotspot();
++        entry.zpos = layer->zpos();
++        entry.colorPipelineId = layer->colorPipelineId();
++        entry.yuvCoefficients = layer->colorDescription()->yuvCoefficients();
++        entry.encodingRange = layer->colorDescription()->range();
++    }
++    return entry;
++}
++
++DrmPipeline::CommittedDeltaState DrmPipeline::buildDeltaState() const
++{
++    CommittedDeltaState state;
++    state.crtc = m_pending.crtc;
++    state.mode = m_pending.mode;
++    state.contentType = m_pending.contentType;
++    state.vrr = m_pending.presentationMode == PresentationMode::AdaptiveSync
++        || m_pending.presentationMode == PresentationMode::AdaptiveAsync;
++    state.crtcColorPipelineId = m_pending.crtcColorPipelineId;
++    state.layers.reserve(m_pending.layers.size());
++    for (DrmPipelineLayer *layer : m_pending.layers) {
++        state.layers.push_back(buildLayerDeltaState(layer));
++    }
++    return state;
++}
++
+ bool DrmPipeline::tearsWithOtherPlanes() const
+ {
+     return gpu()->atomicModeSetting() && LatencyExperiment::tearingWithOtherPlanes();
+@@ -203,8 +246,8 @@ bool DrmPipeline::isTearingPending() const
+ bool DrmPipeline::isCrtcColorChanged() const
+ {
+     return m_presentedCrtcColorCrtc != m_pending.crtc
+-        || !m_presentedCrtcColorPipeline.has_value()
+-        || *m_presentedCrtcColorPipeline != m_pending.crtcColorPipeline;
++        || m_presentedCrtcColorPipelineId == 0
++        || m_presentedCrtcColorPipelineId != m_pending.crtcColorPipelineId;
+ }
+ 
+ DrmPipelineLayer *DrmPipeline::primaryLayer() const
+@@ -222,47 +265,143 @@ bool DrmPipeline::isPrimaryColorChanged() const
+         return false;
+     }
+     return m_presentedPrimaryColorPlane != primary->plane()
+-        || !m_presentedPrimaryColorPipeline.has_value()
+-        || *m_presentedPrimaryColorPipeline != primary->colorPipeline();
++        || m_presentedPrimaryColorPipelineId == 0
++        || m_presentedPrimaryColorPipelineId != primary->colorPipelineId();
+ }
+ 
+ std::expected<void, OutputError> DrmPipeline::present(const QList<OutputLayer *> &layersToUpdate, const std::shared_ptr<OutputFrame> &frame)
+ {
+     Q_ASSERT(m_pending.crtc);
+     if (gpu()->atomicModeSetting()) {
++        const bool directScanoutFirst = LatencyExperiment::directScanoutFirst();
++        if (!directScanoutFirst) {
++            m_committedDeltaState.reset();
++        }
++        const uint64_t failedEpoch = m_commitThread ? m_commitThread->failedCommitEpoch() : 0;
++        const uint64_t modesetEpoch = gpu()->modesetEpoch();
++        const bool vrr = m_pending.presentationMode == PresentationMode::AdaptiveSync
++            || m_pending.presentationMode == PresentationMode::AdaptiveAsync;
++
++        // Steady-state delta commit fast path: once a full atomic commit has
++        // programmed CRTC, connector, color pipelines, and plane geometry,
++        // subsequent direct-scanout flips where only plane FB_ID changed emit
++        // a minimal FB_ID-only atomic request (typically 1 object, 1 property)
++        // instead of re-sending 30-50 unchanged properties and disabled planes.
++        if (directScanoutFirst
++            && activePending()
++            && !needsModeset()
++            && !m_pending.needsModesetProperties
++            && !layersToUpdate.isEmpty()
++            && m_committedDeltaState.has_value()
++            && m_committedDeltaFailedEpoch == failedEpoch
++            && m_committedDeltaModesetEpoch == modesetEpoch
++            && !isCrtcColorChanged()
++            && m_committedDeltaState->crtc == m_pending.crtc
++            && m_committedDeltaState->mode == m_pending.mode
++            && m_committedDeltaState->contentType == m_pending.contentType
++            && m_committedDeltaState->vrr == vrr
++            && m_committedDeltaState->crtcColorPipelineId == m_pending.crtcColorPipelineId) {
++            bool canUseDelta = true;
++            bool mayTear = !isPrimaryColorChanged();
++            int enabledUpdated = 0;
++            for (OutputLayer *layer : layersToUpdate) {
++                const auto pipelineLayer = static_cast<DrmPipelineLayer *>(layer);
++                DrmPlane *const plane = pipelineLayer->plane();
++                if (!plane) {
++                    canUseDelta = false;
++                    break;
++                }
++                const auto committedIt = std::ranges::find_if(m_committedDeltaState->layers, [plane](const CommittedLayerDeltaState &entry) {
++                    return entry.plane == plane;
++                });
++                if (committedIt == m_committedDeltaState->layers.end()) {
++                    canUseDelta = false;
++                    break;
++                }
++                if (!layer->isEnabled()) {
++                    if (committedIt->enabled || !plane->isDisableNoop()) {
++                        canUseDelta = false;
++                        break;
++                    }
++                    continue;
++                }
++                if (!pipelineLayer->currentBuffer() || buildLayerDeltaState(pipelineLayer) != *committedIt) {
++                    canUseDelta = false;
++                    break;
++                }
++                ++enabledUpdated;
++                if (layer->type() != OutputLayerType::Primary) {
++                    mayTear = false;
++                }
++            }
++            if (canUseDelta && enabledUpdated > 0) {
++                auto partialUpdate = std::make_unique<DrmAtomicCommit>(gpu(), this);
++                partialUpdate->requestPageflipEvent(m_pending.crtc->id());
++                partialUpdate->setPresentationMode(m_pending.presentationMode);
++                for (OutputLayer *layer : layersToUpdate) {
++                    if (!layer->isEnabled()) {
++                        continue;
++                    }
++                    const auto pipelineLayer = static_cast<DrmPipelineLayer *>(layer);
++                    partialUpdate->addBuffer(pipelineLayer->plane(), pipelineLayer->currentBuffer(), frame);
++                    if (layer->type() != OutputLayerType::Primary) {
++                        pipelineLayer->plane()->setQueuedEnabled(true);
++                    }
++                }
++                if (tearsWithOtherPlanes() && !mayTear) {
++                    partialUpdate->disallowTearing();
++                }
++                m_commitThread->addCommit(std::move(partialUpdate));
++                return {};
++            }
++        }
++
+         // NOTE that this assumes testPresentation has been called before and succeeded
+         // only give the actual state update to the commit thread, so that it can potentially reorder the commits
+-        auto partialUpdate = std::make_unique<DrmAtomicCommit>(gpu(), QList{this});
++        auto partialUpdate = std::make_unique<DrmAtomicCommit>(gpu(), this);
+         partialUpdate->requestPageflipEvent(m_pending.crtc->id());
+         auto ret = prepareAtomicPresentation(partialUpdate.get(), frame);
+         if (!ret) {
+             m_testedFullState.reset();
+             m_validatedPresentState.reset();
++            m_committedDeltaState.reset();
+             return ret;
+         }
+         // The kernel rejects async commits that change anything but the primary plane FB_ID
+         bool mayTear = !m_pending.needsModesetProperties && !isCrtcColorChanged() && !isPrimaryColorChanged();
++        bool addedAnyPlane = false;
+         for (const auto layer : layersToUpdate) {
+             const auto pipelineLayer = static_cast<DrmPipelineLayer *>(layer);
++            if (directScanoutFirst
++                && layer->type() != OutputLayerType::Primary
++                && !layer->isEnabled()
++                && pipelineLayer->plane()
++                && pipelineLayer->plane()->isDisableNoop()) {
++                pipelineLayer->plane()->setQueuedEnabled(false);
++                continue;
++            }
+             ret = prepareAtomicPlane(partialUpdate.get(), pipelineLayer->plane(), pipelineLayer, frame);
+             if (!ret) {
+                 m_testedFullState.reset();
+                 m_validatedPresentState.reset();
++                m_committedDeltaState.reset();
+                 return ret;
+             }
++            addedAnyPlane = true;
+             if (layer->type() != OutputLayerType::Primary) {
+                 // the compositor passes unused layers every frame
+                 mayTear &= !layer->isEnabled() && pipelineLayer->plane()->isDisableNoop();
+                 pipelineLayer->plane()->setQueuedEnabled(layer->isEnabled());
+             }
+         }
+-        if (layersToUpdate.isEmpty()) {
++        if (!addedAnyPlane) {
+             // work around amdgpu not giving us a valid pageflip timestamp
+             // if the commit doesn't contain a drm plane
+             ret = prepareAtomicPlane(partialUpdate.get(), m_pending.layers.front()->plane(), m_pending.layers.front(), frame);
+             if (!ret) {
+                 m_testedFullState.reset();
+                 m_validatedPresentState.reset();
++                m_committedDeltaState.reset();
+                 return ret;
+             }
+         }
+@@ -271,6 +410,7 @@ std::expected<void, OutputError> DrmPipeline::present(const QList<OutputLayer *>
+             if (!ret) {
+                 m_testedFullState.reset();
+                 m_validatedPresentState.reset();
++                m_committedDeltaState.reset();
+                 return ret;
+             }
+         }
+@@ -280,10 +420,17 @@ std::expected<void, OutputError> DrmPipeline::present(const QList<OutputLayer *>
+         m_next.needsModesetProperties = m_pending.needsModesetProperties = false;
+         m_commitThread->addCommit(std::move(partialUpdate));
+         m_presentedCrtcColorCrtc = m_pending.crtc;
+-        m_presentedCrtcColorPipeline = m_pending.crtcColorPipeline;
++        m_presentedCrtcColorPipelineId = m_pending.crtcColorPipelineId;
+         if (DrmPipelineLayer *const primary = primaryLayer(); primary && primary->plane()) {
+             m_presentedPrimaryColorPlane = primary->plane();
+-            m_presentedPrimaryColorPipeline = primary->colorPipeline();
++            m_presentedPrimaryColorPipelineId = primary->colorPipelineId();
++        }
++        if (directScanoutFirst && activePending() && !needsModeset()) {
++            m_committedDeltaState = buildDeltaState();
++            m_committedDeltaFailedEpoch = failedEpoch;
++            m_committedDeltaModesetEpoch = modesetEpoch;
++        } else {
++            m_committedDeltaState.reset();
+         }
+         return {};
+     } else {
+@@ -369,21 +516,22 @@ std::expected<void, OutputError> DrmPipeline::commitPipelinesAtomic(const QList<
+             pipeline->m_next.needsModesetProperties = pipeline->m_pending.needsModesetProperties = false;
+             pipeline->m_testedFullState.reset();
+             pipeline->m_validatedPresentState.reset();
++            pipeline->m_committedDeltaState.reset();
+             if (pipeline->activePending()) {
+                 pipeline->m_presentedCrtcColorCrtc = pipeline->m_pending.crtc;
+-                pipeline->m_presentedCrtcColorPipeline = pipeline->m_pending.crtcColorPipeline;
++                pipeline->m_presentedCrtcColorPipelineId = pipeline->m_pending.crtcColorPipelineId;
+                 if (DrmPipelineLayer *const primary = pipeline->primaryLayer(); primary && primary->plane()) {
+                     pipeline->m_presentedPrimaryColorPlane = primary->plane();
+-                    pipeline->m_presentedPrimaryColorPipeline = primary->colorPipeline();
++                    pipeline->m_presentedPrimaryColorPipelineId = primary->colorPipelineId();
+                 } else {
+                     pipeline->m_presentedPrimaryColorPlane = nullptr;
+-                    pipeline->m_presentedPrimaryColorPipeline.reset();
++                    pipeline->m_presentedPrimaryColorPipelineId = 0;
+                 }
+             } else {
+                 pipeline->m_presentedCrtcColorCrtc = nullptr;
+-                pipeline->m_presentedCrtcColorPipeline.reset();
++                pipeline->m_presentedCrtcColorPipelineId = 0;
+                 pipeline->m_presentedPrimaryColorPlane = nullptr;
+-                pipeline->m_presentedPrimaryColorPipeline.reset();
++                pipeline->m_presentedPrimaryColorPipelineId = 0;
+             }
+         }
+         commit->pageFlipped(std::chrono::steady_clock::now().time_since_epoch());
+@@ -509,8 +657,8 @@ std::expected<void, OutputError> DrmPipeline::prepareAtomicPlane(DrmAtomicCommit
+         commit->addProperty(plane->fbDamage, 0);
+     }
+ 
+-    const auto colorPipelines = plane->colorPipelines();
+-    const auto vendorPipelines = plane->vendorColorPipelines();
++    const auto &colorPipelines = plane->colorPipelinesRef();
++    const auto &vendorPipelines = plane->vendorColorPipelinesRef();
+     if (layer->colorPipeline().isIdentity()) {
+         if (plane->colorPipeline.isValid()) {
+             commit->addProperty(plane->colorPipeline, 0);
+@@ -518,16 +666,44 @@ std::expected<void, OutputError> DrmPipeline::prepareAtomicPlane(DrmAtomicCommit
+             plane->bypassVendorColorPipeline(commit);
+         }
+     } else {
+-        const auto it = std::ranges::find_if(colorPipelines, [&](DrmColorOp *pipeline) {
+-            return pipeline->colorOp()->matchPipeline(commit, layer->colorPipeline());
+-        });
+-        if (it != colorPipelines.end()) {
+-            commit->addProperty(plane->colorPipeline, (*it)->id());
+-        } else {
+-            const bool vendorMatch = std::ranges::any_of(vendorPipelines, [&](DrmAbstractColorOp *pipeline) {
+-                return pipeline->matchPipeline(commit, layer->colorPipeline());
++        bool matched = false;
++        const auto &cached = layer->cachedColorMatch();
++        if (cached.pipelineId == layer->colorPipelineId() && cached.plane == plane && cached.matched) {
++            if (cached.colorOp && cached.colorOp->colorOp()->matchPipeline(commit, layer->colorPipeline())) {
++                commit->addProperty(plane->colorPipeline, cached.colorOp->id());
++                matched = true;
++            } else if (cached.vendorOp && cached.vendorOp->matchPipeline(commit, layer->colorPipeline())) {
++                matched = true;
++            }
++        }
++        if (!matched) {
++            DrmColorOp *matchedColorOp = nullptr;
++            DrmAbstractColorOp *matchedVendorOp = nullptr;
++            for (DrmColorOp *pipeline : colorPipelines) {
++                if (pipeline->colorOp()->matchPipeline(commit, layer->colorPipeline())) {
++                    commit->addProperty(plane->colorPipeline, pipeline->id());
++                    matchedColorOp = pipeline;
++                    matched = true;
++                    break;
++                }
++            }
++            if (!matched) {
++                for (DrmAbstractColorOp *pipeline : vendorPipelines) {
++                    if (pipeline->matchPipeline(commit, layer->colorPipeline())) {
++                        matchedVendorOp = pipeline;
++                        matched = true;
++                        break;
++                    }
++                }
++            }
++            layer->setCachedColorMatch(DrmPipelineLayer::CachedColorPipelineMatch{
++                .pipelineId = layer->colorPipelineId(),
++                .plane = plane,
++                .colorOp = matchedColorOp,
++                .vendorOp = matchedVendorOp,
++                .matched = matched,
+             });
+-            if (!vendorMatch) {
++            if (!matched) {
+                 // TODO re-allow merging with post-blending pipeline
+                 return std::unexpected(OutputError{
+                     .code = OutputErrorCode::ColorPipeline,
+@@ -582,11 +758,12 @@ std::expected<void, OutputError> DrmPipeline::prepareAtomicPlane(DrmAtomicCommit
+ void DrmPipeline::prepareAtomicDisable(DrmAtomicCommit *commit)
+ {
+     m_presentedCrtcColorCrtc = nullptr;
+-    m_presentedCrtcColorPipeline.reset();
++    m_presentedCrtcColorPipelineId = 0;
+     m_presentedPrimaryColorPlane = nullptr;
+-    m_presentedPrimaryColorPipeline.reset();
++    m_presentedPrimaryColorPipelineId = 0;
+     m_testedFullState.reset();
+     m_validatedPresentState.reset();
++    m_committedDeltaState.reset();
+     m_connector->disable(commit);
+     if (m_pending.crtc) {
+         m_pending.crtc->disable(commit);
+@@ -740,21 +917,31 @@ std::expected<void, OutputError> DrmPipeline::presentAsync(OutputLayer *layer, s
+         if (!err.has_value()) {
+             m_testedFullState.reset();
+             m_validatedPresentState.reset();
++            m_committedDeltaState.reset();
+             return err;
+         }
+         // only give the actual state update to the commit thread, so that it can potentially reorder the commits
+-        auto partialUpdate = std::make_unique<DrmAtomicCommit>(gpu(), QList{this});
++        auto partialUpdate = std::make_unique<DrmAtomicCommit>(gpu(), this);
+         partialUpdate->requestPageflipEvent(m_pending.crtc->id());
+         err = prepareAtomicPlane(partialUpdate.get(), drmLayer->plane(), drmLayer, nullptr);
+         if (!err.has_value()) {
+             m_testedFullState.reset();
+             m_validatedPresentState.reset();
++            m_committedDeltaState.reset();
+             return err;
+         }
+         partialUpdate->setAllowedVrrDelay(allowedVrrDelay);
+         if (drmLayer->type() != OutputLayerType::Primary) {
+             drmLayer->plane()->setQueuedEnabled(drmLayer->isEnabled());
+         }
++        if (m_committedDeltaState) {
++            for (auto &entry : m_committedDeltaState->layers) {
++                if (entry.plane == drmLayer->plane()) {
++                    entry = buildLayerDeltaState(drmLayer);
++                    break;
++                }
++            }
++        }
+         m_commitThread->addCommit(std::move(partialUpdate));
+         return {};
+     } else {
+@@ -820,6 +1007,7 @@ void DrmPipeline::revertPendingChanges()
+     m_pending = m_next;
+     m_testedFullState.reset();
+     m_validatedPresentState.reset();
++    m_committedDeltaState.reset();
+ }
+ 
+ DrmCommitThread *DrmPipeline::commitThread() const
+@@ -889,26 +1077,39 @@ const std::shared_ptr<IccProfile> &DrmPipeline::iccProfile() const
+ 
+ void DrmPipeline::setCrtc(DrmCrtc *crtc)
+ {
++    if (m_pending.crtc != crtc) {
++        m_committedDeltaState.reset();
++    }
+     m_pending.crtc = crtc;
+ }
+ 
+ void DrmPipeline::setMode(const std::shared_ptr<DrmConnectorMode> &mode)
+ {
++    if (m_pending.mode != mode) {
++        m_committedDeltaState.reset();
++    }
+     m_pending.mode = mode;
+ }
+ 
+ void DrmPipeline::setActive(bool active)
+ {
++    if (m_pending.active != active) {
++        m_committedDeltaState.reset();
++    }
+     m_pending.active = active;
+ }
+ 
+ void DrmPipeline::setEnable(bool enable)
+ {
++    if (m_pending.enabled != enable) {
++        m_committedDeltaState.reset();
++    }
+     m_pending.enabled = enable;
+ }
+ 
+ void DrmPipeline::setLayers(const QList<DrmPipelineLayer *> &layers)
+ {
++    m_committedDeltaState.reset();
+     m_pending.layers = layers;
+     for (const auto layer : layers) {
+         layer->setOutput(m_output);
+@@ -932,7 +1133,10 @@ void DrmPipeline::setRgbRange(BackendOutput::RgbRange range)
+ 
+ void DrmPipeline::setCrtcColorPipeline(const ColorPipeline &pipeline)
+ {
+-    m_pending.crtcColorPipeline = pipeline;
++    if (m_pending.crtcColorPipeline != pipeline) {
++        m_pending.crtcColorPipeline = pipeline;
++        m_pending.crtcColorPipelineId = s_nextCrtcColorPipelineId.fetch_add(1, std::memory_order_relaxed);
++    }
+ }
+ 
+ const ColorPipeline &DrmPipeline::crtcColorPipeline() const
+diff --git a/src/backends/drm/drm_pipeline.h b/src/backends/drm/drm_pipeline.h
+index b827bd8..a92a615 100644
+--- a/src/backends/drm/drm_pipeline.h
++++ b/src/backends/drm/drm_pipeline.h
+@@ -12,6 +12,7 @@
+ #include <QList>
+ #include <QPoint>
+ #include <QSize>
++#include <QVarLengthArray>
+ 
+ #include <chrono>
+ #include <optional>
+@@ -141,7 +142,7 @@ private:
+         Rect targetRect;
+         QPointF hotspot;
+         uint64_t zpos = 0;
+-        ColorPipeline colorPipeline;
++        uint64_t colorPipelineId = 0;
+         YUVMatrixCoefficients yuvCoefficients = YUVMatrixCoefficients::Identity;
+         EncodingRange encodingRange = EncodingRange::Full;
+ 
+@@ -154,12 +155,41 @@ private:
+         std::shared_ptr<DrmConnectorMode> mode;
+         PresentationMode presentationMode = PresentationMode::VSync;
+         DrmConnector::DrmContentType contentType = DrmConnector::DrmContentType::Graphics;
+-        ColorPipeline crtcColorPipeline;
+-        std::vector<TestedLayerState> layers;
++        uint64_t crtcColorPipelineId = 0;
++        QVarLengthArray<TestedLayerState, 4> layers;
+ 
+         bool operator==(const TestedFullState &) const = default;
+     };
+ 
++    struct CommittedLayerDeltaState
++    {
++        DrmPlane *plane = nullptr;
++        OutputLayerType type = OutputLayerType::Primary;
++        bool enabled = false;
++        OutputTransform transform;
++        Rect sourceRect;
++        Rect targetRect;
++        QPointF hotspot;
++        uint64_t zpos = 0;
++        uint64_t colorPipelineId = 0;
++        YUVMatrixCoefficients yuvCoefficients = YUVMatrixCoefficients::Identity;
++        EncodingRange encodingRange = EncodingRange::Full;
++
++        bool operator==(const CommittedLayerDeltaState &) const = default;
++    };
++
++    struct CommittedDeltaState
++    {
++        DrmCrtc *crtc = nullptr;
++        std::shared_ptr<DrmConnectorMode> mode;
++        DrmConnector::DrmContentType contentType = DrmConnector::DrmContentType::Graphics;
++        bool vrr = false;
++        uint64_t crtcColorPipelineId = 0;
++        QVarLengthArray<CommittedLayerDeltaState, 4> layers;
++    };
++
++    static CommittedLayerDeltaState buildLayerDeltaState(DrmPipelineLayer *layer);
++    CommittedDeltaState buildDeltaState() const;
+     std::optional<TestedFullState> currentFullState(bool matchNonPrimaryByFormat) const;
+ 
+     // atomic modesetting only
+@@ -180,13 +210,16 @@ private:
+     bool m_modesetPresentPending = false;
+     ColorPipeline m_currentLegacyGamma;
+     DrmCrtc *m_presentedCrtcColorCrtc = nullptr;
+-    std::optional<ColorPipeline> m_presentedCrtcColorPipeline;
++    uint64_t m_presentedCrtcColorPipelineId = 0;
+     DrmPlane *m_presentedPrimaryColorPlane = nullptr;
+-    std::optional<ColorPipeline> m_presentedPrimaryColorPipeline;
++    uint64_t m_presentedPrimaryColorPipelineId = 0;
+     std::optional<TestedFullState> m_testedFullState;
+     std::optional<TestedFullState> m_validatedPresentState;
+     uint64_t m_validatedFailedEpoch = 0;
+     uint64_t m_validatedModesetEpoch = 0;
++    std::optional<CommittedDeltaState> m_committedDeltaState;
++    uint64_t m_committedDeltaFailedEpoch = 0;
++    uint64_t m_committedDeltaModesetEpoch = 0;
+ 
+     struct State
+     {
+@@ -200,6 +233,7 @@ private:
+         BackendOutput::RgbRange rgbRange = BackendOutput::RgbRange::Automatic;
+         PresentationMode presentationMode = PresentationMode::VSync;
+         ColorPipeline crtcColorPipeline;
++        uint64_t crtcColorPipelineId = 1;
+         DrmConnector::DrmContentType contentType = DrmConnector::DrmContentType::Graphics;
+ 
+         std::shared_ptr<IccProfile> iccProfile;
+diff --git a/src/backends/drm/drm_plane.h b/src/backends/drm/drm_plane.h
+index 577915d..6fa6635 100644
+--- a/src/backends/drm/drm_plane.h
++++ b/src/backends/drm/drm_plane.h
+@@ -45,6 +45,18 @@ public:
+     FormatModifierMap lowBandwidthFormats() const;
+     FormatModifierMap formats() const;
+     FormatModifierMap tearingFormats() const;
++    const FormatModifierMap &lowBandwidthFormatsRef() const
++    {
++        return m_lowBandwidthFormats;
++    }
++    const FormatModifierMap &formatsRef() const
++    {
++        return m_supportedFormats;
++    }
++    const FormatModifierMap &tearingFormatsRef() const
++    {
++        return m_supportedTearingFormats;
++    }
+     bool supportsTransformation(OutputTransform transform) const;
+ 
+     std::shared_ptr<DrmFramebuffer> currentBuffer() const;
+@@ -66,6 +78,14 @@ public:
+     QList<QSize> recommendedSizes() const;
+     QList<DrmColorOp *> colorPipelines() const;
+     QList<DrmAbstractColorOp *> vendorColorPipelines() const;
++    const QList<DrmColorOp *> &colorPipelinesRef() const
++    {
++        return m_colorPipelines;
++    }
++    const QList<DrmAbstractColorOp *> &vendorColorPipelinesRef() const
++    {
++        return m_vendorColorPipelines;
++    }
+     bool hasVendorColorProperties() const;
+     void bypassVendorColorPipeline(DrmAtomicCommit *commit);
+ 
+diff --git a/src/compositor.cpp b/src/compositor.cpp
+index 5c57bdc..26d735a 100644
+--- a/src/compositor.cpp
++++ b/src/compositor.cpp
+@@ -37,6 +37,7 @@
+ #include "scene/workspacescene.h"
+ #include "utils/common.h"
+ #include "utils/envvar.h"
++#include "wayland/display.h"
+ #include "wayland/surface.h"
+ #include "wayland_server.h"
+ #include "window.h"
+@@ -627,6 +628,7 @@ bool Compositor::prepareDirectScanout(RenderView *view, LogicalOutput *logicalOu
+         colorCache.inputType = bufferType;
+         colorCache.postMatrix = postMatrix;
+         colorCache.pipeline = std::move(pipeline);
++        colorCache.appliedPipelineId = 0;
+     }
+ 
+     layer->setTargetRect(mapItemToOutputDeviceCoordinates(candidate, view, logicalOutput, backendOutput));
+@@ -634,7 +636,13 @@ bool Compositor::prepareDirectScanout(RenderView *view, LogicalOutput *logicalOu
+     layer->setSourceRect(candidate->bufferSourceBox());
+     layer->setBufferTransform(candidate->bufferTransform());
+     layer->setOffloadTransform(candidate->bufferTransform().combine(backendOutput->transform().inverted()));
+-    layer->setColor(fromColor, intent, colorCache.pipeline);
++    if (colorCache.appliedPipelineId == 0
++        || layer->colorPipelineId() != colorCache.appliedPipelineId
++        || layer->colorDescription() != fromColor
++        || layer->renderIntent() != intent) {
++        layer->setColor(fromColor, intent, colorCache.pipeline);
++        colorCache.appliedPipelineId = layer->colorPipelineId();
++    }
+     const auto scanoutCheck = layer->earlyScanoutCheckResult();
+     if (scanoutCheck != DirectScanoutCheckResult::Passed) {
+         if (s_latencyCaptureEnabled) {
+@@ -643,18 +651,19 @@ bool Compositor::prepareDirectScanout(RenderView *view, LogicalOutput *logicalOu
+         return false;
+     }
+     const bool tearing = frame->presentationMode() == PresentationMode::Async || frame->presentationMode() == PresentationMode::AdaptiveAsync;
+-    const auto formats = tearing ? layer->supportedAsyncDrmFormats() : layer->supportedDrmFormats();
+-    if (!formats.containsFormat(attrs->format, attrs->modifier)) {
++    if (!layer->supportsDrmFormat(attrs->format, attrs->modifier, tearing)) {
+         if (s_latencyCaptureEnabled) {
+             frame->recordDirectScanout(DirectScanoutTelemetryReason::FormatUnsupported);
+         }
++        const auto formats = tearing ? layer->supportedAsyncDrmFormats() : layer->supportedDrmFormats();
+         candidate->setScanoutHint(layer->scanoutDevice(), formats);
+         return false;
+     }
+-    if (!layer->importScanoutBuffer(candidate->buffer(), candidate->syncFd().duplicate(), frame)) {
++    if (!layer->importScanoutBufferShared(candidate->buffer(), candidate->sharedSyncFd(), candidate->isSyncFdSignaled(), frame)) {
+         if (s_latencyCaptureEnabled) {
+             frame->recordDirectScanout(DirectScanoutTelemetryReason::BufferImportFailed);
+         }
++        const auto formats = tearing ? layer->supportedAsyncDrmFormats() : layer->supportedDrmFormats();
+         candidate->setScanoutHint(layer->scanoutDevice(), formats);
+         return false;
+     }
+@@ -807,7 +816,7 @@ std::pair<QList<Compositor::LayerData>, std::expected<void, OutputError>> Compos
+                                                                                                   const QList<OutputLayer *> &outputLayers,
+                                                                                                   const std::unordered_map<OutputLayer *, Item *> &assignments,
+                                                                                                   const std::shared_ptr<OutputFrame> &frame,
+-                                                                                                  std::unordered_set<OutputLayer *> &toUpdate,
++                                                                                                  QList<OutputLayer *> &toUpdate,
+                                                                                                   SurfaceItem *activeFullscreenItem)
+ {
+     QList<OutputLayer *> unusedOutputLayers = outputLayers;
+@@ -925,13 +934,18 @@ std::pair<QList<Compositor::LayerData>, std::expected<void, OutputError>> Compos
+     }
+ 
+     // disable entirely unused output layers
++    const bool directScanoutFirst = LatencyExperiment::directScanoutFirst();
+     for (OutputLayer *layer : unusedOutputLayers) {
+         overlayViews.erase(layer);
+         timers.erase(layer);
+         m_layerColorCache.erase(layer);
++        const bool wasEnabled = layer->isEnabled();
+         layer->setEnabled(false);
+-        // TODO only add the layer to `toUpdate` when necessary
+-        toUpdate.insert(layer);
++        if (!directScanoutFirst || wasEnabled || layer->needsDisableCommit()) {
++            if (!toUpdate.contains(layer)) {
++                toUpdate.push_back(layer);
++            }
++        }
+     }
+ 
+     // Move the trailing encode of directly scanned out layers' color pipelines to the
+@@ -941,7 +955,6 @@ std::pair<QList<Compositor::LayerData>, std::expected<void, OutputError>> Compos
+     // note that layerBlendingColor may already be an intermediate from the last frame's offload
+     const auto baseBlend = backendOutput->blendingColor();
+     const bool allowMultiLayerOffload = LatencyExperiment::linearCursorOffload();
+-    const bool directScanoutFirst = LatencyExperiment::directScanoutFirst();
+     const bool sceneComposited = std::ranges::any_of(layers, [sceneView](const LayerData &layer) {
+         return layer.view == sceneView;
+     });
+@@ -1058,6 +1071,7 @@ void Compositor::composite(RenderLoop *renderLoop)
+     // - there's not enough steps to do a smooth animation
+     // - the brightness device is external, most of them do an animation on their own
+     if (!output->currentBrightness().has_value()
++        || *output->currentBrightness() == output->brightnessSetting()
+         || (!output->highDynamicRange() && output->brightnessDevice() && !output->isInternal())
+         || (!output->highDynamicRange() && output->brightnessDevice() && output->brightnessDevice()->brightnessSteps() < 5)) {
+         frame->setBrightness(output->brightnessSetting());
+@@ -1166,24 +1180,34 @@ void Compositor::composite(RenderLoop *renderLoop)
+     const QList<Item *> layerCandidates = scene->layerCandidates(allowedOutputLayers.size());
+     auto idealLayerAssignments = assignLayers(primaryView, layerCandidates, allowedOutputLayers);
+ 
++    const auto buildScenePlusCursor = [&]() {
++        QList<Item *> ret;
++        for (Item *item : layerCandidates) {
++            if (qobject_cast<CursorItem *>(item) != nullptr) {
++                ret.push_back(item);
++            }
++        }
++        ret.push_back(scene->containerItem());
++        return ret;
++    };
++    const auto buildSceneOnly = [&]() {
++        return QList<Item *>{scene->containerItem()};
++    };
++
+     // fallback 1
+-    auto scenePlusCursor = layerCandidates | std::views::filter([](Item *item) {
+-        return qobject_cast<CursorItem *>(item) != nullptr;
+-    }) | std::ranges::to<QList>();
+-    scenePlusCursor.push_back(scene->containerItem());
+     if (!idealLayerAssignments.has_value()) {
+-        idealLayerAssignments = assignLayers(primaryView, scenePlusCursor, allowedOutputLayers);
++        idealLayerAssignments = assignLayers(primaryView, buildScenePlusCursor(), allowedOutputLayers);
+     }
+ 
+     // fallback 2
+-    QList<Item *> sceneOnly{scene->containerItem()};
+     if (!idealLayerAssignments.has_value()) {
+-        idealLayerAssignments = assignLayers(primaryView, sceneOnly, allowedOutputLayers);
++        idealLayerAssignments = assignLayers(primaryView, buildSceneOnly(), allowedOutputLayers);
+         // this must always work
+         Q_ASSERT(idealLayerAssignments.has_value());
+     }
+ 
+-    std::unordered_set<OutputLayer *> toUpdate;
++    QList<OutputLayer *> toUpdate;
++    toUpdate.reserve(allowedOutputLayers.size());
+     auto [layers, result] = setupLayers(primaryView, logicalOutput, output, allowedOutputLayers,
+                                         *idealLayerAssignments, frame, toUpdate, activeFullscreenItem);
+ 
+@@ -1197,7 +1221,7 @@ void Compositor::composite(RenderLoop *renderLoop)
+             return layer.highPriority;
+         });
+         if (!fallback1) {
+-            idealLayerAssignments = assignLayers(primaryView, scenePlusCursor, allowedOutputLayers);
++            idealLayerAssignments = assignLayers(primaryView, buildScenePlusCursor(), allowedOutputLayers);
+             std::tie(layers, result) = setupLayers(primaryView, logicalOutput, output, allowedOutputLayers,
+                                                    *idealLayerAssignments, frame, toUpdate, activeFullscreenItem);
+         }
+@@ -1208,7 +1232,7 @@ void Compositor::composite(RenderLoop *renderLoop)
+             if (s_latencyCaptureEnabled) {
+                 frame->recordPresentationFallback();
+             }
+-            idealLayerAssignments = assignLayers(primaryView, sceneOnly, allowedOutputLayers);
++            idealLayerAssignments = assignLayers(primaryView, buildSceneOnly(), allowedOutputLayers);
+             std::tie(layers, result) = setupLayers(primaryView, logicalOutput, output, allowedOutputLayers,
+                                                    *idealLayerAssignments, frame, toUpdate, activeFullscreenItem);
+         }
+@@ -1231,7 +1255,9 @@ void Compositor::composite(RenderLoop *renderLoop)
+             if (!staleColor && !layer.view->layer()->needsRepaint()) {
+                 continue;
+             }
+-            toUpdate.insert(layer.view->layer());
++            if (!toUpdate.contains(layer.view->layer())) {
++                toUpdate.push_back(layer.view->layer());
++            }
+             layer.surfaceDamage |= layer.view->collectDamage();
+             layer.surfaceDamage |= layer.view->layer()->deviceRepaints();
+             if (staleColor) {
+@@ -1250,8 +1276,7 @@ void Compositor::composite(RenderLoop *renderLoop)
+         return {};
+     };
+     const auto present = [&]() {
+-        // TODO make Output::present take a set instead of a list
+-        return presentOutput(output, toUpdate | std::ranges::to<QList>(), frame);
++        return presentOutput(output, toUpdate, frame);
+     };
+ 
+     // now actually render the layers that need rendering
+@@ -1288,7 +1313,7 @@ void Compositor::composite(RenderLoop *renderLoop)
+             return layer.highPriority;
+         });
+         if (!fallback1) {
+-            idealLayerAssignments = assignLayers(primaryView, scenePlusCursor, allowedOutputLayers);
++            idealLayerAssignments = assignLayers(primaryView, buildScenePlusCursor(), allowedOutputLayers);
+             std::tie(layers, result) = setupLayers(primaryView, logicalOutput, output, allowedOutputLayers, *idealLayerAssignments, frame, toUpdate, activeFullscreenItem);
+             result = result.and_then(renderLayers).and_then(present);
+         }
+@@ -1296,7 +1321,7 @@ void Compositor::composite(RenderLoop *renderLoop)
+         // if this still doesn't work, fall back to primary only
+         const bool fallback2 = layers.size() == 1 && layers.front().view == primaryView;
+         if (!result && !fallback2) {
+-            idealLayerAssignments = assignLayers(primaryView, sceneOnly, allowedOutputLayers);
++            idealLayerAssignments = assignLayers(primaryView, buildSceneOnly(), allowedOutputLayers);
+             std::tie(layers, result) = setupLayers(primaryView, logicalOutput, output, allowedOutputLayers, *idealLayerAssignments, frame, toUpdate, activeFullscreenItem);
+             result = result.and_then(renderLayers).and_then(present);
+             if (result && !fallback1) {
+@@ -1315,10 +1340,16 @@ void Compositor::composite(RenderLoop *renderLoop)
+         const auto start = std::chrono::steady_clock::now();
+         scene->frame(primaryView, frame.get());
+         primaryView->postPaint();
++        if (LatencyExperiment::directScanoutFirst() && waylandServer() && waylandServer()->display()) {
++            waylandServer()->display()->flush();
++        }
+         frame->recordPostPaint(std::chrono::steady_clock::now() - start);
+     } else {
+         scene->frame(primaryView, frame.get());
+         primaryView->postPaint();
++        if (LatencyExperiment::directScanoutFirst() && waylandServer() && waylandServer()->display()) {
++            waylandServer()->display()->flush();
++        }
+     }
+ 
+     // the layers have to stay valid until after postPaint, so this needs to happen after it
+diff --git a/src/compositor.h b/src/compositor.h
+index 710d782..6554037 100644
+--- a/src/compositor.h
++++ b/src/compositor.h
+@@ -138,6 +138,7 @@ protected:
+         ColorPipeline::InputType inputType = ColorPipeline::InputType::FixedPoint;
+         QMatrix4x4 postMatrix;
+         ColorPipeline pipeline;
++        uint64_t appliedPipelineId = 0;
+     };
+     struct ProactiveScanoutHint
+     {
+@@ -156,7 +157,7 @@ protected:
+                                                                                           const QList<OutputLayer *> &outputLayers,
+                                                                                           const std::unordered_map<OutputLayer *, Item *> &assignments,
+                                                                                           const std::shared_ptr<OutputFrame> &frame,
+-                                                                                          std::unordered_set<OutputLayer *> &toUpdate,
++                                                                                          QList<OutputLayer *> &toUpdate,
+                                                                                           SurfaceItem *activeFullscreenItem);
+ 
+     CompositingType m_selectedCompositor = NoCompositing;
+diff --git a/src/core/latencyexperiment.cpp b/src/core/latencyexperiment.cpp
+index 68b4bfa..a449537 100644
+--- a/src/core/latencyexperiment.cpp
++++ b/src/core/latencyexperiment.cpp
+@@ -126,6 +126,7 @@ struct PolicySettings
+     bool tearingWithOtherPlanes;
+     bool earlyBufferApply;
+     bool directScanoutFirst;
++    bool nvidiaInFenceSubmit;
+ };
+ 
+ static PolicySettings readEnvironmentDefaults()
+@@ -142,6 +143,7 @@ static PolicySettings readEnvironmentDefaults()
+         .tearingWithOtherPlanes = environmentVariableIntValue("KWIN_TEARING_WITH_OTHER_PLANES").value_or(1) == 1,
+         .earlyBufferApply = environmentVariableIntValue("KWIN_EARLY_BUFFER_APPLY").value_or(1) == 1,
+         .directScanoutFirst = environmentVariableIntValue("KWIN_DIRECT_SCANOUT_FIRST").value_or(1) == 1,
++        .nvidiaInFenceSubmit = environmentVariableIntValue("KWIN_NVIDIA_IN_FENCE_SUBMIT").value_or(0) == 1,
+     };
+ }
+ 
+@@ -167,18 +169,19 @@ static void apply(const PolicySettings &settings)
+     policy.tearingWithOtherPlanes.store(active && settings.tearingWithOtherPlanes, std::memory_order_relaxed);
+     policy.earlyBufferApply.store(active && settings.earlyBufferApply, std::memory_order_relaxed);
+     policy.directScanoutFirst.store(active && settings.directScanoutFirst, std::memory_order_relaxed);
++    policy.nvidiaInFenceSubmit.store(active && settings.nvidiaInFenceSubmit, std::memory_order_relaxed);
+ 
+     // "I installed it and saw no difference" is the report a kernel mismatch or
+     // an Enabled=false override produces, so the active policy has to be stated
+     // rather than inferred. This runs on policy application only, never on a
+     // frame path.
+-    qCDebug(KWIN_CORE, "Latency experiment policy: active=%d (kernel gate=%d, enabled=%d), margin mode=%d, budget mode=%d, vrr coalescing=%d, margin=%dus, adaptive drm safety margin=%d, nvidia output lut=%d, linear cursor offload=%d, tearing with other planes=%d, early buffer apply=%d, direct scanout first=%d",
++    qCDebug(KWIN_CORE, "Latency experiment policy: active=%d (kernel gate=%d, enabled=%d), margin mode=%d, budget mode=%d, vrr coalescing=%d, margin=%dus, adaptive drm safety margin=%d, nvidia output lut=%d, linear cursor offload=%d, tearing with other planes=%d, early buffer apply=%d, direct scanout first=%d, nvidia in-fence submit=%d",
+             active ? 1 : 0, kernelAllowed() ? 1 : 0, settings.enabled ? 1 : 0,
+             LatencyExperiment::schedulerMarginMode(), LatencyExperiment::renderBudgetMode(), LatencyExperiment::vrrRepaintCoalescing() ? 1 : 0,
+             policy.schedulerMarginUs.load(std::memory_order_relaxed), LatencyExperiment::adaptiveSafetyMargin() ? 1 : 0,
+             LatencyExperiment::nvidiaOutputLut() ? 1 : 0, LatencyExperiment::linearCursorOffload() ? 1 : 0,
+             LatencyExperiment::tearingWithOtherPlanes() ? 1 : 0, LatencyExperiment::earlyBufferApply() ? 1 : 0,
+-            LatencyExperiment::directScanoutFirst() ? 1 : 0);
++            LatencyExperiment::directScanoutFirst() ? 1 : 0, LatencyExperiment::nvidiaInFenceSubmit() ? 1 : 0);
+ }
+ 
+ static void load(const KSharedConfig::Ptr &config)
+@@ -197,6 +200,7 @@ static void load(const KSharedConfig::Ptr &config)
+         .tearingWithOtherPlanes = group.readEntry("TearingWithOtherPlanes", defaults.tearingWithOtherPlanes),
+         .earlyBufferApply = group.readEntry("EarlyBufferApply", defaults.earlyBufferApply),
+         .directScanoutFirst = group.readEntry("DirectScanoutFirst", defaults.directScanoutFirst),
++        .nvidiaInFenceSubmit = group.readEntry("NvidiaInFenceSubmit", defaults.nvidiaInFenceSubmit),
+     });
+ }
+ 
+diff --git a/src/core/latencyexperiment.h b/src/core/latencyexperiment.h
+index e28f2c6..092ff9c 100644
+--- a/src/core/latencyexperiment.h
++++ b/src/core/latencyexperiment.h
+@@ -70,6 +70,7 @@ struct Policy
+     std::atomic<bool> tearingWithOtherPlanes{false};
+     std::atomic<bool> earlyBufferApply{false};
+     std::atomic<bool> directScanoutFirst{false};
++    std::atomic<bool> nvidiaInFenceSubmit{false};
+ };
+ 
+ KWIN_EXPORT extern Policy policy;
+@@ -142,4 +143,13 @@ inline bool directScanoutFirst()
+     return policy.directScanoutFirst.load(std::memory_order_relaxed);
+ }
+ 
++// Experimental opt-in: pass unsignaled primary-plane sync_file fences via DRM
++// IN_FENCE_FD on NVIDIA so NVKMS display semaphores wait in hardware and the
++// atomic commit ioctl overlaps with GPU rendering. Defaults off; auto-falls
++// back to userspace ppoll() on any driver rejection.
++inline bool nvidiaInFenceSubmit()
++{
++    return policy.nvidiaInFenceSubmit.load(std::memory_order_relaxed);
++}
++
+ } // namespace KWin::LatencyExperiment
+diff --git a/src/core/outputlayer.cpp b/src/core/outputlayer.cpp
+index 9d77409..d17cb9f 100644
+--- a/src/core/outputlayer.cpp
++++ b/src/core/outputlayer.cpp
+@@ -9,9 +9,18 @@
+ #include "scene/surfaceitem_wayland.h"
+ #include "wayland/surface.h"
+ 
++#include <atomic>
++
+ namespace KWin
+ {
+ 
++namespace
++{
++
++std::atomic<uint64_t> s_nextLayerColorPipelineId{2};
++
++}
++
+ OutputLayer::OutputLayer(BackendOutput *output, OutputLayerType type)
+     : m_type(type)
+     , m_output(output)
+@@ -118,6 +127,12 @@ bool OutputLayer::importScanoutBuffer(GraphicsBuffer *buffer, FileDescriptor &&s
+     return false;
+ }
+ 
++bool OutputLayer::importScanoutBufferShared(GraphicsBuffer *buffer, std::shared_ptr<FileDescriptor> syncFd, bool alreadyReadable, const std::shared_ptr<OutputFrame> &frame)
++{
++    Q_UNUSED(alreadyReadable);
++    return importScanoutBuffer(buffer, syncFd ? syncFd->duplicate() : FileDescriptor{}, frame);
++}
++
+ SurfaceItem *OutputLayer::presentedDirectScanoutItem() const
+ {
+     return nullptr;
+@@ -149,6 +164,11 @@ bool OutputLayer::isEnabled() const
+     return m_enabled;
+ }
+ 
++bool OutputLayer::needsDisableCommit() const
++{
++    return true;
++}
++
+ RectF OutputLayer::sourceRect() const
+ {
+     return m_sourceRect;
+@@ -192,6 +212,12 @@ FormatModifierMap OutputLayer::supportedAsyncDrmFormats() const
+     return supportedDrmFormats();
+ }
+ 
++bool OutputLayer::supportsDrmFormat(uint32_t format, uint64_t modifier, bool async) const
++{
++    const auto formats = async ? supportedAsyncDrmFormats() : supportedDrmFormats();
++    return formats.containsFormat(format, modifier);
++}
++
+ void OutputLayer::setOffloadTransform(const OutputTransform &transform)
+ {
+     m_offloadTransform = transform;
+@@ -207,6 +233,11 @@ const ColorPipeline &OutputLayer::colorPipeline() const
+     return m_colorPipeline;
+ }
+ 
++uint64_t OutputLayer::colorPipelineId() const
++{
++    return m_colorPipelineId;
++}
++
+ const std::shared_ptr<ColorDescription> &OutputLayer::colorDescription() const
+ {
+     return m_color;
+@@ -221,7 +252,10 @@ void OutputLayer::setColor(const std::shared_ptr<ColorDescription> &color, Rende
+ {
+     m_color = color;
+     m_renderingIntent = intent;
+-    m_colorPipeline = pipeline;
++    if (m_colorPipeline != pipeline) {
++        m_colorPipeline = pipeline;
++        m_colorPipelineId = s_nextLayerColorPipelineId.fetch_add(1, std::memory_order_relaxed);
++    }
+ }
+ 
+ bool OutputLayer::preparePresentationTest()
+diff --git a/src/core/outputlayer.h b/src/core/outputlayer.h
+index 6c7717b..231af01 100644
+--- a/src/core/outputlayer.h
++++ b/src/core/outputlayer.h
+@@ -102,6 +102,10 @@ public:
+      */
+     void setEnabled(bool enable);
+     bool isEnabled() const;
++    /**
++     * Returns whether disabling this layer still requires submitting a disable commit.
++     */
++    virtual bool needsDisableCommit() const;
+ 
+     /**
+      * If the output backend needs to test presentations,
+@@ -136,6 +140,7 @@ public:
+      * Attempts to import the buffer for direct scanout
+      */
+     virtual bool importScanoutBuffer(GraphicsBuffer *buffer, FileDescriptor &&syncFd, const std::shared_ptr<OutputFrame> &frame);
++    virtual bool importScanoutBufferShared(GraphicsBuffer *buffer, std::shared_ptr<FileDescriptor> syncFd, bool alreadyReadable, const std::shared_ptr<OutputFrame> &frame);
+     /**
+      * Returns the item whose buffer is presented directly by display hardware.
+      */
+@@ -147,6 +152,7 @@ public:
+     DrmDevice *scanoutDevice() const;
+     virtual FormatModifierMap supportedDrmFormats() const = 0;
+     virtual FormatModifierMap supportedAsyncDrmFormats() const;
++    virtual bool supportsDrmFormat(uint32_t format, uint64_t modifier, bool async = false) const;
+ 
+     /**
+      * Returns the source rect this output layer should sample from, in buffer local coordinates
+@@ -170,6 +176,7 @@ public:
+     void setBufferTransform(const OutputTransform &transform);
+ 
+     const ColorPipeline &colorPipeline() const;
++    uint64_t colorPipelineId() const;
+     const std::shared_ptr<ColorDescription> &colorDescription() const;
+     RenderingIntent renderIntent() const;
+     void setColor(const std::shared_ptr<ColorDescription> &color, RenderingIntent intent, const ColorPipeline &pipeline);
+@@ -202,6 +209,7 @@ protected:
+     OutputTransform m_offloadTransform = OutputTransform::Kind::Normal;
+     OutputTransform m_bufferTransform = OutputTransform::Kind::Normal;
+     ColorPipeline m_colorPipeline;
++    uint64_t m_colorPipelineId = 1;
+     std::shared_ptr<ColorDescription> m_color = ColorDescription::sRGB;
+     RenderingIntent m_renderingIntent = RenderingIntent::Perceptual;
+     QPointer<SurfaceItem> m_scanoutCandidate;
+diff --git a/src/core/renderloop.cpp b/src/core/renderloop.cpp
+index 82a5edb..e9a5aae 100644
+--- a/src/core/renderloop.cpp
++++ b/src/core/renderloop.cpp
+@@ -7,6 +7,7 @@
+ #include "renderloop.h"
+ #include "backendoutput.h"
+ #include "latencyexperiment.h"
++#include "main.h"
+ #include "options.h"
+ #include "renderloop_p.h"
+ #include "scene/surfaceitem.h"
+@@ -14,16 +15,65 @@
+ #include "window.h"
+ #include "workspace.h"
+ 
++#include <QCoreApplication>
++#include <algorithm>
++#include <vector>
++
+ using namespace std::chrono_literals;
+ 
+ namespace KWin
+ {
+ 
++namespace
++{
++
++thread_local int s_immediateBatchScopeDepth = 0;
++thread_local std::vector<RenderLoopPrivate *> s_pendingImmediateLoops;
++
++}
++
++RenderLoopPrivate::ImmediateDispatchScope::ImmediateDispatchScope()
++{
++    ++s_immediateBatchScopeDepth;
++}
++
++RenderLoopPrivate::ImmediateDispatchScope::~ImmediateDispatchScope()
++{
++    --s_immediateBatchScopeDepth;
++    if (s_immediateBatchScopeDepth > 0 || s_pendingImmediateLoops.empty()) {
++        return;
++    }
++    // Drain outside the batch scope so any re-entrant scheduleRepaint() falls
++    // back to compositeTimer instead of spinning.
++    std::vector<RenderLoopPrivate *> ready;
++    ready.swap(s_pendingImmediateLoops);
++    for (RenderLoopPrivate *loop : ready) {
++        if (!loop->immediateDispatchPending) {
++            continue;
++        }
++        loop->immediateDispatchPending = false;
++        const auto *app = qobject_cast<Application *>(QCoreApplication::instance());
++        if (!loop->inhibitCount && (!app || !app->isTerminating())) {
++            loop->dispatch();
++        }
++    }
++}
++
+ RenderLoopPrivate *RenderLoopPrivate::get(RenderLoop *loop)
+ {
+     return loop->d.get();
+ }
+ 
++bool RenderLoopPrivate::isScheduled() const
++{
++    return compositeTimer.isActive() || immediateDispatchPending;
++}
++
++bool RenderLoopPrivate::isTimerActive() const
++{
++    return compositeTimer.isActive();
++}
++
+ static const bool s_latencyCapture = LatencyExperiment::captureEnabled();
+ static const bool s_printDebugInfo = LatencyExperiment::kernelAllowed() && (s_latencyCapture || qEnvironmentVariableIntValue("KWIN_LOG_PERFORMANCE_DATA") != 0);
+ static const uint64_t s_compositorTelemetrySampleDivisor = LatencyExperiment::telemetrySampleDivisor("KWIN_COMPOSITOR_TELEMETRY_SAMPLE_DIVISOR", 16);
+@@ -88,6 +138,14 @@ RenderLoopPrivate::RenderLoopPrivate(RenderLoop *q, BackendOutput *output)
+     }
+ }
+ 
++RenderLoopPrivate::~RenderLoopPrivate()
++{
++    if (immediateDispatchPending) {
++        std::erase(s_pendingImmediateLoops, this);
++        immediateDispatchPending = false;
++    }
++}
++
+ static std::chrono::nanoseconds renderBudgetFloor(std::chrono::nanoseconds refreshDuration)
+ {
+     return std::min<std::chrono::nanoseconds>(std::max(refreshDuration / 256, 1ns), 20us);
+@@ -407,12 +465,13 @@ static unsigned int adaptiveMarginPathNumber(RenderLoopPrivate::AdaptiveMarginPa
+ 
+ void RenderLoopPrivate::scheduleNextRepaint(std::optional<std::chrono::steady_clock::time_point> presentNotBefore)
+ {
+-    if (kwinApp()->isTerminating() || preparingNewFrame) {
++    const auto *app = qobject_cast<Application *>(QCoreApplication::instance());
++    if ((app && app->isTerminating()) || preparingNewFrame) {
+         return;
+     }
+     const std::chrono::nanoseconds now = std::chrono::steady_clock::now().time_since_epoch();
+     const std::chrono::nanoseconds presentNotBeforeTime = presentNotBefore ? presentNotBefore->time_since_epoch() : now;
+-    if (compositeTimer.isActive() && presentNotBeforeTime >= lastPresentNotBefore) {
++    if (isScheduled() && presentNotBeforeTime >= lastPresentNotBefore) {
+         // this would present later than what we already scheduled for,
+         // so we can ignore it
+         return;
+@@ -494,7 +553,7 @@ void RenderLoopPrivate::scheduleRepaint(std::chrono::nanoseconds lastTargetTimes
+             }
+         }
+ 
+-        if (compositeTimer.isActive() && presentNotBefore >= lastPresentNotBefore) {
++        if (isScheduled() && presentNotBefore >= lastPresentNotBefore) {
+             // we already scheduled this frame, but we got a new timestamp
+             // which might require starting to composite earlier than we planned.
+             // It's important here that we do not change the targeted vblank interval,
+@@ -519,7 +578,7 @@ void RenderLoopPrivate::scheduleRepaint(std::chrono::nanoseconds lastTargetTimes
+         }
+     }
+ 
+-    if (compositeTimer.isActive()) {
++    if (isScheduled()) {
+         // a frame was previously scheduled,
+         if (presentNotBefore >= lastPresentNotBefore) {
+             // but we have an updated timestamp for the same refresh cycle
+@@ -545,7 +604,23 @@ void RenderLoopPrivate::scheduleRepaint(std::chrono::nanoseconds lastTargetTimes
+     const std::chrono::nanoseconds nextRenderTimestamp = nextPresentationTimestamp - expectedCompositingTime;
+     desiredWakeTimestamp = nextRenderTimestamp;
+     armedWakeTimestamp = std::max(nextRenderTimestamp, currentTime);
+-    compositeTimer.start(nextRenderTimestamp);
++    // On immediate VRR-idle and tearing frames, nextRenderTimestamp is already
++    // at or before currentTime. Inside a Wayland or DRM event dispatch batch,
++    // dispatch at the end of the current batch instead of paying a timerfd_settime
++    // + epoll_wait + read round-trip (~13-25 us) for an already-expired deadline.
++    if (LatencyExperiment::directScanoutFirst() && nextRenderTimestamp <= currentTime && s_immediateBatchScopeDepth > 0) {
++        compositeTimer.stop();
++        if (!immediateDispatchPending) {
++            immediateDispatchPending = true;
++            s_pendingImmediateLoops.push_back(this);
++        }
++    } else {
++        if (immediateDispatchPending) {
++            std::erase(s_pendingImmediateLoops, this);
++            immediateDispatchPending = false;
++        }
++        compositeTimer.start(nextRenderTimestamp);
++    }
+ }
+ 
+ void RenderLoopPrivate::notifyFrameDropped()
+@@ -639,7 +714,7 @@ void RenderLoopPrivate::notifyFrameCompleted(std::chrono::nanoseconds timestamp,
+         renderJournal.add(stockRenderDuration, timestamp);
+     }
+     const auto now = std::chrono::steady_clock::now().time_since_epoch();
+-    if (compositeTimer.isActive() && now > lastPresentNotBefore) {
++    if (isScheduled() && now > lastPresentNotBefore) {
+         // reschedule to match the new timestamp and render time
+         scheduleRepaint(lastPresentationTimestamp, now);
+     }
+@@ -696,6 +771,10 @@ void RenderLoop::inhibit()
+ 
+     if (d->inhibitCount == 1) {
+         d->compositeTimer.stop();
++        if (d->immediateDispatchPending) {
++            std::erase(s_pendingImmediateLoops, d.get());
++            d->immediateDispatchPending = false;
++        }
+     }
+ }
+ 
+@@ -735,7 +814,7 @@ void RenderLoop::setRefreshRate(int refreshRate)
+     d->resetAdaptiveRenderBudgets();
+     Q_EMIT refreshRateChanged();
+ 
+-    if (d->compositeTimer.isActive()) {
++    if (d->isScheduled()) {
+         d->scheduleRepaint(d->lastPresentationTimestamp, std::chrono::steady_clock::now().time_since_epoch());
+     }
+ }
+diff --git a/src/core/renderloop_p.h b/src/core/renderloop_p.h
+index c48663e..2956a9f 100644
+--- a/src/core/renderloop_p.h
++++ b/src/core/renderloop_p.h
+@@ -68,6 +68,19 @@ public:
+ 
+     static RenderLoopPrivate *get(RenderLoop *loop);
+     explicit RenderLoopPrivate(RenderLoop *q, BackendOutput *output);
++    ~RenderLoopPrivate();
++
++    class KWIN_EXPORT ImmediateDispatchScope
++    {
++    public:
++        ImmediateDispatchScope();
++        ~ImmediateDispatchScope();
++        ImmediateDispatchScope(const ImmediateDispatchScope &) = delete;
++        ImmediateDispatchScope &operator=(const ImmediateDispatchScope &) = delete;
++    };
++
++    bool isScheduled() const;
++    bool isTimerActive() const;
+ 
+     void dispatch();
+ 
+@@ -121,6 +134,7 @@ public:
+     bool wasTripleBuffering = false;
+     int doubleBufferingCounter = 0;
+     PreciseTimer compositeTimer;
++    bool immediateDispatchPending = false;
+     RenderJournal renderJournal;
+     int refreshRate = 60000;
+     int pendingFrameCount = 0;
+diff --git a/src/scene/surfaceitem.cpp b/src/scene/surfaceitem.cpp
+index c3eb354..847ead2 100644
+--- a/src/scene/surfaceitem.cpp
++++ b/src/scene/surfaceitem.cpp
+@@ -45,19 +45,38 @@ GraphicsBuffer *SurfaceItem::buffer() const
+ }
+ 
+ const FileDescriptor &SurfaceItem::syncFd() const
++{
++    static const FileDescriptor s_empty;
++    return m_bufferSync ? *m_bufferSync : s_empty;
++}
++
++const std::shared_ptr<FileDescriptor> &SurfaceItem::sharedSyncFd() const
+ {
+     return m_bufferSync;
+ }
+ 
++bool SurfaceItem::isSyncFdSignaled() const
++{
++    return m_bufferSyncSignaled;
++}
++
+ void SurfaceItem::setBuffer(GraphicsBuffer *buffer, FileDescriptor &&syncFd)
++{
++    setBuffer(buffer, syncFd.isValid() ? std::make_shared<FileDescriptor>(std::move(syncFd)) : nullptr, false);
++}
++
++void SurfaceItem::setBuffer(GraphicsBuffer *buffer, std::shared_ptr<FileDescriptor> syncFd, bool alreadySignaled)
+ {
+     if (buffer) {
+         m_bufferRef = buffer;
+         m_bufferSync = std::move(syncFd);
++        m_bufferSyncSignaled = alreadySignaled && (!m_bufferSync || !m_bufferSync->isValid());
+         m_hasAlphaChannel = buffer->hasAlphaChannel();
+         setBufferSize(buffer->size());
+     } else {
+         m_bufferRef = nullptr;
++        m_bufferSync.reset();
++        m_bufferSyncSignaled = false;
+         m_hasAlphaChannel = false;
+         setBufferSize(QSize(0, 0));
+     }
+@@ -191,7 +210,7 @@ void SurfaceItem::preprocess(ItemRenderer *renderer)
+     }
+ 
+     if (!texture || texture->size() != m_bufferSize) {
+-        texture = renderer->createTexture(buffer(), m_bufferSync, m_bufferReleasePoint, colorDescription());
++        texture = renderer->createTexture(buffer(), syncFd(), m_bufferReleasePoint, colorDescription());
+         if (texture) {
+             resetDamage(renderer->renderDevice());
+         }
+@@ -200,7 +219,7 @@ void SurfaceItem::preprocess(ItemRenderer *renderer)
+ 
+     const Region region = damage(renderer->renderDevice());
+     if (!region.isEmpty()) {
+-        texture->attach(buffer(), m_bufferSync, region, m_bufferReleasePoint, colorDescription());
++        texture->attach(buffer(), syncFd(), region, m_bufferReleasePoint, colorDescription());
+         resetDamage(renderer->renderDevice());
+     }
+ }
+diff --git a/src/scene/surfaceitem.h b/src/scene/surfaceitem.h
+index 3fe198b..b71051a 100644
+--- a/src/scene/surfaceitem.h
++++ b/src/scene/surfaceitem.h
+@@ -36,7 +36,10 @@ public:
+ 
+     GraphicsBuffer *buffer() const;
+     const FileDescriptor &syncFd() const;
++    const std::shared_ptr<FileDescriptor> &sharedSyncFd() const;
++    bool isSyncFdSignaled() const;
+     void setBuffer(GraphicsBuffer *buffer, FileDescriptor &&syncFd);
++    void setBuffer(GraphicsBuffer *buffer, std::shared_ptr<FileDescriptor> syncFd, bool alreadySignaled = false);
+ 
+     void setBufferReleasePoint(const std::shared_ptr<SyncReleasePoint> &releasePoint);
+ 
+@@ -84,7 +87,8 @@ protected:
+     OutputTransform m_bufferToSurfaceTransform;
+     OutputTransform m_surfaceToBufferTransform;
+     GraphicsBufferRef m_bufferRef;
+-    FileDescriptor m_bufferSync;
++    std::shared_ptr<FileDescriptor> m_bufferSync;
++    bool m_bufferSyncSignaled = false;
+     RectF m_bufferSourceBox;
+     QSize m_bufferSize;
+     QSizeF m_destinationSize;
+diff --git a/src/scene/surfaceitem_wayland.cpp b/src/scene/surfaceitem_wayland.cpp
+index 2bc0fdb..f104bb3 100644
+--- a/src/scene/surfaceitem_wayland.cpp
++++ b/src/scene/surfaceitem_wayland.cpp
+@@ -78,7 +78,7 @@ SurfaceItemWayland::SurfaceItemWayland(SurfaceInterface *surface, Item *parent)
+     setDestinationSize(surface->size());
+     setBufferTransform(surface->bufferTransform());
+     setBufferSourceBox(surface->bufferSourceBox());
+-    setBuffer(surface->buffer(), surface->bufferAcquireFence().duplicate());
++    setBuffer(surface->buffer(), surface->bufferAcquireFenceShared(), surface->bufferAcquireFenceSignaled());
+     m_bufferReleasePoint = m_surface->bufferReleasePoint();
+     setColorDescription(surface->colorDescription());
+     setRenderingIntent(surface->renderingIntent());
+@@ -111,7 +111,7 @@ void SurfaceItemWayland::handleSurfaceSizeChanged()
+ 
+ void SurfaceItemWayland::handleBufferChanged()
+ {
+-    setBuffer(m_surface->buffer(), m_surface->bufferAcquireFence().duplicate());
++    setBuffer(m_surface->buffer(), m_surface->bufferAcquireFenceShared(), m_surface->bufferAcquireFenceSignaled());
+ }
+ 
+ void SurfaceItemWayland::handleBufferSourceBoxChanged()
+diff --git a/src/wayland/display.cpp b/src/wayland/display.cpp
+index 92e2dc4..f751002 100644
+--- a/src/wayland/display.cpp
++++ b/src/wayland/display.cpp
+@@ -9,6 +9,7 @@
+ #include "config-kwin.h"
+ 
+ #include "clientconnection.h"
++#include "core/renderloop_p.h"
+ #include "display_p.h"
+ #include "linuxdmabufv1clientbuffer_p.h"
+ #include "output.h"
+@@ -135,6 +136,7 @@ bool Display::start()
+ 
+ void Display::dispatchEvents()
+ {
++    RenderLoopPrivate::ImmediateDispatchScope batchDispatch;
+     if (wl_event_loop_dispatch(d->loop, 0) != 0) {
+         qCWarning(KWIN_CORE) << "Error on dispatching Wayland event loop";
+     }
+diff --git a/src/wayland/surface.cpp b/src/wayland/surface.cpp
+index f71019d..99d4a00 100644
+--- a/src/wayland/surface.cpp
++++ b/src/wayland/surface.cpp
+@@ -560,6 +560,7 @@ void SurfaceState::mergeInto(SurfaceState *target)
+         target->offset = offset;
+         target->acquirePoint = std::move(acquirePoint);
+         target->acquireFence = std::move(acquireFence);
++        target->acquireFenceSignaled = std::exchange(acquireFenceSignaled, false);
+         target->releasePoint = std::move(releasePoint);
+     }
+ 
+@@ -628,7 +629,10 @@ void SurfaceInterfacePrivate::applyState(SurfaceState *next)
+     // attaches the same wl_buffer again, and clearing a previous acquire fence
+     // drops stale sync_file state from the SurfaceItem as well.
+     const bool bufferChanged = (next->committed & SurfaceState::Field::Buffer)
+-        && (current->buffer != next->buffer || next->acquireFence.isValid() || current->acquireFence.isValid());
++        && (current->buffer != next->buffer
++            || (next->acquireFence && next->acquireFence->isValid())
++            || (current->acquireFence && current->acquireFence->isValid())
++            || current->acquireFenceSignaled != next->acquireFenceSignaled);
+     const bool opaqueRegionChanged = (next->committed & SurfaceState::Field::Opaque);
+     const bool transformChanged = (next->committed & SurfaceState::Field::BufferTransform) && (current->bufferTransform != next->bufferTransform);
+     const bool shadowChanged = (next->committed & SurfaceState::Field::Shadow);
+@@ -1317,10 +1321,21 @@ std::shared_ptr<SyncReleasePoint> SurfaceInterface::bufferReleasePoint() const
+ }
+ 
+ const FileDescriptor &SurfaceInterface::bufferAcquireFence() const
++{
++    static const FileDescriptor s_empty;
++    return d->current->acquireFence ? *d->current->acquireFence : s_empty;
++}
++
++const std::shared_ptr<FileDescriptor> &SurfaceInterface::bufferAcquireFenceShared() const
+ {
+     return d->current->acquireFence;
+ }
+ 
++bool SurfaceInterface::bufferAcquireFenceSignaled() const
++{
++    return d->current->acquireFenceSignaled;
++}
++
+ bool SurfaceInterface::earlyApplyAllowed() const
+ {
+     return d->earlyApplyAllowed;
+diff --git a/src/wayland/surface.h b/src/wayland/surface.h
+index 87aa608..51d5bb0 100644
+--- a/src/wayland/surface.h
++++ b/src/wayland/surface.h
+@@ -362,6 +362,8 @@ public:
+      * the buffer contents has to wait for a valid fence first.
+      */
+     const FileDescriptor &bufferAcquireFence() const;
++    const std::shared_ptr<FileDescriptor> &bufferAcquireFenceShared() const;
++    bool bufferAcquireFenceSignaled() const;
+ 
+     /**
+      * Whether the next buffer may be applied before its acquire point signals:
+diff --git a/src/wayland/surface_p.h b/src/wayland/surface_p.h
+index 6d1a0cb..b1c4c61 100644
+--- a/src/wayland/surface_p.h
++++ b/src/wayland/surface_p.h
+@@ -99,7 +99,12 @@ struct SurfaceState
+     } acquirePoint;
+     // The acquire point exported as a sync_file, set only when the state is
+     // applied before the point signals (LatencyExperiment::earlyBufferApply).
+-    FileDescriptor acquireFence;
++    // Shared across SurfaceInterface, SurfaceItem, and DrmFramebuffer so the
++    // sync_file fd is passed without dup()/close() churn.
++    std::shared_ptr<FileDescriptor> acquireFence;
++    // True when an explicit linux-drm-syncobj acquire point has already signaled
++    // so DrmFramebuffer can skip DMA_BUF_IOCTL_EXPORT_SYNC_FILE and poll().
++    bool acquireFenceSignaled = false;
+     std::shared_ptr<SyncObjReleasePoint> releasePoint;
+     double alphaMultiplier = 1;
+     YUVMatrixCoefficients yuvCoefficients = YUVMatrixCoefficients::Identity;
+diff --git a/src/wayland/transaction.cpp b/src/wayland/transaction.cpp
+index e4af4b2..7889940 100644
+--- a/src/wayland/transaction.cpp
++++ b/src/wayland/transaction.cpp
+@@ -263,9 +263,15 @@ bool Transaction::attachAcquireFence(TransactionEntry *entry) const
+     }
+     // When the acquire point has already signaled (CPU-bound or capped frames),
+     // apply immediately without carrying a signaled sync_file fd through
+-    // SurfaceItem, prepareDirectScanout, and DrmFramebuffer dup+poll churn.
++    // SurfaceItem, prepareDirectScanout, and DrmFramebuffer dup+poll churn, and
++    // mark it explicitly signaled so DrmFramebuffer does not fall back to
++    // DMA_BUF_IOCTL_EXPORT_SYNC_FILE.
+     if (!fence.isReadable()) {
+-        entry->state->acquireFence = std::move(fence);
++        entry->state->acquireFence = std::make_shared<FileDescriptor>(std::move(fence));
++        entry->state->acquireFenceSignaled = false;
++    } else {
++        entry->state->acquireFence.reset();
++        entry->state->acquireFenceSignaled = true;
+     }
+     return true;
+ }
+@@ -277,6 +283,7 @@ void Transaction::watchSyncObj(TransactionEntry *entry)
+         return;
+     }
+ 
++    entry->state->acquireFenceSignaled = true;
+     if (eventFd.isReadable()) {
+         return;
+     }

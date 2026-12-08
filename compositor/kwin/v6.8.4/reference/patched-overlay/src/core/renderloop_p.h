@@ -68,6 +68,19 @@ public:
 
     static RenderLoopPrivate *get(RenderLoop *loop);
     explicit RenderLoopPrivate(RenderLoop *q, BackendOutput *output);
+    ~RenderLoopPrivate();
+
+    class KWIN_EXPORT ImmediateDispatchScope
+    {
+    public:
+        ImmediateDispatchScope();
+        ~ImmediateDispatchScope();
+        ImmediateDispatchScope(const ImmediateDispatchScope &) = delete;
+        ImmediateDispatchScope &operator=(const ImmediateDispatchScope &) = delete;
+    };
+
+    bool isScheduled() const;
+    bool isTimerActive() const;
 
     void dispatch();
 
@@ -121,6 +134,7 @@ public:
     bool wasTripleBuffering = false;
     int doubleBufferingCounter = 0;
     PreciseTimer compositeTimer;
+    bool immediateDispatchPending = false;
     RenderJournal renderJournal;
     int refreshRate = 60000;
     int pendingFrameCount = 0;

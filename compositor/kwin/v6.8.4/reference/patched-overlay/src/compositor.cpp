@@ -37,6 +37,7 @@
 #include "scene/workspacescene.h"
 #include "utils/common.h"
 #include "utils/envvar.h"
+#include "wayland/display.h"
 #include "wayland/surface.h"
 #include "wayland_server.h"
 #include "window.h"
@@ -627,6 +628,7 @@ bool Compositor::prepareDirectScanout(RenderView *view, LogicalOutput *logicalOu
         colorCache.inputType = bufferType;
         colorCache.postMatrix = postMatrix;
         colorCache.pipeline = std::move(pipeline);
+        colorCache.appliedPipelineId = 0;
     }
 
     layer->setTargetRect(mapItemToOutputDeviceCoordinates(candidate, view, logicalOutput, backendOutput));
@@ -634,7 +636,13 @@ bool Compositor::prepareDirectScanout(RenderView *view, LogicalOutput *logicalOu
     layer->setSourceRect(candidate->bufferSourceBox());
     layer->setBufferTransform(candidate->bufferTransform());
     layer->setOffloadTransform(candidate->bufferTransform().combine(backendOutput->transform().inverted()));
-    layer->setColor(fromColor, intent, colorCache.pipeline);
+    if (colorCache.appliedPipelineId == 0
+        || layer->colorPipelineId() != colorCache.appliedPipelineId
+        || layer->colorDescription() != fromColor
+        || layer->renderIntent() != intent) {
+        layer->setColor(fromColor, intent, colorCache.pipeline);
+        colorCache.appliedPipelineId = layer->colorPipelineId();
+    }
     const auto scanoutCheck = layer->earlyScanoutCheckResult();
     if (scanoutCheck != DirectScanoutCheckResult::Passed) {
         if (s_latencyCaptureEnabled) {
@@ -643,18 +651,19 @@ bool Compositor::prepareDirectScanout(RenderView *view, LogicalOutput *logicalOu
         return false;
     }
     const bool tearing = frame->presentationMode() == PresentationMode::Async || frame->presentationMode() == PresentationMode::AdaptiveAsync;
-    const auto formats = tearing ? layer->supportedAsyncDrmFormats() : layer->supportedDrmFormats();
-    if (!formats.containsFormat(attrs->format, attrs->modifier)) {
+    if (!layer->supportsDrmFormat(attrs->format, attrs->modifier, tearing)) {
         if (s_latencyCaptureEnabled) {
             frame->recordDirectScanout(DirectScanoutTelemetryReason::FormatUnsupported);
         }
+        const auto formats = tearing ? layer->supportedAsyncDrmFormats() : layer->supportedDrmFormats();
         candidate->setScanoutHint(layer->scanoutDevice(), formats);
         return false;
     }
-    if (!layer->importScanoutBuffer(candidate->buffer(), candidate->syncFd().duplicate(), frame)) {
+    if (!layer->importScanoutBufferShared(candidate->buffer(), candidate->sharedSyncFd(), candidate->isSyncFdSignaled(), frame)) {
         if (s_latencyCaptureEnabled) {
             frame->recordDirectScanout(DirectScanoutTelemetryReason::BufferImportFailed);
         }
+        const auto formats = tearing ? layer->supportedAsyncDrmFormats() : layer->supportedDrmFormats();
         candidate->setScanoutHint(layer->scanoutDevice(), formats);
         return false;
     }
@@ -807,7 +816,7 @@ std::pair<QList<Compositor::LayerData>, std::expected<void, OutputError>> Compos
                                                                                                   const QList<OutputLayer *> &outputLayers,
                                                                                                   const std::unordered_map<OutputLayer *, Item *> &assignments,
                                                                                                   const std::shared_ptr<OutputFrame> &frame,
-                                                                                                  std::unordered_set<OutputLayer *> &toUpdate,
+                                                                                                  QList<OutputLayer *> &toUpdate,
                                                                                                   SurfaceItem *activeFullscreenItem)
 {
     QList<OutputLayer *> unusedOutputLayers = outputLayers;
@@ -925,13 +934,18 @@ std::pair<QList<Compositor::LayerData>, std::expected<void, OutputError>> Compos
     }
 
     // disable entirely unused output layers
+    const bool directScanoutFirst = LatencyExperiment::directScanoutFirst();
     for (OutputLayer *layer : unusedOutputLayers) {
         overlayViews.erase(layer);
         timers.erase(layer);
         m_layerColorCache.erase(layer);
+        const bool wasEnabled = layer->isEnabled();
         layer->setEnabled(false);
-        // TODO only add the layer to `toUpdate` when necessary
-        toUpdate.insert(layer);
+        if (!directScanoutFirst || wasEnabled || layer->needsDisableCommit()) {
+            if (!toUpdate.contains(layer)) {
+                toUpdate.push_back(layer);
+            }
+        }
     }
 
     // Move the trailing encode of directly scanned out layers' color pipelines to the
@@ -941,7 +955,6 @@ std::pair<QList<Compositor::LayerData>, std::expected<void, OutputError>> Compos
     // note that layerBlendingColor may already be an intermediate from the last frame's offload
     const auto baseBlend = backendOutput->blendingColor();
     const bool allowMultiLayerOffload = LatencyExperiment::linearCursorOffload();
-    const bool directScanoutFirst = LatencyExperiment::directScanoutFirst();
     const bool sceneComposited = std::ranges::any_of(layers, [sceneView](const LayerData &layer) {
         return layer.view == sceneView;
     });
@@ -1058,6 +1071,7 @@ void Compositor::composite(RenderLoop *renderLoop)
     // - there's not enough steps to do a smooth animation
     // - the brightness device is external, most of them do an animation on their own
     if (!output->currentBrightness().has_value()
+        || *output->currentBrightness() == output->brightnessSetting()
         || (!output->highDynamicRange() && output->brightnessDevice() && !output->isInternal())
         || (!output->highDynamicRange() && output->brightnessDevice() && output->brightnessDevice()->brightnessSteps() < 5)) {
         frame->setBrightness(output->brightnessSetting());
@@ -1166,24 +1180,34 @@ void Compositor::composite(RenderLoop *renderLoop)
     const QList<Item *> layerCandidates = scene->layerCandidates(allowedOutputLayers.size());
     auto idealLayerAssignments = assignLayers(primaryView, layerCandidates, allowedOutputLayers);
 
+    const auto buildScenePlusCursor = [&]() {
+        QList<Item *> ret;
+        for (Item *item : layerCandidates) {
+            if (qobject_cast<CursorItem *>(item) != nullptr) {
+                ret.push_back(item);
+            }
+        }
+        ret.push_back(scene->containerItem());
+        return ret;
+    };
+    const auto buildSceneOnly = [&]() {
+        return QList<Item *>{scene->containerItem()};
+    };
+
     // fallback 1
-    auto scenePlusCursor = layerCandidates | std::views::filter([](Item *item) {
-        return qobject_cast<CursorItem *>(item) != nullptr;
-    }) | std::ranges::to<QList>();
-    scenePlusCursor.push_back(scene->containerItem());
     if (!idealLayerAssignments.has_value()) {
-        idealLayerAssignments = assignLayers(primaryView, scenePlusCursor, allowedOutputLayers);
+        idealLayerAssignments = assignLayers(primaryView, buildScenePlusCursor(), allowedOutputLayers);
     }
 
     // fallback 2
-    QList<Item *> sceneOnly{scene->containerItem()};
     if (!idealLayerAssignments.has_value()) {
-        idealLayerAssignments = assignLayers(primaryView, sceneOnly, allowedOutputLayers);
+        idealLayerAssignments = assignLayers(primaryView, buildSceneOnly(), allowedOutputLayers);
         // this must always work
         Q_ASSERT(idealLayerAssignments.has_value());
     }
 
-    std::unordered_set<OutputLayer *> toUpdate;
+    QList<OutputLayer *> toUpdate;
+    toUpdate.reserve(allowedOutputLayers.size());
     auto [layers, result] = setupLayers(primaryView, logicalOutput, output, allowedOutputLayers,
                                         *idealLayerAssignments, frame, toUpdate, activeFullscreenItem);
 
@@ -1197,7 +1221,7 @@ void Compositor::composite(RenderLoop *renderLoop)
             return layer.highPriority;
         });
         if (!fallback1) {
-            idealLayerAssignments = assignLayers(primaryView, scenePlusCursor, allowedOutputLayers);
+            idealLayerAssignments = assignLayers(primaryView, buildScenePlusCursor(), allowedOutputLayers);
             std::tie(layers, result) = setupLayers(primaryView, logicalOutput, output, allowedOutputLayers,
                                                    *idealLayerAssignments, frame, toUpdate, activeFullscreenItem);
         }
@@ -1208,7 +1232,7 @@ void Compositor::composite(RenderLoop *renderLoop)
             if (s_latencyCaptureEnabled) {
                 frame->recordPresentationFallback();
             }
-            idealLayerAssignments = assignLayers(primaryView, sceneOnly, allowedOutputLayers);
+            idealLayerAssignments = assignLayers(primaryView, buildSceneOnly(), allowedOutputLayers);
             std::tie(layers, result) = setupLayers(primaryView, logicalOutput, output, allowedOutputLayers,
                                                    *idealLayerAssignments, frame, toUpdate, activeFullscreenItem);
         }
@@ -1231,7 +1255,9 @@ void Compositor::composite(RenderLoop *renderLoop)
             if (!staleColor && !layer.view->layer()->needsRepaint()) {
                 continue;
             }
-            toUpdate.insert(layer.view->layer());
+            if (!toUpdate.contains(layer.view->layer())) {
+                toUpdate.push_back(layer.view->layer());
+            }
             layer.surfaceDamage |= layer.view->collectDamage();
             layer.surfaceDamage |= layer.view->layer()->deviceRepaints();
             if (staleColor) {
@@ -1250,8 +1276,7 @@ void Compositor::composite(RenderLoop *renderLoop)
         return {};
     };
     const auto present = [&]() {
-        // TODO make Output::present take a set instead of a list
-        return presentOutput(output, toUpdate | std::ranges::to<QList>(), frame);
+        return presentOutput(output, toUpdate, frame);
     };
 
     // now actually render the layers that need rendering
@@ -1288,7 +1313,7 @@ void Compositor::composite(RenderLoop *renderLoop)
             return layer.highPriority;
         });
         if (!fallback1) {
-            idealLayerAssignments = assignLayers(primaryView, scenePlusCursor, allowedOutputLayers);
+            idealLayerAssignments = assignLayers(primaryView, buildScenePlusCursor(), allowedOutputLayers);
             std::tie(layers, result) = setupLayers(primaryView, logicalOutput, output, allowedOutputLayers, *idealLayerAssignments, frame, toUpdate, activeFullscreenItem);
             result = result.and_then(renderLayers).and_then(present);
         }
@@ -1296,7 +1321,7 @@ void Compositor::composite(RenderLoop *renderLoop)
         // if this still doesn't work, fall back to primary only
         const bool fallback2 = layers.size() == 1 && layers.front().view == primaryView;
         if (!result && !fallback2) {
-            idealLayerAssignments = assignLayers(primaryView, sceneOnly, allowedOutputLayers);
+            idealLayerAssignments = assignLayers(primaryView, buildSceneOnly(), allowedOutputLayers);
             std::tie(layers, result) = setupLayers(primaryView, logicalOutput, output, allowedOutputLayers, *idealLayerAssignments, frame, toUpdate, activeFullscreenItem);
             result = result.and_then(renderLayers).and_then(present);
             if (result && !fallback1) {
@@ -1315,10 +1340,16 @@ void Compositor::composite(RenderLoop *renderLoop)
         const auto start = std::chrono::steady_clock::now();
         scene->frame(primaryView, frame.get());
         primaryView->postPaint();
+        if (LatencyExperiment::directScanoutFirst() && waylandServer() && waylandServer()->display()) {
+            waylandServer()->display()->flush();
+        }
         frame->recordPostPaint(std::chrono::steady_clock::now() - start);
     } else {
         scene->frame(primaryView, frame.get());
         primaryView->postPaint();
+        if (LatencyExperiment::directScanoutFirst() && waylandServer() && waylandServer()->display()) {
+            waylandServer()->display()->flush();
+        }
     }
 
     // the layers have to stay valid until after postPaint, so this needs to happen after it

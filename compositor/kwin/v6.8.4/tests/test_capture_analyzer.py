@@ -10,7 +10,7 @@ import pytest
 import support
 from tools import analyze_capture
 
-pytestmark = pytest.mark.feature("capture-analyzer", 35)
+pytestmark = pytest.mark.feature("capture-analyzer", 43)
 
 
 ROOT = support.ROOT

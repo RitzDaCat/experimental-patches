@@ -560,6 +560,7 @@ void SurfaceState::mergeInto(SurfaceState *target)
         target->offset = offset;
         target->acquirePoint = std::move(acquirePoint);
         target->acquireFence = std::move(acquireFence);
+        target->acquireFenceSignaled = std::exchange(acquireFenceSignaled, false);
         target->releasePoint = std::move(releasePoint);
     }
 
@@ -628,7 +629,10 @@ void SurfaceInterfacePrivate::applyState(SurfaceState *next)
     // attaches the same wl_buffer again, and clearing a previous acquire fence
     // drops stale sync_file state from the SurfaceItem as well.
     const bool bufferChanged = (next->committed & SurfaceState::Field::Buffer)
-        && (current->buffer != next->buffer || next->acquireFence.isValid() || current->acquireFence.isValid());
+        && (current->buffer != next->buffer
+            || (next->acquireFence && next->acquireFence->isValid())
+            || (current->acquireFence && current->acquireFence->isValid())
+            || current->acquireFenceSignaled != next->acquireFenceSignaled);
     const bool opaqueRegionChanged = (next->committed & SurfaceState::Field::Opaque);
     const bool transformChanged = (next->committed & SurfaceState::Field::BufferTransform) && (current->bufferTransform != next->bufferTransform);
     const bool shadowChanged = (next->committed & SurfaceState::Field::Shadow);
@@ -1318,7 +1322,18 @@ std::shared_ptr<SyncReleasePoint> SurfaceInterface::bufferReleasePoint() const
 
 const FileDescriptor &SurfaceInterface::bufferAcquireFence() const
 {
+    static const FileDescriptor s_empty;
+    return d->current->acquireFence ? *d->current->acquireFence : s_empty;
+}
+
+const std::shared_ptr<FileDescriptor> &SurfaceInterface::bufferAcquireFenceShared() const
+{
     return d->current->acquireFence;
+}
+
+bool SurfaceInterface::bufferAcquireFenceSignaled() const
+{
+    return d->current->acquireFenceSignaled;
 }
 
 bool SurfaceInterface::earlyApplyAllowed() const

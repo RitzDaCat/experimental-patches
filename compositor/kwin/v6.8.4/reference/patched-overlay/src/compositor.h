@@ -138,6 +138,7 @@ protected:
         ColorPipeline::InputType inputType = ColorPipeline::InputType::FixedPoint;
         QMatrix4x4 postMatrix;
         ColorPipeline pipeline;
+        uint64_t appliedPipelineId = 0;
     };
     struct ProactiveScanoutHint
     {
@@ -156,7 +157,7 @@ protected:
                                                                                           const QList<OutputLayer *> &outputLayers,
                                                                                           const std::unordered_map<OutputLayer *, Item *> &assignments,
                                                                                           const std::shared_ptr<OutputFrame> &frame,
-                                                                                          std::unordered_set<OutputLayer *> &toUpdate,
+                                                                                          QList<OutputLayer *> &toUpdate,
                                                                                           SurfaceItem *activeFullscreenItem);
 
     CompositingType m_selectedCompositor = NoCompositing;

@@ -13,6 +13,7 @@
 #include "core/gbmgraphicsbufferallocator.h"
 #include "core/gpumanager.h"
 #include "core/latencyexperiment.h"
+#include "core/renderloop_p.h"
 #include "core/session.h"
 #include "drm_backend.h"
 #include "drm_buffer.h"
@@ -28,6 +29,8 @@
 #include "drm_plane.h"
 #include "drm_virtual_output.h"
 #include "utils/envvar.h"
+#include "wayland/display.h"
+#include "wayland_server.h"
 
 #include <QFile>
 #include <algorithm>
@@ -626,10 +629,14 @@ void DrmGpu::pageFlipHandler(int fd, unsigned int sequence, unsigned int sec, un
 
 void DrmGpu::dispatchEvents()
 {
+    RenderLoopPrivate::ImmediateDispatchScope batchDispatch;
     drmEventContext context = {};
     context.version = 3;
     context.page_flip_handler2 = pageFlipHandler;
     drmHandleEvent(m_fd, &context);
+    if (LatencyExperiment::directScanoutFirst() && waylandServer() && waylandServer()->display()) {
+        waylandServer()->display()->flush();
+    }
 }
 
 void DrmGpu::addDefunctCommit(std::unique_ptr<DrmCommit> &&commit)
@@ -966,6 +973,11 @@ void DrmGpu::assignOutputLayers()
 
 std::shared_ptr<DrmFramebuffer> DrmGpu::importBuffer(GraphicsBuffer *buffer, FileDescriptor &&readFence)
 {
+    return importBuffer(buffer, readFence.isValid() ? std::make_shared<FileDescriptor>(std::move(readFence)) : nullptr, false);
+}
+
+std::shared_ptr<DrmFramebuffer> DrmGpu::importBuffer(GraphicsBuffer *buffer, std::shared_ptr<FileDescriptor> readFence, bool alreadyReadable)
+{
     const DmaBufAttributes *attributes = buffer->dmabufAttributes();
     if (Q_UNLIKELY(!attributes)) {
         return nullptr;
@@ -973,7 +985,7 @@ std::shared_ptr<DrmFramebuffer> DrmGpu::importBuffer(GraphicsBuffer *buffer, Fil
 
     const auto it = m_fbCache.constFind(buffer);
     if (it != m_fbCache.constEnd()) {
-        return std::make_shared<DrmFramebuffer>(it->lock(), buffer, std::move(readFence));
+        return std::make_shared<DrmFramebuffer>(it->lock(), buffer, std::move(readFence), alreadyReadable);
     }
 
     uint32_t handles[] = {0, 0, 0, 0};
@@ -1047,7 +1059,7 @@ std::shared_ptr<DrmFramebuffer> DrmGpu::importBuffer(GraphicsBuffer *buffer, Fil
     auto fbData = std::make_shared<DrmFramebufferData>(this, framebufferId, buffer);
     m_fbCache[buffer] = fbData;
     connect(buffer, &GraphicsBuffer::destroyed, this, &DrmGpu::forgetBufferObject);
-    return std::make_shared<DrmFramebuffer>(fbData, buffer, std::move(readFence));
+    return std::make_shared<DrmFramebuffer>(fbData, buffer, std::move(readFence), alreadyReadable);
 }
 
 void DrmGpu::forgetBuffer(GraphicsBuffer *buf)

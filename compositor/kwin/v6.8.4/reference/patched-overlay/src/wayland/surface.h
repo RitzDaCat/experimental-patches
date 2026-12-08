@@ -362,6 +362,8 @@ public:
      * the buffer contents has to wait for a valid fence first.
      */
     const FileDescriptor &bufferAcquireFence() const;
+    const std::shared_ptr<FileDescriptor> &bufferAcquireFenceShared() const;
+    bool bufferAcquireFenceSignaled() const;
 
     /**
      * Whether the next buffer may be applied before its acquire point signals:

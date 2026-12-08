@@ -5,7 +5,7 @@ import pytest
 
 import support
 
-pytestmark = pytest.mark.feature("adaptive-margin", 39)
+pytestmark = pytest.mark.feature("adaptive-margin", 43)
 
 
 class AdaptiveMarginControllerTest(unittest.TestCase):

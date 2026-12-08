@@ -45,6 +45,18 @@ public:
     FormatModifierMap lowBandwidthFormats() const;
     FormatModifierMap formats() const;
     FormatModifierMap tearingFormats() const;
+    const FormatModifierMap &lowBandwidthFormatsRef() const
+    {
+        return m_lowBandwidthFormats;
+    }
+    const FormatModifierMap &formatsRef() const
+    {
+        return m_supportedFormats;
+    }
+    const FormatModifierMap &tearingFormatsRef() const
+    {
+        return m_supportedTearingFormats;
+    }
     bool supportsTransformation(OutputTransform transform) const;
 
     std::shared_ptr<DrmFramebuffer> currentBuffer() const;
@@ -66,6 +78,14 @@ public:
     QList<QSize> recommendedSizes() const;
     QList<DrmColorOp *> colorPipelines() const;
     QList<DrmAbstractColorOp *> vendorColorPipelines() const;
+    const QList<DrmColorOp *> &colorPipelinesRef() const
+    {
+        return m_colorPipelines;
+    }
+    const QList<DrmAbstractColorOp *> &vendorColorPipelinesRef() const
+    {
+        return m_vendorColorPipelines;
+    }
     bool hasVendorColorProperties() const;
     void bypassVendorColorPipeline(DrmAtomicCommit *commit);
 

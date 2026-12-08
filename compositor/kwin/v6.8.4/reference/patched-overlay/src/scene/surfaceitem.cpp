@@ -46,18 +46,37 @@ GraphicsBuffer *SurfaceItem::buffer() const
 
 const FileDescriptor &SurfaceItem::syncFd() const
 {
+    static const FileDescriptor s_empty;
+    return m_bufferSync ? *m_bufferSync : s_empty;
+}
+
+const std::shared_ptr<FileDescriptor> &SurfaceItem::sharedSyncFd() const
+{
     return m_bufferSync;
+}
+
+bool SurfaceItem::isSyncFdSignaled() const
+{
+    return m_bufferSyncSignaled;
 }
 
 void SurfaceItem::setBuffer(GraphicsBuffer *buffer, FileDescriptor &&syncFd)
 {
+    setBuffer(buffer, syncFd.isValid() ? std::make_shared<FileDescriptor>(std::move(syncFd)) : nullptr, false);
+}
+
+void SurfaceItem::setBuffer(GraphicsBuffer *buffer, std::shared_ptr<FileDescriptor> syncFd, bool alreadySignaled)
+{
     if (buffer) {
         m_bufferRef = buffer;
         m_bufferSync = std::move(syncFd);
+        m_bufferSyncSignaled = alreadySignaled && (!m_bufferSync || !m_bufferSync->isValid());
         m_hasAlphaChannel = buffer->hasAlphaChannel();
         setBufferSize(buffer->size());
     } else {
         m_bufferRef = nullptr;
+        m_bufferSync.reset();
+        m_bufferSyncSignaled = false;
         m_hasAlphaChannel = false;
         setBufferSize(QSize(0, 0));
     }
@@ -191,7 +210,7 @@ void SurfaceItem::preprocess(ItemRenderer *renderer)
     }
 
     if (!texture || texture->size() != m_bufferSize) {
-        texture = renderer->createTexture(buffer(), m_bufferSync, m_bufferReleasePoint, colorDescription());
+        texture = renderer->createTexture(buffer(), syncFd(), m_bufferReleasePoint, colorDescription());
         if (texture) {
             resetDamage(renderer->renderDevice());
         }
@@ -200,7 +219,7 @@ void SurfaceItem::preprocess(ItemRenderer *renderer)
 
     const Region region = damage(renderer->renderDevice());
     if (!region.isEmpty()) {
-        texture->attach(buffer(), m_bufferSync, region, m_bufferReleasePoint, colorDescription());
+        texture->attach(buffer(), syncFd(), region, m_bufferReleasePoint, colorDescription());
         resetDamage(renderer->renderDevice());
     }
 }

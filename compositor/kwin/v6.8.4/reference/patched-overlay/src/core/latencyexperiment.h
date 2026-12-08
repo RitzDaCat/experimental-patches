@@ -70,6 +70,7 @@ struct Policy
     std::atomic<bool> tearingWithOtherPlanes{false};
     std::atomic<bool> earlyBufferApply{false};
     std::atomic<bool> directScanoutFirst{false};
+    std::atomic<bool> nvidiaInFenceSubmit{false};
 };
 
 KWIN_EXPORT extern Policy policy;
@@ -140,6 +141,15 @@ inline bool earlyBufferApply()
 inline bool directScanoutFirst()
 {
     return policy.directScanoutFirst.load(std::memory_order_relaxed);
+}
+
+// Experimental opt-in: pass unsignaled primary-plane sync_file fences via DRM
+// IN_FENCE_FD on NVIDIA so NVKMS display semaphores wait in hardware and the
+// atomic commit ioctl overlaps with GPU rendering. Defaults off; auto-falls
+// back to userspace ppoll() on any driver rejection.
+inline bool nvidiaInFenceSubmit()
+{
+    return policy.nvidiaInFenceSubmit.load(std::memory_order_relaxed);
 }
 
 } // namespace KWin::LatencyExperiment

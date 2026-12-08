@@ -7,6 +7,7 @@
 #include "renderloop.h"
 #include "backendoutput.h"
 #include "latencyexperiment.h"
+#include "main.h"
 #include "options.h"
 #include "renderloop_p.h"
 #include "scene/surfaceitem.h"
@@ -14,14 +15,63 @@
 #include "window.h"
 #include "workspace.h"
 
+#include <QCoreApplication>
+#include <algorithm>
+#include <vector>
+
 using namespace std::chrono_literals;
 
 namespace KWin
 {
 
+namespace
+{
+
+thread_local int s_immediateBatchScopeDepth = 0;
+thread_local std::vector<RenderLoopPrivate *> s_pendingImmediateLoops;
+
+}
+
+RenderLoopPrivate::ImmediateDispatchScope::ImmediateDispatchScope()
+{
+    ++s_immediateBatchScopeDepth;
+}
+
+RenderLoopPrivate::ImmediateDispatchScope::~ImmediateDispatchScope()
+{
+    --s_immediateBatchScopeDepth;
+    if (s_immediateBatchScopeDepth > 0 || s_pendingImmediateLoops.empty()) {
+        return;
+    }
+    // Drain outside the batch scope so any re-entrant scheduleRepaint() falls
+    // back to compositeTimer instead of spinning.
+    std::vector<RenderLoopPrivate *> ready;
+    ready.swap(s_pendingImmediateLoops);
+    for (RenderLoopPrivate *loop : ready) {
+        if (!loop->immediateDispatchPending) {
+            continue;
+        }
+        loop->immediateDispatchPending = false;
+        const auto *app = qobject_cast<Application *>(QCoreApplication::instance());
+        if (!loop->inhibitCount && (!app || !app->isTerminating())) {
+            loop->dispatch();
+        }
+    }
+}
+
 RenderLoopPrivate *RenderLoopPrivate::get(RenderLoop *loop)
 {
     return loop->d.get();
+}
+
+bool RenderLoopPrivate::isScheduled() const
+{
+    return compositeTimer.isActive() || immediateDispatchPending;
+}
+
+bool RenderLoopPrivate::isTimerActive() const
+{
+    return compositeTimer.isActive();
 }
 
 static const bool s_latencyCapture = LatencyExperiment::captureEnabled();
@@ -85,6 +135,14 @@ RenderLoopPrivate::RenderLoopPrivate(RenderLoop *q, BackendOutput *output)
         QObject::connect(coalescedVrrTimer.get(), &PreciseTimer::timeout, q, [this] {
             this->q->scheduleRepaint(nullptr, nullptr);
         });
+    }
+}
+
+RenderLoopPrivate::~RenderLoopPrivate()
+{
+    if (immediateDispatchPending) {
+        std::erase(s_pendingImmediateLoops, this);
+        immediateDispatchPending = false;
     }
 }
 
@@ -407,12 +465,13 @@ static unsigned int adaptiveMarginPathNumber(RenderLoopPrivate::AdaptiveMarginPa
 
 void RenderLoopPrivate::scheduleNextRepaint(std::optional<std::chrono::steady_clock::time_point> presentNotBefore)
 {
-    if (kwinApp()->isTerminating() || preparingNewFrame) {
+    const auto *app = qobject_cast<Application *>(QCoreApplication::instance());
+    if ((app && app->isTerminating()) || preparingNewFrame) {
         return;
     }
     const std::chrono::nanoseconds now = std::chrono::steady_clock::now().time_since_epoch();
     const std::chrono::nanoseconds presentNotBeforeTime = presentNotBefore ? presentNotBefore->time_since_epoch() : now;
-    if (compositeTimer.isActive() && presentNotBeforeTime >= lastPresentNotBefore) {
+    if (isScheduled() && presentNotBeforeTime >= lastPresentNotBefore) {
         // this would present later than what we already scheduled for,
         // so we can ignore it
         return;
@@ -494,7 +553,7 @@ void RenderLoopPrivate::scheduleRepaint(std::chrono::nanoseconds lastTargetTimes
             }
         }
 
-        if (compositeTimer.isActive() && presentNotBefore >= lastPresentNotBefore) {
+        if (isScheduled() && presentNotBefore >= lastPresentNotBefore) {
             // we already scheduled this frame, but we got a new timestamp
             // which might require starting to composite earlier than we planned.
             // It's important here that we do not change the targeted vblank interval,
@@ -519,7 +578,7 @@ void RenderLoopPrivate::scheduleRepaint(std::chrono::nanoseconds lastTargetTimes
         }
     }
 
-    if (compositeTimer.isActive()) {
+    if (isScheduled()) {
         // a frame was previously scheduled,
         if (presentNotBefore >= lastPresentNotBefore) {
             // but we have an updated timestamp for the same refresh cycle
@@ -545,7 +604,23 @@ void RenderLoopPrivate::scheduleRepaint(std::chrono::nanoseconds lastTargetTimes
     const std::chrono::nanoseconds nextRenderTimestamp = nextPresentationTimestamp - expectedCompositingTime;
     desiredWakeTimestamp = nextRenderTimestamp;
     armedWakeTimestamp = std::max(nextRenderTimestamp, currentTime);
-    compositeTimer.start(nextRenderTimestamp);
+    // On immediate VRR-idle and tearing frames, nextRenderTimestamp is already
+    // at or before currentTime. Inside a Wayland or DRM event dispatch batch,
+    // dispatch at the end of the current batch instead of paying a timerfd_settime
+    // + epoll_wait + read round-trip (~13-25 us) for an already-expired deadline.
+    if (LatencyExperiment::directScanoutFirst() && nextRenderTimestamp <= currentTime && s_immediateBatchScopeDepth > 0) {
+        compositeTimer.stop();
+        if (!immediateDispatchPending) {
+            immediateDispatchPending = true;
+            s_pendingImmediateLoops.push_back(this);
+        }
+    } else {
+        if (immediateDispatchPending) {
+            std::erase(s_pendingImmediateLoops, this);
+            immediateDispatchPending = false;
+        }
+        compositeTimer.start(nextRenderTimestamp);
+    }
 }
 
 void RenderLoopPrivate::notifyFrameDropped()
@@ -639,7 +714,7 @@ void RenderLoopPrivate::notifyFrameCompleted(std::chrono::nanoseconds timestamp,
         renderJournal.add(stockRenderDuration, timestamp);
     }
     const auto now = std::chrono::steady_clock::now().time_since_epoch();
-    if (compositeTimer.isActive() && now > lastPresentNotBefore) {
+    if (isScheduled() && now > lastPresentNotBefore) {
         // reschedule to match the new timestamp and render time
         scheduleRepaint(lastPresentationTimestamp, now);
     }
@@ -696,6 +771,10 @@ void RenderLoop::inhibit()
 
     if (d->inhibitCount == 1) {
         d->compositeTimer.stop();
+        if (d->immediateDispatchPending) {
+            std::erase(s_pendingImmediateLoops, d.get());
+            d->immediateDispatchPending = false;
+        }
     }
 }
 
@@ -735,7 +814,7 @@ void RenderLoop::setRefreshRate(int refreshRate)
     d->resetAdaptiveRenderBudgets();
     Q_EMIT refreshRateChanged();
 
-    if (d->compositeTimer.isActive()) {
+    if (d->isScheduled()) {
         d->scheduleRepaint(d->lastPresentationTimestamp, std::chrono::steady_clock::now().time_since_epoch());
     }
 }

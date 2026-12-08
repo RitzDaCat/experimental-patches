@@ -24,7 +24,7 @@ revision = 35
 paths = ["tools/stats.py", "tests/test_stats.py"]
 
 [feature.adaptive-margin]
-revision = 39
+revision = 43
 paths = [
     "models/__init__.py",
     "models/adaptive_margin.py",
@@ -33,7 +33,7 @@ paths = [
 ]
 
 [feature.adaptive-render-budget]
-revision = 39
+revision = 43
 paths = [
     "models/__init__.py",
     "models/adaptive_render_budget.py",
@@ -59,7 +59,7 @@ paths = [
 ]
 
 [feature.capture-analyzer]
-revision = 35
+revision = 43
 paths = [
     "tools/analyze_capture.py",
     "tools/analyze_input_telemetry.py",
@@ -74,7 +74,7 @@ revision = 35
 paths = ["scripts/sample_gpus.sh", "tests/test_gpu_sampler.py"]
 
 [feature.latencyctl]
-revision = 42
+revision = 43
 paths = [
     "bin/kwin-latencyctl",
     "install.sh",
@@ -103,7 +103,7 @@ revision = 35
 paths = ["tools/evdev_latency_probe.py", "tools/stats.py", "tests/test_evdev_probe.py"]
 
 [feature.package-versioning]
-revision = 42
+revision = 43
 # Every file:// source in PKGBUILD is hashed against its pinned sum.
 paths = [
     "PKGBUILD",

@@ -39,6 +39,7 @@ private:
     bool earlyScanoutChecks() override;
     DirectScanoutCheckResult earlyScanoutCheckResult() override;
     bool importScanoutBuffer(GraphicsBuffer *buffer, FileDescriptor &&syncFd, const std::shared_ptr<OutputFrame> &frame) override;
+    bool importScanoutBufferShared(GraphicsBuffer *buffer, std::shared_ptr<FileDescriptor> syncFd, bool alreadyReadable, const std::shared_ptr<OutputFrame> &frame) override;
     SurfaceItem *presentedDirectScanoutItem() const override;
 
     EglGbmLayerSurface m_surface;

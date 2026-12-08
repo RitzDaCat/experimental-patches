@@ -78,7 +78,7 @@ SurfaceItemWayland::SurfaceItemWayland(SurfaceInterface *surface, Item *parent)
     setDestinationSize(surface->size());
     setBufferTransform(surface->bufferTransform());
     setBufferSourceBox(surface->bufferSourceBox());
-    setBuffer(surface->buffer(), surface->bufferAcquireFence().duplicate());
+    setBuffer(surface->buffer(), surface->bufferAcquireFenceShared(), surface->bufferAcquireFenceSignaled());
     m_bufferReleasePoint = m_surface->bufferReleasePoint();
     setColorDescription(surface->colorDescription());
     setRenderingIntent(surface->renderingIntent());
@@ -111,7 +111,7 @@ void SurfaceItemWayland::handleSurfaceSizeChanged()
 
 void SurfaceItemWayland::handleBufferChanged()
 {
-    setBuffer(m_surface->buffer(), m_surface->bufferAcquireFence().duplicate());
+    setBuffer(m_surface->buffer(), m_surface->bufferAcquireFenceShared(), m_surface->bufferAcquireFenceSignaled());
 }
 
 void SurfaceItemWayland::handleBufferSourceBoxChanged()

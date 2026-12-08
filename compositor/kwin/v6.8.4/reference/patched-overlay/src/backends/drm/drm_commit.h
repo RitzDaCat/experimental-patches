@@ -13,9 +13,10 @@
 #include <xf86drmMode.h>
 
 #include <QHash>
+#include <QVarLengthArray>
 #include <chrono>
-#include <unordered_map>
-#include <unordered_set>
+#include <utility>
+#include <vector>
 
 #include "core/backendoutput.h"
 #include "core/renderloop.h"
@@ -54,6 +55,7 @@ protected:
     DrmCommit(const DrmCommit &other);
 
     uintptr_t registerPageflip();
+    void unregisterPageflip();
 
     DrmGpu *const m_gpu;
     bool m_defunct = false;
@@ -66,6 +68,7 @@ class DrmAtomicCommit : public DrmCommit
 {
 public:
     explicit DrmAtomicCommit(DrmGpu *gpu, const QList<DrmPipeline *> &pipelines = {});
+    explicit DrmAtomicCommit(DrmGpu *gpu, DrmPipeline *pipeline);
     explicit DrmAtomicCommit(const DrmAtomicCommit &copy) = default;
 
     void addProperty(const DrmProperty &prop, uint64_t value);
@@ -97,6 +100,10 @@ public:
     void pageFlipped(std::chrono::nanoseconds timestamp) override;
 
     bool areBuffersReadable() const;
+    bool areBuffersAlreadyReadable() const;
+    bool canSubmitWithNvidiaInFence() const;
+    void setUseNvidiaInFence(bool use);
+    bool useNvidiaInFence() const;
     /**
      * Adds the buffers that aren't readable yet, so the caller can wait for
      * them while it holds a reference.
@@ -108,7 +115,7 @@ public:
      */
     std::optional<std::chrono::nanoseconds> buffersReadyTime() const;
     std::optional<bool> isVrr() const;
-    const std::unordered_set<DrmPlane *> &modifiedPlanes() const;
+    const QVarLengthArray<DrmPlane *, 4> &modifiedPlanes() const;
 
     void merge(DrmAtomicCommit *onTop);
     /**
@@ -129,6 +136,7 @@ public:
      * for this commit's own target time.
      */
     std::optional<std::chrono::steady_clock::time_point> earliestReadyTarget(std::chrono::nanoseconds slop = s_defaultPageflipSlop) const;
+    bool isTargetTimeReached(std::chrono::steady_clock::time_point pageflipTarget, std::chrono::nanoseconds slop = s_defaultPageflipSlop) const;
     bool isReadyFor(std::chrono::steady_clock::time_point pageflipTarget, std::chrono::nanoseconds slop = s_defaultPageflipSlop) const;
     bool isTearing() const;
 
@@ -139,18 +147,27 @@ public:
     void requestPageflipEvent(uint32_t crtcId);
 
 private:
+    struct ObjectProperties
+    {
+        uint32_t objectId = 0;
+        QVarLengthArray<std::pair<uint32_t, uint64_t>, 16> properties;
+    };
+
+    void setPropertyRaw(uint32_t objectId, uint32_t propId, uint64_t value);
+    void insertModifiedPlane(DrmPlane *plane);
     std::expected<void, OutputError> doCommit(uint32_t flags);
 
-    const QList<DrmPipeline *> m_pipelines;
+    QVarLengthArray<DrmPipeline *, 2> m_pipelines;
     std::optional<std::chrono::steady_clock::time_point> m_targetPageflipTime;
     std::optional<std::chrono::nanoseconds> m_allowedVrrDelay;
-    std::unordered_map<const DrmProperty *, std::shared_ptr<DrmBlob>> m_blobs;
-    std::unordered_map<DrmPlane *, std::shared_ptr<DrmFramebuffer>> m_buffers;
-    std::unordered_map<DrmPlane *, std::shared_ptr<OutputFrame>> m_frames;
-    std::unordered_set<DrmPlane *> m_planes;
+    QVarLengthArray<std::pair<const DrmProperty *, std::shared_ptr<DrmBlob>>, 8> m_blobs;
+    QVarLengthArray<std::pair<DrmPlane *, std::shared_ptr<DrmFramebuffer>>, 4> m_buffers;
+    QVarLengthArray<std::pair<DrmPlane *, std::shared_ptr<OutputFrame>>, 4> m_frames;
+    QVarLengthArray<DrmPlane *, 4> m_planes;
     std::optional<bool> m_vrr;
-    std::unordered_map<uint32_t /* object */, std::unordered_map<uint32_t /* property */, uint64_t /* value */>> m_properties;
+    QVarLengthArray<ObjectProperties, 4> m_properties;
     bool m_modeset = false;
+    bool m_useNvidiaInFence = false;
     std::optional<uint32_t> m_crtc;
     std::optional<PresentationMode> m_mode;
 };

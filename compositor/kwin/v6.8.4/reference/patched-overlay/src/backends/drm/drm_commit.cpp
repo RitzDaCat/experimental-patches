@@ -7,6 +7,7 @@
     SPDX-License-Identifier: GPL-2.0-or-later
 */
 #include "drm_commit.h"
+#include "core/latencyexperiment.h"
 #include "core/renderbackend.h"
 #include "drm_blob.h"
 #include "drm_buffer.h"
@@ -14,13 +15,13 @@
 #include "drm_crtc.h"
 #include "drm_gpu.h"
 #include "drm_object.h"
+#include "drm_plane.h"
 #include "drm_property.h"
 
 #include <QCoreApplication>
 #include <QThread>
 #include <algorithm>
 #include <mutex>
-#include <set>
 
 using namespace std::chrono_literals;
 
@@ -63,6 +64,16 @@ uintptr_t DrmCommit::registerPageflip()
     return *m_id;
 }
 
+void DrmCommit::unregisterPageflip()
+{
+    if (!m_id) {
+        return;
+    }
+    std::lock_guard lock(s_commitsMutex);
+    s_commits.remove(*m_id);
+    m_id.reset();
+}
+
 DrmCommit *DrmCommit::take(uintptr_t id)
 {
     std::lock_guard lock(s_commitsMutex);
@@ -102,8 +113,47 @@ std::expected<void, OutputError> DrmCommit::errnoToError()
 
 DrmAtomicCommit::DrmAtomicCommit(DrmGpu *gpu, const QList<DrmPipeline *> &pipelines)
     : DrmCommit(gpu)
-    , m_pipelines(pipelines)
 {
+    m_pipelines.reserve(pipelines.size());
+    for (DrmPipeline *pipeline : pipelines) {
+        m_pipelines.push_back(pipeline);
+    }
+}
+
+DrmAtomicCommit::DrmAtomicCommit(DrmGpu *gpu, DrmPipeline *pipeline)
+    : DrmCommit(gpu)
+{
+    if (pipeline) {
+        m_pipelines.push_back(pipeline);
+    }
+}
+
+void DrmAtomicCommit::setPropertyRaw(uint32_t objectId, uint32_t propId, uint64_t value)
+{
+    for (ObjectProperties &entry : m_properties) {
+        if (entry.objectId == objectId) {
+            for (auto &[existingProp, existingValue] : entry.properties) {
+                if (existingProp == propId) {
+                    existingValue = value;
+                    return;
+                }
+            }
+            entry.properties.push_back({propId, value});
+            return;
+        }
+    }
+    m_properties.push_back(ObjectProperties{
+        .objectId = objectId,
+        .properties = {{propId, value}},
+    });
+}
+
+void DrmAtomicCommit::insertModifiedPlane(DrmPlane *plane)
+{
+    auto it = std::lower_bound(m_planes.begin(), m_planes.end(), plane);
+    if (it == m_planes.end() || *it != plane) {
+        m_planes.insert(it, plane);
+    }
 }
 
 void DrmAtomicCommit::addProperty(const DrmProperty &prop, uint64_t value)
@@ -113,25 +163,52 @@ void DrmAtomicCommit::addProperty(const DrmProperty &prop, uint64_t value)
         return;
     }
     prop.checkValueInRange(value);
-    m_properties[prop.drmObject()->id()][prop.propId()] = value;
+    setPropertyRaw(prop.drmObject()->id(), prop.propId(), value);
 }
 
 void DrmAtomicCommit::addBlob(const DrmProperty &prop, const std::shared_ptr<DrmBlob> &blob)
 {
     addProperty(prop, blob ? blob->blobId() : 0);
-    m_blobs[&prop] = blob;
+    for (auto &[existingProp, existingBlob] : m_blobs) {
+        if (existingProp == &prop) {
+            existingBlob = blob;
+            return;
+        }
+    }
+    m_blobs.push_back({&prop, blob});
 }
 
 void DrmAtomicCommit::addBuffer(DrmPlane *plane, const std::shared_ptr<DrmFramebuffer> &buffer, const std::shared_ptr<OutputFrame> &frame)
 {
     addProperty(plane->fbId, buffer ? buffer->framebufferId() : 0);
-    m_buffers[plane] = buffer;
-    m_frames[plane] = frame;
-    // commits with IN_FENCE_FD fail on old versions of the proprietary NVidia driver
+    bool foundBuffer = false;
+    for (auto &[existingPlane, existingBuffer] : m_buffers) {
+        if (existingPlane == plane) {
+            existingBuffer = buffer;
+            foundBuffer = true;
+            break;
+        }
+    }
+    if (!foundBuffer) {
+        m_buffers.push_back({plane, buffer});
+    }
+    bool foundFrame = false;
+    for (auto &[existingPlane, existingFrame] : m_frames) {
+        if (existingPlane == plane) {
+            existingFrame = frame;
+            foundFrame = true;
+            break;
+        }
+    }
+    if (!foundFrame) {
+        m_frames.push_back({plane, frame});
+    }
+    // commits with IN_FENCE_FD fail on old versions of the proprietary NVidia driver;
+    // opt-in NVIDIA IN_FENCE_FD submission injects IN_FENCE_FD transiently in doCommit().
     if (plane->inFenceFd.isValid() && !plane->gpu()->drmDevice()->isNvidia()) {
         addProperty(plane->inFenceFd, buffer ? buffer->syncFd().get() : -1);
     }
-    m_planes.emplace(plane);
+    insertModifiedPlane(plane);
     if (frame) {
         if (m_targetPageflipTime) {
             m_targetPageflipTime = std::min(*m_targetPageflipTime, frame->targetPageflipTime());
@@ -200,25 +277,53 @@ std::expected<void, OutputError> DrmAtomicCommit::commitModeset()
 
 std::expected<void, OutputError> DrmAtomicCommit::doCommit(uint32_t flags)
 {
-    std::vector<uint32_t> objects;
-    std::vector<uint32_t> propertyCounts;
-    std::vector<uint32_t> propertyIds;
-    std::vector<uint64_t> values;
+    const bool attachNvidiaInFence = m_useNvidiaInFence
+        && !(flags & (DRM_MODE_ATOMIC_TEST_ONLY | DRM_MODE_ATOMIC_ALLOW_MODESET));
+    QVarLengthArray<uint32_t, 8> objects;
+    QVarLengthArray<uint32_t, 8> propertyCounts;
+    QVarLengthArray<uint32_t, 64> propertyIds;
+    QVarLengthArray<uint64_t, 64> values;
     objects.reserve(m_properties.size());
     propertyCounts.reserve(m_properties.size());
-    uint64_t totalPropertiesCount = 0;
-    for (const auto &[object, properties] : m_properties) {
-        objects.push_back(object);
-        propertyCounts.push_back(properties.size());
-        totalPropertiesCount += properties.size();
+    qsizetype totalPropertiesCount = 0;
+    for (const ObjectProperties &entry : m_properties) {
+        totalPropertiesCount += entry.properties.size();
+    }
+    if (attachNvidiaInFence) {
+        totalPropertiesCount += m_buffers.size();
     }
     propertyIds.reserve(totalPropertiesCount);
     values.reserve(totalPropertiesCount);
-    for (const auto &[object, properties] : m_properties) {
-        for (const auto &[property, value] : properties) {
+    for (const ObjectProperties &entry : m_properties) {
+        uint32_t count = static_cast<uint32_t>(entry.properties.size());
+        bool hasInFence = false;
+        for (const auto &[property, value] : entry.properties) {
             propertyIds.push_back(property);
             values.push_back(value);
         }
+        if (attachNvidiaInFence) {
+            for (const auto &[plane, buffer] : m_buffers) {
+                if (plane->id() == entry.objectId
+                    && buffer
+                    && !buffer->isAlreadyReadable()
+                    && buffer->syncFd().isValid()
+                    && plane->inFenceFd.isValid()
+                    && plane->type.enumValue() != DrmPlane::TypeIndex::Cursor) {
+                    const uint32_t fencePropId = plane->inFenceFd.propId();
+                    hasInFence = std::ranges::any_of(entry.properties, [fencePropId](const auto &prop) {
+                        return prop.first == fencePropId;
+                    });
+                    if (!hasInFence) {
+                        propertyIds.push_back(fencePropId);
+                        values.push_back(static_cast<uint64_t>(buffer->syncFd().get()));
+                        ++count;
+                    }
+                    break;
+                }
+            }
+        }
+        objects.push_back(entry.objectId);
+        propertyCounts.push_back(count);
     }
     drm_mode_atomic commitData{
         .flags = flags,
@@ -232,6 +337,9 @@ std::expected<void, OutputError> DrmAtomicCommit::doCommit(uint32_t flags)
     };
     const bool success = drmIoctl(m_gpu->fd(), DRM_IOCTL_MODE_ATOMIC, &commitData) == 0;
     if (!success) {
+        if (flags & DRM_MODE_PAGE_FLIP_EVENT) {
+            unregisterPageflip();
+        }
         return errnoToError();
     }
     return {};
@@ -248,13 +356,13 @@ void DrmAtomicCommit::pageFlipped(std::chrono::nanoseconds timestamp)
     }
     // de-duplicate frames, so that two planes committed
     // together don't cause problems
-    std::set<OutputFrame *> frames;
+    QVarLengthArray<OutputFrame *, 4> frames;
     for (const auto &[plane, frame] : m_frames) {
-        if (frame) {
-            frames.insert(frame.get());
+        if (frame && !frames.contains(frame.get())) {
+            frames.push_back(frame.get());
         }
     }
-    for (const auto &frame : frames) {
+    for (OutputFrame *frame : frames) {
         frame->presented(timestamp, m_mode.value_or(PresentationMode::VSync));
     }
     m_frames.clear();
@@ -272,6 +380,44 @@ bool DrmAtomicCommit::areBuffersReadable() const
         const auto &[plane, buffer] = pair;
         return !buffer || buffer->isReadable();
     });
+}
+
+bool DrmAtomicCommit::areBuffersAlreadyReadable() const
+{
+    return std::ranges::all_of(m_buffers, [](const auto &pair) {
+        const auto &[plane, buffer] = pair;
+        return !buffer || buffer->isAlreadyReadable();
+    });
+}
+
+bool DrmAtomicCommit::canSubmitWithNvidiaInFence() const
+{
+    if (!LatencyExperiment::nvidiaInFenceSubmit() || !m_gpu->drmDevice()->isNvidia() || m_buffers.isEmpty()) {
+        return false;
+    }
+    bool hasPendingFence = false;
+    for (const auto &[plane, buffer] : m_buffers) {
+        if (!buffer || buffer->isAlreadyReadable()) {
+            continue;
+        }
+        if (plane->type.enumValue() == DrmPlane::TypeIndex::Cursor
+            || !plane->inFenceFd.isValid()
+            || !buffer->syncFd().isValid()) {
+            return false;
+        }
+        hasPendingFence = true;
+    }
+    return hasPendingFence;
+}
+
+void DrmAtomicCommit::setUseNvidiaInFence(bool use)
+{
+    m_useNvidiaInFence = use;
+}
+
+bool DrmAtomicCommit::useNvidiaInFence() const
+{
+    return m_useNvidiaInFence;
 }
 
 void DrmAtomicCommit::addUnreadableBuffers(std::vector<std::shared_ptr<DrmFramebuffer>> &buffers) const
@@ -308,26 +454,62 @@ std::optional<bool> DrmAtomicCommit::isVrr() const
     return m_vrr;
 }
 
-const std::unordered_set<DrmPlane *> &DrmAtomicCommit::modifiedPlanes() const
+const QVarLengthArray<DrmPlane *, 4> &DrmAtomicCommit::modifiedPlanes() const
 {
     return m_planes;
 }
 
 void DrmAtomicCommit::merge(DrmAtomicCommit *onTop)
 {
-    for (const auto &[obj, properties] : onTop->m_properties) {
-        auto &ownProperties = m_properties[obj];
-        for (const auto &[prop, value] : properties) {
-            ownProperties[prop] = value;
+    for (const ObjectProperties &entry : onTop->m_properties) {
+        for (const auto &[prop, value] : entry.properties) {
+            setPropertyRaw(entry.objectId, prop, value);
         }
     }
     for (const auto &[plane, buffer] : onTop->m_buffers) {
-        m_buffers[plane] = buffer;
-        m_frames[plane] = onTop->m_frames[plane];
-        m_planes.emplace(plane);
+        bool foundBuffer = false;
+        for (auto &[existingPlane, existingBuffer] : m_buffers) {
+            if (existingPlane == plane) {
+                existingBuffer = buffer;
+                foundBuffer = true;
+                break;
+            }
+        }
+        if (!foundBuffer) {
+            m_buffers.push_back({plane, buffer});
+        }
+        std::shared_ptr<OutputFrame> topFrame;
+        for (const auto &[framePlane, frame] : onTop->m_frames) {
+            if (framePlane == plane) {
+                topFrame = frame;
+                break;
+            }
+        }
+        bool foundFrame = false;
+        for (auto &[existingPlane, existingFrame] : m_frames) {
+            if (existingPlane == plane) {
+                existingFrame = topFrame;
+                foundFrame = true;
+                break;
+            }
+        }
+        if (!foundFrame) {
+            m_frames.push_back({plane, topFrame});
+        }
+        insertModifiedPlane(plane);
     }
     for (const auto &[prop, blob] : onTop->m_blobs) {
-        m_blobs[prop] = blob;
+        bool foundBlob = false;
+        for (auto &[existingProp, existingBlob] : m_blobs) {
+            if (existingProp == prop) {
+                existingBlob = blob;
+                foundBlob = true;
+                break;
+            }
+        }
+        if (!foundBlob) {
+            m_blobs.push_back({prop, blob});
+        }
     }
     if (onTop->m_vrr) {
         m_vrr = onTop->m_vrr;
@@ -382,9 +564,14 @@ std::optional<std::chrono::steady_clock::time_point> DrmAtomicCommit::earliestRe
     return *m_targetPageflipTime - slop;
 }
 
+bool DrmAtomicCommit::isTargetTimeReached(std::chrono::steady_clock::time_point pageflipTarget, std::chrono::nanoseconds slop) const
+{
+    return !m_targetPageflipTime || pageflipTarget + slop >= *m_targetPageflipTime;
+}
+
 bool DrmAtomicCommit::isReadyFor(std::chrono::steady_clock::time_point pageflipTarget, std::chrono::nanoseconds slop) const
 {
-    return (!m_targetPageflipTime || pageflipTarget + slop >= *m_targetPageflipTime) && areBuffersReadable();
+    return isTargetTimeReached(pageflipTarget, slop) && areBuffersReadable();
 }
 
 bool DrmAtomicCommit::isTearing() const

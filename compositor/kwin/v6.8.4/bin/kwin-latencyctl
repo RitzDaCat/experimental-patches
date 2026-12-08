@@ -53,6 +53,7 @@ kwinrc_keys=(
     TearingWithOtherPlanes
     EarlyBufferApply
     DirectScanoutFirst
+    NvidiaInFenceSubmit
 )
 
 # Every environment variable the patch series reads. tests/test_latencyctl.py
@@ -73,6 +74,7 @@ managed_variables=(
     KWIN_TEARING_WITH_OTHER_PLANES
     KWIN_EARLY_BUFFER_APPLY
     KWIN_DIRECT_SCANOUT_FIRST
+    KWIN_NVIDIA_IN_FENCE_SUBMIT
     KWIN_INPUT_LATENCY_TELEMETRY
     KWIN_INPUT_LATENCY_TELEMETRY_SAMPLE_DIVISOR
     KWIN_INPUT_LATENCY_TELEMETRY_INTERVAL_MS

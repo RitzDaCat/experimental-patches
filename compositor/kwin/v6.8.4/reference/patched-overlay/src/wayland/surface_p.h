@@ -99,7 +99,12 @@ struct SurfaceState
     } acquirePoint;
     // The acquire point exported as a sync_file, set only when the state is
     // applied before the point signals (LatencyExperiment::earlyBufferApply).
-    FileDescriptor acquireFence;
+    // Shared across SurfaceInterface, SurfaceItem, and DrmFramebuffer so the
+    // sync_file fd is passed without dup()/close() churn.
+    std::shared_ptr<FileDescriptor> acquireFence;
+    // True when an explicit linux-drm-syncobj acquire point has already signaled
+    // so DrmFramebuffer can skip DMA_BUF_IOCTL_EXPORT_SYNC_FILE and poll().
+    bool acquireFenceSignaled = false;
     std::shared_ptr<SyncObjReleasePoint> releasePoint;
     double alphaMultiplier = 1;
     YUVMatrixCoefficients yuvCoefficients = YUVMatrixCoefficients::Identity;

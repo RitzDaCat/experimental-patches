@@ -31,6 +31,7 @@
 #include "utils/envvar.h"
 #include "utils/kernel.h"
 
+#include <atomic>
 #include <drm_fourcc.h>
 #include <gbm.h>
 
@@ -38,6 +39,13 @@ using namespace std::literals;
 
 namespace KWin
 {
+
+namespace
+{
+
+std::atomic<uint64_t> s_nextCrtcColorPipelineId{2};
+
+}
 
 DrmPipeline::DrmPipeline(DrmConnector *conn)
     : m_connector(conn)
@@ -148,7 +156,7 @@ std::optional<DrmPipeline::TestedFullState> DrmPipeline::currentFullState(bool m
         .mode = m_pending.mode,
         .presentationMode = m_pending.presentationMode,
         .contentType = m_pending.contentType,
-        .crtcColorPipeline = m_pending.crtcColorPipeline,
+        .crtcColorPipelineId = m_pending.crtcColorPipelineId,
         .layers = {},
     };
     state.layers.reserve(m_pending.layers.size());
@@ -181,11 +189,46 @@ std::optional<DrmPipeline::TestedFullState> DrmPipeline::currentFullState(bool m
             entry.targetRect = layer->targetRect();
             entry.hotspot = layer->hotspot();
             entry.zpos = layer->zpos();
-            entry.colorPipeline = layer->colorPipeline();
+            entry.colorPipelineId = layer->colorPipelineId();
             entry.yuvCoefficients = layer->colorDescription()->yuvCoefficients();
             entry.encodingRange = layer->colorDescription()->range();
         }
         state.layers.push_back(std::move(entry));
+    }
+    return state;
+}
+
+DrmPipeline::CommittedLayerDeltaState DrmPipeline::buildLayerDeltaState(DrmPipelineLayer *layer)
+{
+    CommittedLayerDeltaState entry;
+    entry.plane = layer->plane();
+    entry.type = layer->type();
+    entry.enabled = layer->isEnabled();
+    if (entry.enabled) {
+        entry.transform = layer->offloadTransform();
+        entry.sourceRect = layer->sourceRect().toRect();
+        entry.targetRect = layer->targetRect();
+        entry.hotspot = layer->hotspot();
+        entry.zpos = layer->zpos();
+        entry.colorPipelineId = layer->colorPipelineId();
+        entry.yuvCoefficients = layer->colorDescription()->yuvCoefficients();
+        entry.encodingRange = layer->colorDescription()->range();
+    }
+    return entry;
+}
+
+DrmPipeline::CommittedDeltaState DrmPipeline::buildDeltaState() const
+{
+    CommittedDeltaState state;
+    state.crtc = m_pending.crtc;
+    state.mode = m_pending.mode;
+    state.contentType = m_pending.contentType;
+    state.vrr = m_pending.presentationMode == PresentationMode::AdaptiveSync
+        || m_pending.presentationMode == PresentationMode::AdaptiveAsync;
+    state.crtcColorPipelineId = m_pending.crtcColorPipelineId;
+    state.layers.reserve(m_pending.layers.size());
+    for (DrmPipelineLayer *layer : m_pending.layers) {
+        state.layers.push_back(buildLayerDeltaState(layer));
     }
     return state;
 }
@@ -203,8 +246,8 @@ bool DrmPipeline::isTearingPending() const
 bool DrmPipeline::isCrtcColorChanged() const
 {
     return m_presentedCrtcColorCrtc != m_pending.crtc
-        || !m_presentedCrtcColorPipeline.has_value()
-        || *m_presentedCrtcColorPipeline != m_pending.crtcColorPipeline;
+        || m_presentedCrtcColorPipelineId == 0
+        || m_presentedCrtcColorPipelineId != m_pending.crtcColorPipelineId;
 }
 
 DrmPipelineLayer *DrmPipeline::primaryLayer() const
@@ -222,47 +265,143 @@ bool DrmPipeline::isPrimaryColorChanged() const
         return false;
     }
     return m_presentedPrimaryColorPlane != primary->plane()
-        || !m_presentedPrimaryColorPipeline.has_value()
-        || *m_presentedPrimaryColorPipeline != primary->colorPipeline();
+        || m_presentedPrimaryColorPipelineId == 0
+        || m_presentedPrimaryColorPipelineId != primary->colorPipelineId();
 }
 
 std::expected<void, OutputError> DrmPipeline::present(const QList<OutputLayer *> &layersToUpdate, const std::shared_ptr<OutputFrame> &frame)
 {
     Q_ASSERT(m_pending.crtc);
     if (gpu()->atomicModeSetting()) {
+        const bool directScanoutFirst = LatencyExperiment::directScanoutFirst();
+        if (!directScanoutFirst) {
+            m_committedDeltaState.reset();
+        }
+        const uint64_t failedEpoch = m_commitThread ? m_commitThread->failedCommitEpoch() : 0;
+        const uint64_t modesetEpoch = gpu()->modesetEpoch();
+        const bool vrr = m_pending.presentationMode == PresentationMode::AdaptiveSync
+            || m_pending.presentationMode == PresentationMode::AdaptiveAsync;
+
+        // Steady-state delta commit fast path: once a full atomic commit has
+        // programmed CRTC, connector, color pipelines, and plane geometry,
+        // subsequent direct-scanout flips where only plane FB_ID changed emit
+        // a minimal FB_ID-only atomic request (typically 1 object, 1 property)
+        // instead of re-sending 30-50 unchanged properties and disabled planes.
+        if (directScanoutFirst
+            && activePending()
+            && !needsModeset()
+            && !m_pending.needsModesetProperties
+            && !layersToUpdate.isEmpty()
+            && m_committedDeltaState.has_value()
+            && m_committedDeltaFailedEpoch == failedEpoch
+            && m_committedDeltaModesetEpoch == modesetEpoch
+            && !isCrtcColorChanged()
+            && m_committedDeltaState->crtc == m_pending.crtc
+            && m_committedDeltaState->mode == m_pending.mode
+            && m_committedDeltaState->contentType == m_pending.contentType
+            && m_committedDeltaState->vrr == vrr
+            && m_committedDeltaState->crtcColorPipelineId == m_pending.crtcColorPipelineId) {
+            bool canUseDelta = true;
+            bool mayTear = !isPrimaryColorChanged();
+            int enabledUpdated = 0;
+            for (OutputLayer *layer : layersToUpdate) {
+                const auto pipelineLayer = static_cast<DrmPipelineLayer *>(layer);
+                DrmPlane *const plane = pipelineLayer->plane();
+                if (!plane) {
+                    canUseDelta = false;
+                    break;
+                }
+                const auto committedIt = std::ranges::find_if(m_committedDeltaState->layers, [plane](const CommittedLayerDeltaState &entry) {
+                    return entry.plane == plane;
+                });
+                if (committedIt == m_committedDeltaState->layers.end()) {
+                    canUseDelta = false;
+                    break;
+                }
+                if (!layer->isEnabled()) {
+                    if (committedIt->enabled || !plane->isDisableNoop()) {
+                        canUseDelta = false;
+                        break;
+                    }
+                    continue;
+                }
+                if (!pipelineLayer->currentBuffer() || buildLayerDeltaState(pipelineLayer) != *committedIt) {
+                    canUseDelta = false;
+                    break;
+                }
+                ++enabledUpdated;
+                if (layer->type() != OutputLayerType::Primary) {
+                    mayTear = false;
+                }
+            }
+            if (canUseDelta && enabledUpdated > 0) {
+                auto partialUpdate = std::make_unique<DrmAtomicCommit>(gpu(), this);
+                partialUpdate->requestPageflipEvent(m_pending.crtc->id());
+                partialUpdate->setPresentationMode(m_pending.presentationMode);
+                for (OutputLayer *layer : layersToUpdate) {
+                    if (!layer->isEnabled()) {
+                        continue;
+                    }
+                    const auto pipelineLayer = static_cast<DrmPipelineLayer *>(layer);
+                    partialUpdate->addBuffer(pipelineLayer->plane(), pipelineLayer->currentBuffer(), frame);
+                    if (layer->type() != OutputLayerType::Primary) {
+                        pipelineLayer->plane()->setQueuedEnabled(true);
+                    }
+                }
+                if (tearsWithOtherPlanes() && !mayTear) {
+                    partialUpdate->disallowTearing();
+                }
+                m_commitThread->addCommit(std::move(partialUpdate));
+                return {};
+            }
+        }
+
         // NOTE that this assumes testPresentation has been called before and succeeded
         // only give the actual state update to the commit thread, so that it can potentially reorder the commits
-        auto partialUpdate = std::make_unique<DrmAtomicCommit>(gpu(), QList{this});
+        auto partialUpdate = std::make_unique<DrmAtomicCommit>(gpu(), this);
         partialUpdate->requestPageflipEvent(m_pending.crtc->id());
         auto ret = prepareAtomicPresentation(partialUpdate.get(), frame);
         if (!ret) {
             m_testedFullState.reset();
             m_validatedPresentState.reset();
+            m_committedDeltaState.reset();
             return ret;
         }
         // The kernel rejects async commits that change anything but the primary plane FB_ID
         bool mayTear = !m_pending.needsModesetProperties && !isCrtcColorChanged() && !isPrimaryColorChanged();
+        bool addedAnyPlane = false;
         for (const auto layer : layersToUpdate) {
             const auto pipelineLayer = static_cast<DrmPipelineLayer *>(layer);
+            if (directScanoutFirst
+                && layer->type() != OutputLayerType::Primary
+                && !layer->isEnabled()
+                && pipelineLayer->plane()
+                && pipelineLayer->plane()->isDisableNoop()) {
+                pipelineLayer->plane()->setQueuedEnabled(false);
+                continue;
+            }
             ret = prepareAtomicPlane(partialUpdate.get(), pipelineLayer->plane(), pipelineLayer, frame);
             if (!ret) {
                 m_testedFullState.reset();
                 m_validatedPresentState.reset();
+                m_committedDeltaState.reset();
                 return ret;
             }
+            addedAnyPlane = true;
             if (layer->type() != OutputLayerType::Primary) {
                 // the compositor passes unused layers every frame
                 mayTear &= !layer->isEnabled() && pipelineLayer->plane()->isDisableNoop();
                 pipelineLayer->plane()->setQueuedEnabled(layer->isEnabled());
             }
         }
-        if (layersToUpdate.isEmpty()) {
+        if (!addedAnyPlane) {
             // work around amdgpu not giving us a valid pageflip timestamp
             // if the commit doesn't contain a drm plane
             ret = prepareAtomicPlane(partialUpdate.get(), m_pending.layers.front()->plane(), m_pending.layers.front(), frame);
             if (!ret) {
                 m_testedFullState.reset();
                 m_validatedPresentState.reset();
+                m_committedDeltaState.reset();
                 return ret;
             }
         }
@@ -271,6 +410,7 @@ std::expected<void, OutputError> DrmPipeline::present(const QList<OutputLayer *>
             if (!ret) {
                 m_testedFullState.reset();
                 m_validatedPresentState.reset();
+                m_committedDeltaState.reset();
                 return ret;
             }
         }
@@ -280,10 +420,17 @@ std::expected<void, OutputError> DrmPipeline::present(const QList<OutputLayer *>
         m_next.needsModesetProperties = m_pending.needsModesetProperties = false;
         m_commitThread->addCommit(std::move(partialUpdate));
         m_presentedCrtcColorCrtc = m_pending.crtc;
-        m_presentedCrtcColorPipeline = m_pending.crtcColorPipeline;
+        m_presentedCrtcColorPipelineId = m_pending.crtcColorPipelineId;
         if (DrmPipelineLayer *const primary = primaryLayer(); primary && primary->plane()) {
             m_presentedPrimaryColorPlane = primary->plane();
-            m_presentedPrimaryColorPipeline = primary->colorPipeline();
+            m_presentedPrimaryColorPipelineId = primary->colorPipelineId();
+        }
+        if (directScanoutFirst && activePending() && !needsModeset()) {
+            m_committedDeltaState = buildDeltaState();
+            m_committedDeltaFailedEpoch = failedEpoch;
+            m_committedDeltaModesetEpoch = modesetEpoch;
+        } else {
+            m_committedDeltaState.reset();
         }
         return {};
     } else {
@@ -369,21 +516,22 @@ std::expected<void, OutputError> DrmPipeline::commitPipelinesAtomic(const QList<
             pipeline->m_next.needsModesetProperties = pipeline->m_pending.needsModesetProperties = false;
             pipeline->m_testedFullState.reset();
             pipeline->m_validatedPresentState.reset();
+            pipeline->m_committedDeltaState.reset();
             if (pipeline->activePending()) {
                 pipeline->m_presentedCrtcColorCrtc = pipeline->m_pending.crtc;
-                pipeline->m_presentedCrtcColorPipeline = pipeline->m_pending.crtcColorPipeline;
+                pipeline->m_presentedCrtcColorPipelineId = pipeline->m_pending.crtcColorPipelineId;
                 if (DrmPipelineLayer *const primary = pipeline->primaryLayer(); primary && primary->plane()) {
                     pipeline->m_presentedPrimaryColorPlane = primary->plane();
-                    pipeline->m_presentedPrimaryColorPipeline = primary->colorPipeline();
+                    pipeline->m_presentedPrimaryColorPipelineId = primary->colorPipelineId();
                 } else {
                     pipeline->m_presentedPrimaryColorPlane = nullptr;
-                    pipeline->m_presentedPrimaryColorPipeline.reset();
+                    pipeline->m_presentedPrimaryColorPipelineId = 0;
                 }
             } else {
                 pipeline->m_presentedCrtcColorCrtc = nullptr;
-                pipeline->m_presentedCrtcColorPipeline.reset();
+                pipeline->m_presentedCrtcColorPipelineId = 0;
                 pipeline->m_presentedPrimaryColorPlane = nullptr;
-                pipeline->m_presentedPrimaryColorPipeline.reset();
+                pipeline->m_presentedPrimaryColorPipelineId = 0;
             }
         }
         commit->pageFlipped(std::chrono::steady_clock::now().time_since_epoch());
@@ -509,8 +657,8 @@ std::expected<void, OutputError> DrmPipeline::prepareAtomicPlane(DrmAtomicCommit
         commit->addProperty(plane->fbDamage, 0);
     }
 
-    const auto colorPipelines = plane->colorPipelines();
-    const auto vendorPipelines = plane->vendorColorPipelines();
+    const auto &colorPipelines = plane->colorPipelinesRef();
+    const auto &vendorPipelines = plane->vendorColorPipelinesRef();
     if (layer->colorPipeline().isIdentity()) {
         if (plane->colorPipeline.isValid()) {
             commit->addProperty(plane->colorPipeline, 0);
@@ -518,16 +666,44 @@ std::expected<void, OutputError> DrmPipeline::prepareAtomicPlane(DrmAtomicCommit
             plane->bypassVendorColorPipeline(commit);
         }
     } else {
-        const auto it = std::ranges::find_if(colorPipelines, [&](DrmColorOp *pipeline) {
-            return pipeline->colorOp()->matchPipeline(commit, layer->colorPipeline());
-        });
-        if (it != colorPipelines.end()) {
-            commit->addProperty(plane->colorPipeline, (*it)->id());
-        } else {
-            const bool vendorMatch = std::ranges::any_of(vendorPipelines, [&](DrmAbstractColorOp *pipeline) {
-                return pipeline->matchPipeline(commit, layer->colorPipeline());
+        bool matched = false;
+        const auto &cached = layer->cachedColorMatch();
+        if (cached.pipelineId == layer->colorPipelineId() && cached.plane == plane && cached.matched) {
+            if (cached.colorOp && cached.colorOp->colorOp()->matchPipeline(commit, layer->colorPipeline())) {
+                commit->addProperty(plane->colorPipeline, cached.colorOp->id());
+                matched = true;
+            } else if (cached.vendorOp && cached.vendorOp->matchPipeline(commit, layer->colorPipeline())) {
+                matched = true;
+            }
+        }
+        if (!matched) {
+            DrmColorOp *matchedColorOp = nullptr;
+            DrmAbstractColorOp *matchedVendorOp = nullptr;
+            for (DrmColorOp *pipeline : colorPipelines) {
+                if (pipeline->colorOp()->matchPipeline(commit, layer->colorPipeline())) {
+                    commit->addProperty(plane->colorPipeline, pipeline->id());
+                    matchedColorOp = pipeline;
+                    matched = true;
+                    break;
+                }
+            }
+            if (!matched) {
+                for (DrmAbstractColorOp *pipeline : vendorPipelines) {
+                    if (pipeline->matchPipeline(commit, layer->colorPipeline())) {
+                        matchedVendorOp = pipeline;
+                        matched = true;
+                        break;
+                    }
+                }
+            }
+            layer->setCachedColorMatch(DrmPipelineLayer::CachedColorPipelineMatch{
+                .pipelineId = layer->colorPipelineId(),
+                .plane = plane,
+                .colorOp = matchedColorOp,
+                .vendorOp = matchedVendorOp,
+                .matched = matched,
             });
-            if (!vendorMatch) {
+            if (!matched) {
                 // TODO re-allow merging with post-blending pipeline
                 return std::unexpected(OutputError{
                     .code = OutputErrorCode::ColorPipeline,
@@ -582,11 +758,12 @@ std::expected<void, OutputError> DrmPipeline::prepareAtomicPlane(DrmAtomicCommit
 void DrmPipeline::prepareAtomicDisable(DrmAtomicCommit *commit)
 {
     m_presentedCrtcColorCrtc = nullptr;
-    m_presentedCrtcColorPipeline.reset();
+    m_presentedCrtcColorPipelineId = 0;
     m_presentedPrimaryColorPlane = nullptr;
-    m_presentedPrimaryColorPipeline.reset();
+    m_presentedPrimaryColorPipelineId = 0;
     m_testedFullState.reset();
     m_validatedPresentState.reset();
+    m_committedDeltaState.reset();
     m_connector->disable(commit);
     if (m_pending.crtc) {
         m_pending.crtc->disable(commit);
@@ -740,20 +917,30 @@ std::expected<void, OutputError> DrmPipeline::presentAsync(OutputLayer *layer, s
         if (!err.has_value()) {
             m_testedFullState.reset();
             m_validatedPresentState.reset();
+            m_committedDeltaState.reset();
             return err;
         }
         // only give the actual state update to the commit thread, so that it can potentially reorder the commits
-        auto partialUpdate = std::make_unique<DrmAtomicCommit>(gpu(), QList{this});
+        auto partialUpdate = std::make_unique<DrmAtomicCommit>(gpu(), this);
         partialUpdate->requestPageflipEvent(m_pending.crtc->id());
         err = prepareAtomicPlane(partialUpdate.get(), drmLayer->plane(), drmLayer, nullptr);
         if (!err.has_value()) {
             m_testedFullState.reset();
             m_validatedPresentState.reset();
+            m_committedDeltaState.reset();
             return err;
         }
         partialUpdate->setAllowedVrrDelay(allowedVrrDelay);
         if (drmLayer->type() != OutputLayerType::Primary) {
             drmLayer->plane()->setQueuedEnabled(drmLayer->isEnabled());
+        }
+        if (m_committedDeltaState) {
+            for (auto &entry : m_committedDeltaState->layers) {
+                if (entry.plane == drmLayer->plane()) {
+                    entry = buildLayerDeltaState(drmLayer);
+                    break;
+                }
+            }
         }
         m_commitThread->addCommit(std::move(partialUpdate));
         return {};
@@ -820,6 +1007,7 @@ void DrmPipeline::revertPendingChanges()
     m_pending = m_next;
     m_testedFullState.reset();
     m_validatedPresentState.reset();
+    m_committedDeltaState.reset();
 }
 
 DrmCommitThread *DrmPipeline::commitThread() const
@@ -889,26 +1077,39 @@ const std::shared_ptr<IccProfile> &DrmPipeline::iccProfile() const
 
 void DrmPipeline::setCrtc(DrmCrtc *crtc)
 {
+    if (m_pending.crtc != crtc) {
+        m_committedDeltaState.reset();
+    }
     m_pending.crtc = crtc;
 }
 
 void DrmPipeline::setMode(const std::shared_ptr<DrmConnectorMode> &mode)
 {
+    if (m_pending.mode != mode) {
+        m_committedDeltaState.reset();
+    }
     m_pending.mode = mode;
 }
 
 void DrmPipeline::setActive(bool active)
 {
+    if (m_pending.active != active) {
+        m_committedDeltaState.reset();
+    }
     m_pending.active = active;
 }
 
 void DrmPipeline::setEnable(bool enable)
 {
+    if (m_pending.enabled != enable) {
+        m_committedDeltaState.reset();
+    }
     m_pending.enabled = enable;
 }
 
 void DrmPipeline::setLayers(const QList<DrmPipelineLayer *> &layers)
 {
+    m_committedDeltaState.reset();
     m_pending.layers = layers;
     for (const auto layer : layers) {
         layer->setOutput(m_output);
@@ -932,7 +1133,10 @@ void DrmPipeline::setRgbRange(BackendOutput::RgbRange range)
 
 void DrmPipeline::setCrtcColorPipeline(const ColorPipeline &pipeline)
 {
-    m_pending.crtcColorPipeline = pipeline;
+    if (m_pending.crtcColorPipeline != pipeline) {
+        m_pending.crtcColorPipeline = pipeline;
+        m_pending.crtcColorPipelineId = s_nextCrtcColorPipelineId.fetch_add(1, std::memory_order_relaxed);
+    }
 }
 
 const ColorPipeline &DrmPipeline::crtcColorPipeline() const

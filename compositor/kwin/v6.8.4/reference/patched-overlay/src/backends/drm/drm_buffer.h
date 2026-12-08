@@ -37,7 +37,8 @@ public:
 class KWIN_EXPORT DrmFramebuffer
 {
 public:
-    DrmFramebuffer(const std::shared_ptr<DrmFramebufferData> &data, GraphicsBuffer *buffer, FileDescriptor &&readFence);
+    DrmFramebuffer(const std::shared_ptr<DrmFramebufferData> &data, GraphicsBuffer *buffer, FileDescriptor &&readFence, bool alreadyReadable = false);
+    DrmFramebuffer(const std::shared_ptr<DrmFramebufferData> &data, GraphicsBuffer *buffer, std::shared_ptr<FileDescriptor> readFence, bool alreadyReadable = false);
 
     uint32_t framebufferId() const;
 
@@ -48,6 +49,14 @@ public:
 
     void releaseBuffer();
     bool isReadable();
+    bool isAlreadyReadable() const
+    {
+        return m_readable;
+    }
+    void markReadable()
+    {
+        m_readable = true;
+    }
     /**
      * Adds the file descriptors that poll readable once isReadable() turns
      * true: the read fence, or the dma-buf planes when there is none.
@@ -74,7 +83,7 @@ protected:
     const std::shared_ptr<DrmFramebufferData> m_data;
     GraphicsBufferRef m_bufferRef;
     bool m_readable = false;
-    FileDescriptor m_syncFd;
+    std::shared_ptr<FileDescriptor> m_syncFd;
 };
 
 }

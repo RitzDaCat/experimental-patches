@@ -37,7 +37,8 @@
           "0006-drm-nvidia-output-lut.patch",
           "0007-compositor-linear-offload-with-cursor.patch",
           "0008-drm-tearing-with-other-planes.patch",
-          "0009-wayland-early-buffer-apply.patch"
+          "0009-wayland-early-buffer-apply.patch",
+          "0010-compositor-drm-direct-scanout-hotpath-and-in-fence.patch"
         ]
       }
     },

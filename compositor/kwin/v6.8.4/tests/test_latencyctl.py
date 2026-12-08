@@ -10,7 +10,7 @@ import pytest
 
 import support
 
-pytestmark = pytest.mark.feature("latencyctl", 42)
+pytestmark = pytest.mark.feature("latencyctl", 43)
 
 
 ROOT = support.ROOT
@@ -185,6 +185,7 @@ class LatencyControlTest(support.TestCase):
             "NvidiaOutputLut",
             "LinearCursorOffload",
             "DirectScanoutFirst",
+            "NvidiaInFenceSubmit",
         ):
             self.assertIn(
                 "DRY RUN: kwriteconfig6 --file kwinrc --group LatencyExperiment "

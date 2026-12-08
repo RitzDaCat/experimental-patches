@@ -114,6 +114,7 @@ public:
     void maybeModeset(DrmPipeline *pipeline, const std::shared_ptr<OutputFrame> &frame);
 
     std::shared_ptr<DrmFramebuffer> importBuffer(GraphicsBuffer *buffer, FileDescriptor &&explicitFence);
+    std::shared_ptr<DrmFramebuffer> importBuffer(GraphicsBuffer *buffer, std::shared_ptr<FileDescriptor> explicitFence, bool alreadyReadable);
     void forgetBuffer(GraphicsBuffer *buf);
     void releaseBuffers();
     void createLayers();

@@ -56,22 +56,27 @@ DrmFramebufferData::~DrmFramebufferData()
     }
 }
 
-DrmFramebuffer::DrmFramebuffer(const std::shared_ptr<DrmFramebufferData> &data, GraphicsBuffer *buffer, FileDescriptor &&readFence)
+DrmFramebuffer::DrmFramebuffer(const std::shared_ptr<DrmFramebufferData> &data, GraphicsBuffer *buffer, FileDescriptor &&readFence, bool alreadyReadable)
+    : DrmFramebuffer(data, buffer, readFence.isValid() ? std::make_shared<FileDescriptor>(std::move(readFence)) : nullptr, alreadyReadable)
+{
+}
+
+DrmFramebuffer::DrmFramebuffer(const std::shared_ptr<DrmFramebufferData> &data, GraphicsBuffer *buffer, std::shared_ptr<FileDescriptor> readFence, bool alreadyReadable)
     : m_data(data)
     , m_bufferRef(buffer)
+    , m_syncFd(std::move(readFence))
 {
-    if (readabilityChecksDisabled(data->m_gpu)) {
+    if (alreadyReadable || readabilityChecksDisabled(data->m_gpu)) {
         m_readable = true;
     }
-    m_syncFd = std::move(readFence);
 #if defined(Q_OS_LINUX)
-    if (!m_syncFd.isValid() && buffer && buffer->dmabufAttributes() && buffer->dmabufAttributes()->fd[0].isValid()) {
+    if (!m_readable && (!m_syncFd || !m_syncFd->isValid()) && buffer && buffer->dmabufAttributes() && buffer->dmabufAttributes()->fd[0].isValid()) {
         dma_buf_export_sync_file req{
             .flags = DMA_BUF_SYNC_READ,
             .fd = -1,
         };
         if (drmIoctl(buffer->dmabufAttributes()->fd[0].get(), DMA_BUF_IOCTL_EXPORT_SYNC_FILE, &req) == 0) {
-            m_syncFd = FileDescriptor{req.fd};
+            m_syncFd = std::make_shared<FileDescriptor>(req.fd);
         }
     }
 #endif
@@ -94,15 +99,16 @@ void DrmFramebuffer::releaseBuffer()
 
 const FileDescriptor &DrmFramebuffer::syncFd() const
 {
-    return m_syncFd;
+    static const FileDescriptor s_empty;
+    return m_syncFd ? *m_syncFd : s_empty;
 }
 
 bool DrmFramebuffer::isReadable()
 {
     if (m_readable) {
         return true;
-    } else if (m_syncFd.isValid()) {
-        return m_readable = m_syncFd.isReadable();
+    } else if (m_syncFd && m_syncFd->isValid()) {
+        return m_readable = m_syncFd->isReadable();
     } else {
         const auto *dmabuf = m_bufferRef ? m_bufferRef->dmabufAttributes() : nullptr;
         if (!dmabuf) {
@@ -119,16 +125,16 @@ bool DrmFramebuffer::isReadable()
 std::optional<std::chrono::nanoseconds> DrmFramebuffer::readFenceSignalTime() const
 {
 #if defined(Q_OS_LINUX)
-    if (!m_syncFd.isValid()) {
+    if (!m_syncFd || !m_syncFd->isValid()) {
         return std::nullopt;
     }
     sync_file_info info{};
-    if (drmIoctl(m_syncFd.get(), SYNC_IOC_FILE_INFO, &info) != 0 || info.status != 1 || info.num_fences == 0) {
+    if (drmIoctl(m_syncFd->get(), SYNC_IOC_FILE_INFO, &info) != 0 || info.status != 1 || info.num_fences == 0) {
         return std::nullopt;
     }
     std::vector<sync_fence_info> fences(info.num_fences);
     info.sync_fence_info = reinterpret_cast<uintptr_t>(fences.data());
-    if (drmIoctl(m_syncFd.get(), SYNC_IOC_FILE_INFO, &info) != 0) {
+    if (drmIoctl(m_syncFd->get(), SYNC_IOC_FILE_INFO, &info) != 0) {
         return std::nullopt;
     }
     // A point or dma-buf that was idle when it was exported hands out the
@@ -147,8 +153,11 @@ std::optional<std::chrono::nanoseconds> DrmFramebuffer::readFenceSignalTime() co
 
 void DrmFramebuffer::addReadinessFds(std::vector<pollfd> &fds) const
 {
-    if (m_syncFd.isValid()) {
-        fds.push_back(pollfd{.fd = m_syncFd.get(), .events = POLLIN, .revents = 0});
+    if (m_readable) {
+        return;
+    }
+    if (m_syncFd && m_syncFd->isValid()) {
+        fds.push_back(pollfd{.fd = m_syncFd->get(), .events = POLLIN, .revents = 0});
         return;
     }
     const auto *dmabuf = m_bufferRef ? m_bufferRef->dmabufAttributes() : nullptr;
@@ -171,14 +180,14 @@ bool DrmFramebuffer::commitsWaitForReadFence(DrmGpu *gpu)
 void DrmFramebuffer::setDeadline(std::chrono::steady_clock::time_point deadline)
 {
 #ifdef SYNC_IOC_SET_DEADLINE
-    if (!m_syncFd.isValid()) {
+    if (m_readable || !m_syncFd || !m_syncFd->isValid()) {
         return;
     }
     sync_set_deadline args{
         .deadline_ns = uint64_t(deadline.time_since_epoch().count()),
         .pad = 0,
     };
-    drmIoctl(m_syncFd.get(), SYNC_IOC_SET_DEADLINE, &args);
+    drmIoctl(m_syncFd->get(), SYNC_IOC_SET_DEADLINE, &args);
 #endif
 }
 

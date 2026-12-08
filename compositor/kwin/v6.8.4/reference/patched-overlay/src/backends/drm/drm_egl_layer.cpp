@@ -127,19 +127,43 @@ DirectScanoutCheckResult EglGbmLayer::earlyScanoutCheckResult()
         const bool allowAccurateVendorOffload = LatencyExperiment::directScanoutFirst()
             && LatencyExperiment::nvidiaOutputLut()
             && m_plane
-            && !m_plane->vendorColorPipelines().isEmpty();
+            && !m_plane->vendorColorPipelinesRef().isEmpty();
         if (!m_plane || (drmOutput()->colorPowerTradeoff() == BackendOutput::ColorPowerTradeoff::PreferAccuracy && !allowAccurateVendorOffload)) {
             return DirectScanoutCheckResult::ColorPipelineUnsupported;
         }
-        const auto pipelines = m_plane->colorPipelines();
-        const auto vendorPipelines = m_plane->vendorColorPipelines();
-        const bool match = std::ranges::any_of(pipelines, [this](DrmColorOp *colorop) {
-            return colorop->colorOp()->matchPipeline(gpu(), m_colorPipeline);
-        }) || std::ranges::any_of(vendorPipelines, [this](DrmAbstractColorOp *colorop) {
-            return colorop->matchPipeline(gpu(), m_colorPipeline);
-        });
-        if (!match) {
-            return DirectScanoutCheckResult::ColorPipelineUnsupported;
+        const auto &cached = cachedColorMatch();
+        if (cached.pipelineId == m_colorPipelineId && cached.plane == m_plane) {
+            if (!cached.matched) {
+                return DirectScanoutCheckResult::ColorPipelineUnsupported;
+            }
+        } else {
+            DrmColorOp *matchedColorOp = nullptr;
+            DrmAbstractColorOp *matchedVendorOp = nullptr;
+            for (DrmColorOp *colorop : m_plane->colorPipelinesRef()) {
+                if (colorop->colorOp()->matchPipeline(gpu(), m_colorPipeline)) {
+                    matchedColorOp = colorop;
+                    break;
+                }
+            }
+            if (!matchedColorOp) {
+                for (DrmAbstractColorOp *colorop : m_plane->vendorColorPipelinesRef()) {
+                    if (colorop->matchPipeline(gpu(), m_colorPipeline)) {
+                        matchedVendorOp = colorop;
+                        break;
+                    }
+                }
+            }
+            const bool match = matchedColorOp != nullptr || matchedVendorOp != nullptr;
+            setCachedColorMatch(CachedColorPipelineMatch{
+                .pipelineId = m_colorPipelineId,
+                .plane = m_plane,
+                .colorOp = matchedColorOp,
+                .vendorOp = matchedVendorOp,
+                .matched = match,
+            });
+            if (!match) {
+                return DirectScanoutCheckResult::ColorPipelineUnsupported;
+            }
         }
     }
     // kernel documentation says that
@@ -173,10 +197,15 @@ DirectScanoutCheckResult EglGbmLayer::earlyScanoutCheckResult()
 
 bool EglGbmLayer::importScanoutBuffer(GraphicsBuffer *buffer, FileDescriptor &&syncFd, const std::shared_ptr<OutputFrame> &frame)
 {
-    if (syncFd.isValid() && !syncFd.isReadable() && !DrmFramebuffer::commitsWaitForReadFence(gpu())) {
+    return importScanoutBufferShared(buffer, syncFd.isValid() ? std::make_shared<FileDescriptor>(std::move(syncFd)) : nullptr, false, frame);
+}
+
+bool EglGbmLayer::importScanoutBufferShared(GraphicsBuffer *buffer, std::shared_ptr<FileDescriptor> syncFd, bool alreadyReadable, const std::shared_ptr<OutputFrame> &frame)
+{
+    if (!alreadyReadable && !DrmFramebuffer::commitsWaitForReadFence(gpu()) && syncFd && syncFd->isValid() && !syncFd->isReadable()) {
         return false;
     }
-    m_scanoutBuffer = gpu()->importBuffer(buffer, std::move(syncFd));
+    m_scanoutBuffer = gpu()->importBuffer(buffer, std::move(syncFd), alreadyReadable);
     if (m_scanoutBuffer) {
         m_surface.forgetDamage(); // TODO: Use absolute frame sequence numbers for indexing the DamageJournal. It's more flexible and less error-prone
     }

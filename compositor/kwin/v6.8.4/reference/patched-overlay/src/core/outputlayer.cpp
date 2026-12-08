@@ -9,8 +9,17 @@
 #include "scene/surfaceitem_wayland.h"
 #include "wayland/surface.h"
 
+#include <atomic>
+
 namespace KWin
 {
+
+namespace
+{
+
+std::atomic<uint64_t> s_nextLayerColorPipelineId{2};
+
+}
 
 OutputLayer::OutputLayer(BackendOutput *output, OutputLayerType type)
     : m_type(type)
@@ -118,6 +127,12 @@ bool OutputLayer::importScanoutBuffer(GraphicsBuffer *buffer, FileDescriptor &&s
     return false;
 }
 
+bool OutputLayer::importScanoutBufferShared(GraphicsBuffer *buffer, std::shared_ptr<FileDescriptor> syncFd, bool alreadyReadable, const std::shared_ptr<OutputFrame> &frame)
+{
+    Q_UNUSED(alreadyReadable);
+    return importScanoutBuffer(buffer, syncFd ? syncFd->duplicate() : FileDescriptor{}, frame);
+}
+
 SurfaceItem *OutputLayer::presentedDirectScanoutItem() const
 {
     return nullptr;
@@ -147,6 +162,11 @@ void OutputLayer::setEnabled(bool enable)
 bool OutputLayer::isEnabled() const
 {
     return m_enabled;
+}
+
+bool OutputLayer::needsDisableCommit() const
+{
+    return true;
 }
 
 RectF OutputLayer::sourceRect() const
@@ -192,6 +212,12 @@ FormatModifierMap OutputLayer::supportedAsyncDrmFormats() const
     return supportedDrmFormats();
 }
 
+bool OutputLayer::supportsDrmFormat(uint32_t format, uint64_t modifier, bool async) const
+{
+    const auto formats = async ? supportedAsyncDrmFormats() : supportedDrmFormats();
+    return formats.containsFormat(format, modifier);
+}
+
 void OutputLayer::setOffloadTransform(const OutputTransform &transform)
 {
     m_offloadTransform = transform;
@@ -205,6 +231,11 @@ void OutputLayer::setBufferTransform(const OutputTransform &transform)
 const ColorPipeline &OutputLayer::colorPipeline() const
 {
     return m_colorPipeline;
+}
+
+uint64_t OutputLayer::colorPipelineId() const
+{
+    return m_colorPipelineId;
 }
 
 const std::shared_ptr<ColorDescription> &OutputLayer::colorDescription() const
@@ -221,7 +252,10 @@ void OutputLayer::setColor(const std::shared_ptr<ColorDescription> &color, Rende
 {
     m_color = color;
     m_renderingIntent = intent;
-    m_colorPipeline = pipeline;
+    if (m_colorPipeline != pipeline) {
+        m_colorPipeline = pipeline;
+        m_colorPipelineId = s_nextLayerColorPipelineId.fetch_add(1, std::memory_order_relaxed);
+    }
 }
 
 bool OutputLayer::preparePresentationTest()

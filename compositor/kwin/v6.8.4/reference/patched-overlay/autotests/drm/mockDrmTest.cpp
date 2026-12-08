@@ -107,6 +107,10 @@ private Q_SLOTS:
     void testNvidiaVendorPlaneTmoPipeline();
     void testMultiMonitorDedicatedOverlayAssignment();
     void testSteadyStatePresentCacheAndSourceRectEpsilon();
+    void testSteadyStateDeltaCommit();
+    void testExplicitSignaledAcquireFenceSkipsExport();
+    void testNvidiaInFenceCommitAndFallback();
+    void testImmediateBatchRenderLoopDispatch();
     void testQueuedMergeTearing();
     void testUnsignaledReadFenceHoldsCommit();
     void testReadFenceWaitNeedsAtomic_data();
@@ -1545,43 +1549,43 @@ void DrmTest::testSteadyStatePresentCacheAndSourceRectEpsilon()
     const std::shared_ptr<OutputFrame> frame;
 
     // Frame 1: cold cache -> executes TEST_ONLY once
-    const uint64_t tests0 = mockGpu->atomicTestCount;
+    const uint64_t tests0 = mockGpu->atomicTestCount.load();
     QVERIFY(pipeline->testPresent(frame).has_value());
-    QCOMPARE(mockGpu->atomicTestCount, tests0 + 1);
+    QCOMPARE(mockGpu->atomicTestCount.load(), tests0 + 1);
 
     // Frame 2: swap to fb2 (same format/modifier/size/stride) -> cache hit, 0 TEST_ONLY ioctls!
     layer.setCurrentBuffer(fb2);
     QVERIFY(pipeline->testPresent(frame).has_value());
-    QCOMPARE(mockGpu->atomicTestCount, tests0 + 1);
+    QCOMPARE(mockGpu->atomicTestCount.load(), tests0 + 1);
 
     // Frame 3: format changes to ABGR2101010 (fb3) -> cache miss, runs TEST_ONLY once
     layer.setCurrentBuffer(fb3);
     QVERIFY(pipeline->testPresent(frame).has_value());
-    QCOMPARE(mockGpu->atomicTestCount, tests0 + 2);
+    QCOMPARE(mockGpu->atomicTestCount.load(), tests0 + 2);
 
     // Frame 4: swap to fb4 (same new format) -> cache hit, 0 TEST_ONLY ioctls!
     layer.setCurrentBuffer(fb4);
     QVERIFY(pipeline->testPresent(frame).has_value());
-    QCOMPARE(mockGpu->atomicTestCount, tests0 + 2);
+    QCOMPARE(mockGpu->atomicTestCount.load(), tests0 + 2);
 
     // Frame 5: targetRect changes -> cache miss, runs TEST_ONLY once
     layer.setTargetRect(Rect(0, 0, 1280, 720));
     QVERIFY(pipeline->testPresent(frame).has_value());
-    QCOMPARE(mockGpu->atomicTestCount, tests0 + 3);
+    QCOMPARE(mockGpu->atomicTestCount.load(), tests0 + 3);
 
     // Frame 6: modesetEpoch bumps (e.g. another monitor reconfigured) -> cache miss!
     gpu->bumpModesetEpoch();
     QVERIFY(pipeline->testPresent(frame).has_value());
-    QCOMPARE(mockGpu->atomicTestCount, tests0 + 4);
+    QCOMPARE(mockGpu->atomicTestCount.load(), tests0 + 4);
 
     // Frame 7: steady state again -> cache hit
     QVERIFY(pipeline->testPresent(frame).has_value());
-    QCOMPARE(mockGpu->atomicTestCount, tests0 + 4);
+    QCOMPARE(mockGpu->atomicTestCount.load(), tests0 + 4);
 
     // Frame 8: policy OFF -> fails closed, runs TEST_ONLY again
     LatencyExperiment::policy.directScanoutFirst.store(false, std::memory_order_relaxed);
     QVERIFY(pipeline->testPresent(frame).has_value());
-    QCOMPARE(mockGpu->atomicTestCount, tests0 + 5);
+    QCOMPARE(mockGpu->atomicTestCount.load(), tests0 + 5);
 
     layer.releaseBuffers();
     fb1.reset();
@@ -1593,6 +1597,333 @@ void DrmTest::testSteadyStatePresentCacheAndSourceRectEpsilon()
     gpu->releaseBuffers();
     gpu.reset();
     verifyCleanup(mockGpu.get());
+}
+
+void DrmTest::testSteadyStateDeltaCommit()
+{
+    const auto mockGpu = findPrimaryDevice(1);
+    QVERIFY(mockGpu);
+    mockGpu->deviceCaps[MOCKDRM_DEVICE_CAP_ATOMIC] = 1;
+    mockGpu->connectors.push_back(std::make_shared<MockConnector>(mockGpu.get()));
+    mockGpu->planes.push_back(std::make_shared<MockPlane>(mockGpu.get(), PlaneType::Overlay, 0));
+
+    const auto session = Session::create(Session::Type::Noop);
+    const auto backend = std::make_unique<DrmBackend>(session.get());
+    TestDrmRenderBackend testRenderBackend;
+    backend->setRenderBackend(&testRenderBackend);
+    auto gpu = std::make_unique<DrmGpu>(backend.get(), mockGpu->fd, DrmDevice::open(mockGpu->devNode));
+    gpu->createLayers();
+
+    LatencyExperiment::ensureLoaded();
+    const bool previousDirectScanoutFirst = LatencyExperiment::directScanoutFirst();
+    const auto restorePolicy = qScopeGuard([previousDirectScanoutFirst]() {
+        LatencyExperiment::policy.directScanoutFirst.store(previousDirectScanoutFirst, std::memory_order_relaxed);
+    });
+    LatencyExperiment::policy.directScanoutFirst.store(true, std::memory_order_relaxed);
+
+    QVERIFY(gpu->updateOutputs());
+    QCOMPARE(gpu->drmOutputs().size(), 1);
+    DrmOutput *const output = gpu->drmOutputs().front();
+    output->renderLoop()->inhibit();
+    DrmPipeline *const pipeline = output->pipeline();
+    pipeline->setEnable(true);
+    pipeline->setActive(true);
+    QVERIFY(gpu->testPendingConfiguration().has_value());
+    pipeline->applyPendingChanges();
+    DrmPlane *const primaryPlane = pipeline->crtc()->primaryPlane();
+    QVERIFY(primaryPlane);
+    DrmPlane *overlayPlane = nullptr;
+    for (DrmPipelineLayer *layer : pipeline->layers()) {
+        if (layer->plane() && layer->plane() != primaryPlane) {
+            overlayPlane = layer->plane();
+            break;
+        }
+    }
+    QVERIFY(overlayPlane);
+
+    TestDrmLayer primaryLayer(primaryPlane);
+    TestDrmLayer overlayLayer(overlayPlane);
+    pipeline->setLayers({&primaryLayer, &overlayLayer});
+    pipeline->setCrtcColorPipeline(ColorPipeline{});
+    pipeline->setPresentationMode(PresentationMode::AdaptiveSync);
+
+    auto makeFb = [&](int w, int h, OwnedFakeBuffer &owner) -> std::shared_ptr<DrmFramebuffer> {
+        owner.reset(new FakeDmabufBuffer(w, h, DRM_FORMAT_XRGB8888, DRM_FORMAT_MOD_LINEAR, w * 4));
+        uint32_t fbId = 0;
+        if (drmModeAddFB2(mockGpu->fd, w, h, DRM_FORMAT_XRGB8888, nullptr, nullptr, nullptr, &fbId, 0) != 0) {
+            return nullptr;
+        }
+        return std::make_shared<DrmFramebuffer>(std::make_shared<DrmFramebufferData>(gpu.get(), fbId, owner.get()), owner.get(), FileDescriptor{}, /*alreadyReadable=*/true);
+    };
+
+    OwnedFakeBuffer buf1Owner, buf2Owner, buf3Owner;
+    auto fb1 = makeFb(1920, 1080, buf1Owner);
+    auto fb2 = makeFb(1920, 1080, buf2Owner);
+    auto fb3 = makeFb(1920, 1080, buf3Owner);
+    QVERIFY(fb1 && fb2 && fb3);
+
+    primaryLayer.setEnabled(true);
+    primaryLayer.setSourceRect(RectF(0, 0, 1920, 1080));
+    primaryLayer.setTargetRect(Rect(0, 0, 1920, 1080));
+    primaryLayer.setOffloadTransform(OutputTransform::Normal);
+    primaryLayer.setColor(ColorDescription::sRGB, RenderingIntent::Perceptual, ColorPipeline{});
+    primaryLayer.setCurrentBuffer(fb1);
+    overlayLayer.setEnabled(false);
+    overlayPlane->setQueuedEnabled(false);
+    pipeline->applyPendingChanges();
+
+    QVERIFY(DrmPipeline::commitPipelines({pipeline}, gpu.get(), DrmPipeline::CommitMode::CommitModeset).has_value());
+
+    LatencyExperiment::policy.directScanoutFirst.store(true, std::memory_order_relaxed);
+    auto presentAndFlip = [&](const QList<OutputLayer *> &layers, uint64_t expectedCommitCount) {
+        const auto frame = std::make_shared<OutputFrame>(output->renderLoop(), std::chrono::nanoseconds(4'166'667));
+        frame->setPresentationMode(PresentationMode::AdaptiveSync);
+        output->renderLoop()->prepareNewFrame();
+        QVERIFY(pipeline->present(layers, frame).has_value());
+        output->renderLoop()->newFramePrepared();
+        QTRY_COMPARE_WITH_TIMEOUT(mockGpu->atomicCommitCount.load(std::memory_order_acquire), expectedCommitCount, 2000);
+        DrmCommit *const committed = DrmCommit::take(mockGpu->lastCommitUserData.load(std::memory_order_relaxed));
+        QVERIFY(committed != nullptr);
+        committed->pageFlipped(std::chrono::steady_clock::now().time_since_epoch());
+    };
+
+    const uint64_t commits0 = mockGpu->atomicCommitCount.load(std::memory_order_acquire);
+
+    // Frame 1: first full commit sends full primary plane + presentation state (> 1 property)
+    presentAndFlip({&primaryLayer, &overlayLayer}, commits0 + 1);
+    QVERIFY(mockGpu->lastCommitPropertyCount.load() > 1);
+
+    // Frame 2: only primary FB_ID changed (even if already-disabled overlay is also passed) ->
+    // delta fast path sends ONLY 1 object (primary plane) and 1 property (FB_ID)!
+    primaryLayer.setCurrentBuffer(fb2);
+    presentAndFlip({&primaryLayer, &overlayLayer}, commits0 + 2);
+    QCOMPARE(mockGpu->lastCommitObjectCount.load(), uint64_t(1));
+    QCOMPARE(mockGpu->lastCommitPropertyCount.load(), uint64_t(1));
+
+    // Frame 3: targetRect changes -> must fall back to full commit (> 1 property)
+    primaryLayer.setTargetRect(Rect(0, 0, 1280, 720));
+    primaryLayer.setCurrentBuffer(fb3);
+    presentAndFlip({&primaryLayer}, commits0 + 3);
+    QVERIFY(mockGpu->lastCommitPropertyCount.load() > 1);
+
+    // Frame 4: back to steady state -> returns to 1-object / 1-property delta commit
+    primaryLayer.setCurrentBuffer(fb1);
+    presentAndFlip({&primaryLayer}, commits0 + 4);
+    QCOMPARE(mockGpu->lastCommitObjectCount.load(), uint64_t(1));
+    QCOMPARE(mockGpu->lastCommitPropertyCount.load(), uint64_t(1));
+
+    // Frame 5: modesetEpoch bumps -> forces full commit
+    gpu->bumpModesetEpoch();
+    primaryLayer.setCurrentBuffer(fb2);
+    presentAndFlip({&primaryLayer}, commits0 + 5);
+    QVERIFY(mockGpu->lastCommitPropertyCount.load() > 1);
+
+    // Frame 6: DirectScanoutFirst=false -> fails closed to stock full commit
+    LatencyExperiment::policy.directScanoutFirst.store(false, std::memory_order_relaxed);
+    primaryLayer.setCurrentBuffer(fb3);
+    presentAndFlip({&primaryLayer}, commits0 + 6);
+    QVERIFY(mockGpu->lastCommitPropertyCount.load() > 1);
+
+    primaryLayer.releaseBuffers();
+    overlayLayer.releaseBuffers();
+    fb1.reset();
+    fb2.reset();
+    fb3.reset();
+    pipeline->setLayers({});
+    pipeline->applyPendingChanges();
+    gpu->releaseBuffers();
+    gpu.reset();
+    verifyCleanup(mockGpu.get());
+}
+
+void DrmTest::testExplicitSignaledAcquireFenceSkipsExport()
+{
+    const auto mockGpu = findPrimaryDevice(1);
+    QVERIFY(mockGpu);
+    mockGpu->deviceCaps[MOCKDRM_DEVICE_CAP_ATOMIC] = 1;
+    const auto session = Session::create(Session::Type::Noop);
+    const auto backend = std::make_unique<DrmBackend>(session.get());
+    auto gpu = std::make_unique<DrmGpu>(backend.get(), mockGpu->fd, DrmDevice::open(mockGpu->devNode));
+
+    uint32_t fbId1 = 0;
+    QCOMPARE(drmModeAddFB2(mockGpu->fd, 64, 64, DRM_FORMAT_XRGB8888, nullptr, nullptr, nullptr, &fbId1, 0), 0);
+    auto signaledFb = std::make_shared<DrmFramebuffer>(std::make_shared<DrmFramebufferData>(gpu.get(), fbId1, nullptr), nullptr, std::shared_ptr<FileDescriptor>{}, /*alreadyReadable=*/true);
+    QVERIFY(signaledFb->isAlreadyReadable());
+    QVERIFY(signaledFb->isReadable());
+    QVERIFY(!signaledFb->syncFd().isValid());
+    std::vector<pollfd> fds;
+    signaledFb->addReadinessFds(fds);
+    QVERIFY(fds.empty());
+
+    // Sharing a ref-counted fence fd across two framebuffers avoids dup() churn
+    // while tracking readiness accurately.
+    auto sharedFence = std::make_shared<FileDescriptor>(eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK));
+    QVERIFY(sharedFence->isValid());
+    uint32_t fbId2 = 0;
+    QCOMPARE(drmModeAddFB2(mockGpu->fd, 64, 64, DRM_FORMAT_XRGB8888, nullptr, nullptr, nullptr, &fbId2, 0), 0);
+    auto pendingFb = std::make_shared<DrmFramebuffer>(std::make_shared<DrmFramebufferData>(gpu.get(), fbId2, nullptr), nullptr, sharedFence, /*alreadyReadable=*/false);
+    QVERIFY(!pendingFb->isAlreadyReadable());
+    QVERIFY(!pendingFb->isReadable());
+    QCOMPARE(pendingFb->syncFd().get(), sharedFence->get());
+    pendingFb->addReadinessFds(fds);
+    QCOMPARE(fds.size(), size_t(1));
+    QCOMPARE(fds.front().fd, sharedFence->get());
+
+    QCOMPARE(eventfd_write(sharedFence->get(), 1), 0);
+    QVERIFY(pendingFb->isReadable());
+    QVERIFY(pendingFb->isAlreadyReadable());
+
+    pendingFb.reset();
+    signaledFb.reset();
+    gpu.reset();
+    verifyCleanup(mockGpu.get());
+}
+
+void DrmTest::testNvidiaInFenceCommitAndFallback()
+{
+    const auto mockGpu = findPrimaryDevice(1);
+    QVERIFY(mockGpu);
+    mockGpu->name = QByteArrayLiteral("nvidia-drm");
+    mockGpu->deviceCaps[MOCKDRM_DEVICE_CAP_ATOMIC] = 1;
+    mockGpu->connectors.push_back(std::make_shared<MockConnector>(mockGpu.get()));
+    mockGpu->planes.front()->props << MockProperty(mockGpu->planes.front().get(), QStringLiteral("IN_FENCE_FD"), static_cast<uint64_t>(-1), DRM_MODE_PROP_RANGE);
+    auto cursorMockPlane = std::make_shared<MockPlane>(mockGpu.get(), PlaneType::Cursor, 0);
+    cursorMockPlane->props << MockProperty(cursorMockPlane.get(), QStringLiteral("IN_FENCE_FD"), static_cast<uint64_t>(-1), DRM_MODE_PROP_RANGE);
+    mockGpu->planes.push_back(cursorMockPlane);
+
+    const auto session = Session::create(Session::Type::Noop);
+    const auto backend = std::make_unique<DrmBackend>(session.get());
+    TestDrmRenderBackend testRenderBackend;
+    backend->setRenderBackend(&testRenderBackend);
+    auto gpu = std::make_unique<DrmGpu>(backend.get(), mockGpu->fd, DrmDevice::open(mockGpu->devNode));
+    gpu->createLayers();
+
+    LatencyExperiment::ensureLoaded();
+    const bool previousNvidiaInFence = LatencyExperiment::nvidiaInFenceSubmit();
+    const auto restorePolicy = qScopeGuard([previousNvidiaInFence]() {
+        LatencyExperiment::policy.nvidiaInFenceSubmit.store(previousNvidiaInFence, std::memory_order_relaxed);
+    });
+
+    QVERIFY(gpu->updateOutputs());
+    DrmOutput *const output = gpu->drmOutputs().front();
+    output->renderLoop()->inhibit();
+    DrmPipeline *const pipeline = output->pipeline();
+    pipeline->setEnable(true);
+    pipeline->setActive(true);
+    QVERIFY(gpu->testPendingConfiguration().has_value());
+    pipeline->applyPendingChanges();
+    DrmPlane *const primaryPlane = pipeline->crtc()->primaryPlane();
+    QVERIFY(primaryPlane && primaryPlane->inFenceFd.isValid());
+    DrmPlane *cursorPlane = nullptr;
+    for (DrmPipelineLayer *layer : pipeline->layers()) {
+        if (layer->plane() && layer->plane()->type.enumValue() == DrmPlane::TypeIndex::Cursor) {
+            cursorPlane = layer->plane();
+            break;
+        }
+    }
+    QVERIFY(cursorPlane);
+
+    TestDrmLayer primaryLayer(primaryPlane);
+    pipeline->setLayers({&primaryLayer});
+    uint32_t fbId = 0;
+    QCOMPARE(drmModeAddFB2(mockGpu->fd, 1920, 1080, DRM_FORMAT_XRGB8888, nullptr, nullptr, nullptr, &fbId, 0), 0);
+    auto initFb = std::make_shared<DrmFramebuffer>(std::make_shared<DrmFramebufferData>(gpu.get(), fbId, nullptr), nullptr, FileDescriptor{}, /*alreadyReadable=*/true);
+    primaryLayer.setEnabled(true);
+    primaryLayer.setSourceRect(RectF(0, 0, 1920, 1080));
+    primaryLayer.setTargetRect(Rect(0, 0, 1920, 1080));
+    primaryLayer.setOffloadTransform(OutputTransform::Normal);
+    primaryLayer.setColor(ColorDescription::sRGB, RenderingIntent::Perceptual, ColorPipeline{});
+    primaryLayer.setCurrentBuffer(initFb);
+    pipeline->applyPendingChanges();
+    QVERIFY(DrmPipeline::commitPipelines({pipeline}, gpu.get(), DrmPipeline::CommitMode::CommitModeset).has_value());
+
+    // Unsignaled primary buffer fence
+    auto pendingFence = std::make_shared<FileDescriptor>(eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK));
+    QVERIFY(pendingFence->isValid());
+    uint32_t fbId2 = 0;
+    QCOMPARE(drmModeAddFB2(mockGpu->fd, 1920, 1080, DRM_FORMAT_XRGB8888, nullptr, nullptr, nullptr, &fbId2, 0), 0);
+    auto pendingFb = std::make_shared<DrmFramebuffer>(std::make_shared<DrmFramebufferData>(gpu.get(), fbId2, nullptr), nullptr, pendingFence, /*alreadyReadable=*/false);
+
+    // Off by default: canSubmitWithNvidiaInFence() is false
+    LatencyExperiment::policy.nvidiaInFenceSubmit.store(false, std::memory_order_relaxed);
+    auto commit = std::make_unique<DrmAtomicCommit>(gpu.get(), pipeline);
+    commit->requestPageflipEvent(pipeline->crtc()->id());
+    commit->setPresentationMode(PresentationMode::AdaptiveSync);
+    commit->addBuffer(primaryPlane, pendingFb, nullptr);
+    QVERIFY(!commit->canSubmitWithNvidiaInFence());
+
+    // Opt-in ON: primary unsignaled fence qualifies, test() never injects IN_FENCE_FD, commit() does
+    LatencyExperiment::policy.nvidiaInFenceSubmit.store(true, std::memory_order_relaxed);
+    QVERIFY(commit->canSubmitWithNvidiaInFence());
+    commit->setUseNvidiaInFence(true);
+    QVERIFY(commit->test().has_value());
+
+    // Simulate driver rejection on first commit() -> must cleanly unregister pageflip so retry succeeds
+    mockGpu->failNextAtomicCommit.store(true, std::memory_order_release);
+    QVERIFY(!commit->commit().has_value());
+    // Retry with IN_FENCE_FD still enabled: succeeds and passes the exact fence fd
+    QVERIFY(commit->commit().has_value());
+    QCOMPARE(mockGpu->lastCommitInFenceFd.load(std::memory_order_relaxed), static_cast<int64_t>(pendingFence->get()));
+    DrmCommit *const taken = DrmCommit::take(mockGpu->lastCommitUserData.load(std::memory_order_relaxed));
+    QCOMPARE(taken, commit.get());
+
+    // Cursor plane must NEVER qualify for NVIDIA IN_FENCE_FD (nvidia-drm ignores cursor fences)
+    auto cursorCommit = std::make_unique<DrmAtomicCommit>(gpu.get(), pipeline);
+    cursorCommit->addBuffer(cursorPlane, pendingFb, nullptr);
+    QVERIFY(!cursorCommit->canSubmitWithNvidiaInFence());
+
+    cursorCommit.reset();
+    commit.reset();
+    primaryLayer.releaseBuffers();
+    pendingFb.reset();
+    initFb.reset();
+    pipeline->setLayers({});
+    pipeline->applyPendingChanges();
+    gpu->releaseBuffers();
+    gpu.reset();
+    verifyCleanup(mockGpu.get());
+}
+
+void DrmTest::testImmediateBatchRenderLoopDispatch()
+{
+    LatencyExperiment::ensureLoaded();
+    const bool previousDirectScanoutFirst = LatencyExperiment::directScanoutFirst();
+    const auto restorePolicy = qScopeGuard([previousDirectScanoutFirst]() {
+        LatencyExperiment::policy.directScanoutFirst.store(previousDirectScanoutFirst, std::memory_order_relaxed);
+    });
+
+    RenderLoop loop(nullptr);
+    loop.setRefreshRate(240000);
+    loop.setPresentationMode(PresentationMode::Async);
+    auto *priv = RenderLoopPrivate::get(&loop);
+    int dispatches = 0;
+    QObject::connect(&loop, &RenderLoop::frameRequested, &loop, [&dispatches]() {
+        ++dispatches;
+    });
+
+    // Inside ImmediateDispatchScope with DirectScanoutFirst=true and past deadline:
+    // compositeTimer is NOT armed and dispatch runs synchronously on scope exit.
+    LatencyExperiment::policy.directScanoutFirst.store(true, std::memory_order_relaxed);
+    {
+        RenderLoopPrivate::ImmediateDispatchScope scope;
+        loop.scheduleRepaint();
+        QVERIFY(!priv->isTimerActive());
+        QVERIFY(priv->immediateDispatchPending);
+        QCOMPARE(dispatches, 0);
+    }
+    QCOMPARE(dispatches, 1);
+    QVERIFY(!priv->immediateDispatchPending);
+
+    // With DirectScanoutFirst=false, fails closed to stock PreciseTimer arming.
+    LatencyExperiment::policy.directScanoutFirst.store(false, std::memory_order_relaxed);
+    {
+        RenderLoopPrivate::ImmediateDispatchScope scope;
+        loop.scheduleRepaint();
+        QVERIFY(priv->isTimerActive());
+        QVERIFY(!priv->immediateDispatchPending);
+    }
+    QCOMPARE(dispatches, 1);
+    loop.inhibit();
 }
 
 void DrmTest::testQueuedMergeTearing()

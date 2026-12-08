@@ -102,6 +102,10 @@ public:
      */
     void setEnabled(bool enable);
     bool isEnabled() const;
+    /**
+     * Returns whether disabling this layer still requires submitting a disable commit.
+     */
+    virtual bool needsDisableCommit() const;
 
     /**
      * If the output backend needs to test presentations,
@@ -136,6 +140,7 @@ public:
      * Attempts to import the buffer for direct scanout
      */
     virtual bool importScanoutBuffer(GraphicsBuffer *buffer, FileDescriptor &&syncFd, const std::shared_ptr<OutputFrame> &frame);
+    virtual bool importScanoutBufferShared(GraphicsBuffer *buffer, std::shared_ptr<FileDescriptor> syncFd, bool alreadyReadable, const std::shared_ptr<OutputFrame> &frame);
     /**
      * Returns the item whose buffer is presented directly by display hardware.
      */
@@ -147,6 +152,7 @@ public:
     DrmDevice *scanoutDevice() const;
     virtual FormatModifierMap supportedDrmFormats() const = 0;
     virtual FormatModifierMap supportedAsyncDrmFormats() const;
+    virtual bool supportsDrmFormat(uint32_t format, uint64_t modifier, bool async = false) const;
 
     /**
      * Returns the source rect this output layer should sample from, in buffer local coordinates
@@ -170,6 +176,7 @@ public:
     void setBufferTransform(const OutputTransform &transform);
 
     const ColorPipeline &colorPipeline() const;
+    uint64_t colorPipelineId() const;
     const std::shared_ptr<ColorDescription> &colorDescription() const;
     RenderingIntent renderIntent() const;
     void setColor(const std::shared_ptr<ColorDescription> &color, RenderingIntent intent, const ColorPipeline &pipeline);
@@ -202,6 +209,7 @@ protected:
     OutputTransform m_offloadTransform = OutputTransform::Kind::Normal;
     OutputTransform m_bufferTransform = OutputTransform::Kind::Normal;
     ColorPipeline m_colorPipeline;
+    uint64_t m_colorPipelineId = 1;
     std::shared_ptr<ColorDescription> m_color = ColorDescription::sRGB;
     RenderingIntent m_renderingIntent = RenderingIntent::Perceptual;
     QPointer<SurfaceItem> m_scanoutCandidate;

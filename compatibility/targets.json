@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "checked_on": "2026-12-07",
+  "checked_on": "2026-12-08",
   "scope": "Exact touched-file source preimages and upstream/package tracking; application is separate from build, boot and measurement.",
   "targets": [
     {
@@ -324,6 +324,8 @@
         "src/backends/drm/drm_egl_layer_surface.h": "44c0c5ca0b4d106516a9d4166d9e69332c3b42610e1eb6403058eefa7f0a33e3",
         "src/backends/drm/drm_gpu.cpp": "90141bb907baf9ee3440a84bed4dccb2300d9ddd718358c122ecb5ebbc360e30",
         "src/backends/drm/drm_gpu.h": "bea4a91b14d4e95ce536e5c2a4faacc93b865fa6809349f16e0b4df695c03d12",
+        "src/backends/drm/drm_layer.cpp": "400c3625a71651b183340b58c9452ef4ecd127b6a39e833f1c8f45d699e55977",
+        "src/backends/drm/drm_layer.h": "ab0a21ba0ca08abbea7efda9388f7aab6aa3561dc7b90f89b8dce98a31a970c7",
         "src/backends/drm/drm_output.cpp": "99b54008ba5320d34dbc2f82682ee097023ef831baf4523e857ce85cbeec9eec",
         "src/backends/drm/drm_output.h": "e4a6b491adfb501b9ebf5fadef3540acd64e6052752f21c56b992a85e59f331f",
         "src/backends/drm/drm_pipeline.cpp": "58849f005db67360a94215ac3a78435f4f6e359373d3c31c2ae5afa975729b40",
@@ -362,6 +364,7 @@
         "src/plugins/shakecursor/shakecursor.h": "d964f46a8c550b2bc1c0b92174a4b1203334ef07990ab220cc0c6682072a5624",
         "src/plugins/startupfeedback/startupfeedback.h": "9c421c4816bc07e277e7a93a72b2cee079739484658be586f1116f5a141a3883",
         "src/scene/surfaceitem.cpp": "053c90e2c7bfd13611d7fab4e1f477280c324dbf7472ebd97de7559ac36ff0b4",
+        "src/scene/surfaceitem.h": "a984b4afc7e7f61d3cf27e913f153bab3d8c4fedfabe633d3a40f6df7d2a7cea",
         "src/scene/surfaceitem_wayland.cpp": "42dfef103522cd5cd860ac925c29ffc14a48c52277d4880f4575ca820bebe249",
         "src/scene/surfaceitem_wayland.h": "d7ade6e998028d7e6fa9adb7c7cc33e075bc4847ca1c7ded876a633920d934ea",
         "src/scene/workspacescene.cpp": "a909f77760b165caa10c4f16af31cdaecf281ff7eb74b41f032bfc71e83d0283",
@@ -369,6 +372,7 @@
         "src/utils/precisetimer.cpp": "5f4cf7d32904b9c947951912f943da3cdde3815e48663ee51d02a0f8f1da0f1f",
         "src/utils/vsyncsource.cpp": "75b0c5878abd1f973af150ec3ff20b63929a1f822a66ad0bd4474e39321b74a7",
         "src/utils/vsyncsource.h": "b5db45101a7287d34050b32a9d8d081519f73033c21b5e57e1c58eb852661c9d",
+        "src/wayland/display.cpp": "2297d093b3a2d608975a22d148975fa5b5be0d9c6ec94dff3f14a8690ec683ec",
         "src/wayland/surface.cpp": "b5f80e991ae6d6369b296bf8a9b98fc7a4b1cad63273db900394cd451e9838df",
         "src/wayland/surface.h": "77909f0b72ea7ca33f3f10848630a4ef76603f8721bf2d492b3c2604de8f2dd6",
         "src/wayland/surface_p.h": "4a2da6624a5a8aab69926ed3a7e08328fdcd0678e917508aad22816cf11fcde3",
@@ -391,7 +395,8 @@
         "0006-drm-nvidia-output-lut.patch": "c94fa1da059bb4fc20bb2a2249531c2ef4f48790093b61d65a4f8a993b9a22b5",
         "0007-compositor-linear-offload-with-cursor.patch": "03b76158960be6854f8eff6d3b578df6d18b3926351185a34f5ae0873ce30d74",
         "0008-drm-tearing-with-other-planes.patch": "a0268a23aa79b9fa978e21ad5a0ba55124381d81797c5db39212d4f54dcf2415",
-        "0009-wayland-early-buffer-apply.patch": "39040b012a5fc3cb9e106a40902e4b418c673dba8e0a45c5be21bbf5e1109900"
+        "0009-wayland-early-buffer-apply.patch": "39040b012a5fc3cb9e106a40902e4b418c673dba8e0a45c5be21bbf5e1109900",
+        "0010-compositor-drm-direct-scanout-hotpath-and-in-fence.patch": "0ecba19a384e29c268be55024982c56b770fb150229163912ad1be0e20c8b857"
       }
     },
     {

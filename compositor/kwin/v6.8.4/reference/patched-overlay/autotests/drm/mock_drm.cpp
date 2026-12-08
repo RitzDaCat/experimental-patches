@@ -1047,13 +1047,18 @@ int drmModeAtomicCommit(int fd, drmModeAtomicReqPtr req, uint32_t flags, void *u
     }
 
     if (flags & DRM_MODE_ATOMIC_TEST_ONLY) {
-        ++gpu->atomicTestCount;
+        gpu->atomicTestCount.fetch_add(1, std::memory_order_relaxed);
     } else {
-        ++gpu->atomicCommitCount;
+        if (gpu->failNextAtomicCommit.exchange(false, std::memory_order_acq_rel)) {
+            return -(errno = EINVAL);
+        }
     }
+    int64_t inFenceFdSeen = -1;
+    QSet<uint32_t> uniqueObjs;
     // apply changes to the copies
     for (int i = 0; i < req->props.count(); i++) {
         auto p = req->props[i];
+        uniqueObjs.insert(p.obj);
         auto it = std::find_if(objects.constBegin(), objects.constEnd(), [p](const auto &obj) {
             return obj->id == p.obj;
         });
@@ -1069,6 +1074,9 @@ int drmModeAtomicCommit(int fd, drmModeAtomicReqPtr req, uint32_t flags, void *u
             if (prop == obj->props.end()) {
                 qWarning("Property %u in atomic request for object %u not found!", p.prop, p.obj);
                 return -(errno = EINVAL);
+            }
+            if (prop->name == QStringLiteral("IN_FENCE_FD")) {
+                inFenceFdSeen = static_cast<int64_t>(p.value);
             }
             if (prop->value != p.value) {
                 if (!(flags & DRM_MODE_ATOMIC_ALLOW_MODESET) && (prop->name == QStringLiteral("CRTC_ID") || prop->name == QStringLiteral("ACTIVE"))) {
@@ -1221,6 +1229,12 @@ int drmModeAtomicCommit(int fd, drmModeAtomicReqPtr req, uint32_t flags, void *u
             }
             *plane = *it;
         }
+
+        gpu->lastCommitObjectCount.store(static_cast<uint64_t>(uniqueObjs.size()), std::memory_order_relaxed);
+        gpu->lastCommitPropertyCount.store(static_cast<uint64_t>(req->props.count()), std::memory_order_relaxed);
+        gpu->lastCommitInFenceFd.store(inFenceFdSeen, std::memory_order_relaxed);
+        gpu->lastCommitUserData.store(reinterpret_cast<uintptr_t>(user_data), std::memory_order_relaxed);
+        gpu->atomicCommitCount.fetch_add(1, std::memory_order_release);
 
         if (flags & DRM_MODE_PAGE_FLIP_EVENT) {
             // Unsupported

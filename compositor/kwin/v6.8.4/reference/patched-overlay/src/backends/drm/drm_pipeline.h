@@ -12,6 +12,7 @@
 #include <QList>
 #include <QPoint>
 #include <QSize>
+#include <QVarLengthArray>
 
 #include <chrono>
 #include <optional>
@@ -141,7 +142,7 @@ private:
         Rect targetRect;
         QPointF hotspot;
         uint64_t zpos = 0;
-        ColorPipeline colorPipeline;
+        uint64_t colorPipelineId = 0;
         YUVMatrixCoefficients yuvCoefficients = YUVMatrixCoefficients::Identity;
         EncodingRange encodingRange = EncodingRange::Full;
 
@@ -154,12 +155,41 @@ private:
         std::shared_ptr<DrmConnectorMode> mode;
         PresentationMode presentationMode = PresentationMode::VSync;
         DrmConnector::DrmContentType contentType = DrmConnector::DrmContentType::Graphics;
-        ColorPipeline crtcColorPipeline;
-        std::vector<TestedLayerState> layers;
+        uint64_t crtcColorPipelineId = 0;
+        QVarLengthArray<TestedLayerState, 4> layers;
 
         bool operator==(const TestedFullState &) const = default;
     };
 
+    struct CommittedLayerDeltaState
+    {
+        DrmPlane *plane = nullptr;
+        OutputLayerType type = OutputLayerType::Primary;
+        bool enabled = false;
+        OutputTransform transform;
+        Rect sourceRect;
+        Rect targetRect;
+        QPointF hotspot;
+        uint64_t zpos = 0;
+        uint64_t colorPipelineId = 0;
+        YUVMatrixCoefficients yuvCoefficients = YUVMatrixCoefficients::Identity;
+        EncodingRange encodingRange = EncodingRange::Full;
+
+        bool operator==(const CommittedLayerDeltaState &) const = default;
+    };
+
+    struct CommittedDeltaState
+    {
+        DrmCrtc *crtc = nullptr;
+        std::shared_ptr<DrmConnectorMode> mode;
+        DrmConnector::DrmContentType contentType = DrmConnector::DrmContentType::Graphics;
+        bool vrr = false;
+        uint64_t crtcColorPipelineId = 0;
+        QVarLengthArray<CommittedLayerDeltaState, 4> layers;
+    };
+
+    static CommittedLayerDeltaState buildLayerDeltaState(DrmPipelineLayer *layer);
+    CommittedDeltaState buildDeltaState() const;
     std::optional<TestedFullState> currentFullState(bool matchNonPrimaryByFormat) const;
 
     // atomic modesetting only
@@ -180,13 +210,16 @@ private:
     bool m_modesetPresentPending = false;
     ColorPipeline m_currentLegacyGamma;
     DrmCrtc *m_presentedCrtcColorCrtc = nullptr;
-    std::optional<ColorPipeline> m_presentedCrtcColorPipeline;
+    uint64_t m_presentedCrtcColorPipelineId = 0;
     DrmPlane *m_presentedPrimaryColorPlane = nullptr;
-    std::optional<ColorPipeline> m_presentedPrimaryColorPipeline;
+    uint64_t m_presentedPrimaryColorPipelineId = 0;
     std::optional<TestedFullState> m_testedFullState;
     std::optional<TestedFullState> m_validatedPresentState;
     uint64_t m_validatedFailedEpoch = 0;
     uint64_t m_validatedModesetEpoch = 0;
+    std::optional<CommittedDeltaState> m_committedDeltaState;
+    uint64_t m_committedDeltaFailedEpoch = 0;
+    uint64_t m_committedDeltaModesetEpoch = 0;
 
     struct State
     {
@@ -200,6 +233,7 @@ private:
         BackendOutput::RgbRange rgbRange = BackendOutput::RgbRange::Automatic;
         PresentationMode presentationMode = PresentationMode::VSync;
         ColorPipeline crtcColorPipeline;
+        uint64_t crtcColorPipelineId = 1;
         DrmConnector::DrmContentType contentType = DrmConnector::DrmContentType::Graphics;
 
         std::shared_ptr<IccProfile> iccProfile;

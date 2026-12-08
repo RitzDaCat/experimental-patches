@@ -111,20 +111,35 @@ DrmCommitThread::DrmCommitThread(DrmGpu *gpu, const QString &name)
             }
             optimizeCommits(m_targetPageflipTime);
             const auto slop = pageflipSlop();
-            if (!m_commits.front()->isReadyFor(m_targetPageflipTime, slop)) {
-                // no commit is ready yet, reschedule
-                if (s_latencyCaptureEnabled) {
-                    m_readinessRetries++;
-                }
-                if (m_vrr || m_tearing || m_commits.front()->isTearing()) {
-                    if (LatencyExperiment::earlyBufferApply()) {
-                        const auto waitResult = waitForBuffers(lock);
-                        if (waitResult == BufferWaitResult::Ready) {
-                            m_targetPageflipTime = std::max(m_targetPageflipTime, std::chrono::steady_clock::now());
-                        } else if (waitResult == BufferWaitResult::NoUnreadableBuffers && !m_commits.empty()) {
-                            const auto readyTarget = m_commits.front()->earliestReadyTarget(slop);
-                            if (readyTarget && *readyTarget > m_targetPageflipTime) {
-                                m_targetPageflipTime = *readyTarget;
+            const bool isVrrOrTearing = m_vrr || m_tearing || m_commits.front()->isTearing();
+            const bool frontReady = m_commits.front()->isReadyFor(m_targetPageflipTime, slop);
+            if (!frontReady) {
+                const bool inFenceAllowed = isVrrOrTearing
+                    && m_commits.size() == 1
+                    && !m_commits.front()->allowedVrrDelay()
+                    && !m_nvidiaInFenceRejected
+                    && !(m_commits.front()->isTearing() && m_nvidiaInFenceAsyncRejected)
+                    && m_commits.front()->isTargetTimeReached(m_targetPageflipTime, slop)
+                    && m_commits.front()->canSubmitWithNvidiaInFence();
+                if (inFenceAllowed) {
+                    m_commits.front()->setUseNvidiaInFence(true);
+                } else {
+                    // no commit is ready yet, reschedule
+                    if (s_latencyCaptureEnabled) {
+                        m_readinessRetries++;
+                    }
+                    if (isVrrOrTearing) {
+                        if (LatencyExperiment::earlyBufferApply()) {
+                            const auto waitResult = waitForBuffers(lock);
+                            if (waitResult == BufferWaitResult::Ready) {
+                                m_targetPageflipTime = std::max(m_targetPageflipTime, std::chrono::steady_clock::now());
+                            } else if (waitResult == BufferWaitResult::NoUnreadableBuffers && !m_commits.empty()) {
+                                const auto readyTarget = m_commits.front()->earliestReadyTarget(slop);
+                                if (readyTarget && *readyTarget > m_targetPageflipTime) {
+                                    m_targetPageflipTime = *readyTarget;
+                                } else {
+                                    m_targetPageflipTime += 50us;
+                                }
                             } else {
                                 m_targetPageflipTime += 50us;
                             }
@@ -132,12 +147,10 @@ DrmCommitThread::DrmCommitThread(DrmGpu *gpu, const QString &name)
                             m_targetPageflipTime += 50us;
                         }
                     } else {
-                        m_targetPageflipTime += 50us;
+                        m_targetPageflipTime += m_minVblankInterval;
                     }
-                } else {
-                    m_targetPageflipTime += m_minVblankInterval;
+                    continue;
                 }
-                continue;
             }
             if (m_commits.front()->allowedVrrDelay() && m_vrr) {
                 // wait for a higher priority commit to be in, or the timeout to be hit
@@ -289,6 +302,22 @@ void DrmCommitThread::submit(TimePoint workStart)
         }
         m_safetyMargin = m_baseSafetyMargin + m_additionalSafetyMargin;
     } else {
+        if (commit->useNvidiaInFence()) {
+            const bool wasTearingCommit = commit->isTearing();
+            commit->setUseNvidiaInFence(false);
+            if (success.error().code != OutputErrorCode::InvalidApiUsage) {
+                if (wasTearingCommit) {
+                    m_nvidiaInFenceAsyncRejected = true;
+                } else {
+                    m_nvidiaInFenceRejected = true;
+                }
+                qCWarning(KWIN_DRM, "NVIDIA IN_FENCE_FD atomic commit rejected (%s); falling back to userspace fence wait",
+                          qPrintable(success.error().message));
+            }
+            // Keep the commit queued so the main loop waits on its fence and
+            // submits cleanly without dropping this frame.
+            return;
+        }
         m_failedCommitEpoch.fetch_add(1, std::memory_order_release);
         if (s_latencyCaptureEnabled) {
             const auto telemetryEnd = std::chrono::steady_clock::now();
@@ -469,8 +498,10 @@ void DrmCommitThread::addCommit(std::unique_ptr<DrmAtomicCommit> &&commit)
         newTarget = estimateNextVblank(now);
     }
     m_targetPageflipTime = std::max(m_targetPageflipTime, newTarget);
-    m_commits.back()->setDeadline(m_targetPageflipTime - m_safetyMargin);
-    m_commitPending.notify_all();
+    if (!m_commits.back()->areBuffersAlreadyReadable()) {
+        m_commits.back()->setDeadline(m_targetPageflipTime - m_safetyMargin);
+    }
+    m_commitPending.notify_one();
     wakeBufferWait();
 }
 
@@ -501,12 +532,22 @@ DrmCommitThread::BufferWaitResult DrmCommitThread::waitForBuffers(std::unique_lo
         return BufferWaitResult::NoUnreadableBuffers;
     }
     m_waitFds.clear();
+    m_waitBufferSpans.clear();
     m_waitFds.push_back(pollfd{.fd = m_bufferWaitWake.get(), .events = POLLIN, .revents = 0});
     for (const auto &buffer : m_waitBuffers) {
+        const size_t firstIdx = m_waitFds.size();
         buffer->addReadinessFds(m_waitFds);
+        m_waitBufferSpans.push_back(WaitBufferSpan{
+            .firstFdIndex = firstIdx,
+            .fdCount = m_waitFds.size() - firstIdx,
+        });
     }
     if (m_waitFds.size() == 1) {
+        for (const auto &buffer : m_waitBuffers) {
+            buffer->markReadable();
+        }
         m_waitBuffers.clear();
+        m_waitBufferSpans.clear();
         return BufferWaitResult::Ready;
     }
     timespec timeout{};
@@ -521,8 +562,9 @@ DrmCommitThread::BufferWaitResult DrmCommitThread::waitForBuffers(std::unique_lo
     const int pollError = errno;
     lock.lock();
     m_waitingForBuffers = false;
-    m_waitBuffers.clear();
     if (ready < 0 && pollError != EINTR) {
+        m_waitBuffers.clear();
+        m_waitBufferSpans.clear();
         qCWarning(KWIN_DRM, "Waiting for buffers failed: %s", strerror(pollError));
         return BufferWaitResult::Failed;
     }
@@ -533,10 +575,27 @@ DrmCommitThread::BufferWaitResult DrmCommitThread::waitForBuffers(std::unique_lo
     for (size_t i = 1; i < m_waitFds.size(); ++i) {
         const short revents = m_waitFds[i].revents;
         if ((revents & (POLLERR | POLLHUP | POLLNVAL)) && !(revents & POLLIN)) {
+            m_waitBuffers.clear();
+            m_waitBufferSpans.clear();
             qCWarning(KWIN_DRM, "Buffer readiness fd reported error revents=0x%x; falling back to timed retry", revents);
             return BufferWaitResult::Failed;
         }
     }
+    // A sync_file fd is monotonic once signaled: mark any buffer whose wait fds
+    // all reported POLLIN readable so the immediately following isReadyFor()
+    // skips redundant poll() syscalls.
+    for (size_t b = 0; b < m_waitBuffers.size(); ++b) {
+        const auto &span = m_waitBufferSpans[b];
+        if (span.fdCount == 0) {
+            m_waitBuffers[b]->markReadable();
+            continue;
+        }
+        if (m_waitBuffers[b]->syncFd().isValid() && span.fdCount == 1 && (m_waitFds[span.firstFdIndex].revents & POLLIN)) {
+            m_waitBuffers[b]->markReadable();
+        }
+    }
+    m_waitBuffers.clear();
+    m_waitBufferSpans.clear();
     return BufferWaitResult::Ready;
 }
 

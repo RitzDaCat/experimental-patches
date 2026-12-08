@@ -109,6 +109,12 @@ private:
     uint64_t m_commitGeneration = 0;
     // reused by waitForBuffers(), so the wait doesn't allocate every frame
     std::vector<std::shared_ptr<DrmFramebuffer>> m_waitBuffers;
+    struct WaitBufferSpan
+    {
+        size_t firstFdIndex = 0;
+        size_t fdCount = 0;
+    };
+    std::vector<WaitBufferSpan> m_waitBufferSpans;
     std::vector<pollfd> m_waitFds;
     TimePoint m_lastPageflip;
     TimePoint m_targetPageflipTime;
@@ -137,6 +143,8 @@ private:
     uint64_t m_latencySequence = 0;
     uint64_t m_readinessRetries = 0;
     uint64_t m_latencyRowsSinceFlush = 0;
+    bool m_nvidiaInFenceRejected = false;
+    bool m_nvidiaInFenceAsyncRejected = false;
     std::atomic<uint64_t> m_failedCommitEpoch{0};
 };
 
