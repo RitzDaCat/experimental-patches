@@ -1,0 +1,21 @@
+Subject: [PATCH] proton: Identify experimental Proton launcher wrapper
+
+Prefix launcher log lines with Proton-exp: so custom builds are
+distinguishable in Steam logs without altering CURRENT_PREFIX_VERSION.
+---
+ proton | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/proton b/proton
+index 9b1567c..00194a1 100644
+--- a/proton
++++ b/proton
+@@ -48,7 +48,7 @@ import utilities
+ 
+ CURRENT_PREFIX_VERSION="11.0-100"
+ 
+-PFX="Proton: "
++PFX="Proton-exp: "
+ ld_path_var = "LD_LIBRARY_PATH"
+ 
+ def detect_shader_compiler_threads():

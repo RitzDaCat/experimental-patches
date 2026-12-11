@@ -1,0 +1,27 @@
+Subject: [PATCH] meson: Identify experimental vkd3d-low-latency build
+
+Append -exp to the Meson version and vcs_tag fallback.
+---
+ meson.build | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/meson.build b/meson.build
+index 6d7cd4d..f5900ce 100644
+--- a/meson.build
++++ b/meson.build
+@@ -1,5 +1,5 @@
+ # For maintainers: remember to update vcs_tag(fallback) as well
+-project('vkd3d-proton', ['c', 'cpp'], version : '3.1.0', meson_version : '>= 0.49', default_options : [
++project('vkd3d-proton', ['c', 'cpp'], version : '3.1.0-exp', meson_version : '>= 0.49', default_options : [
+   'warning_level=2', 'c_std=c11', 'cpp_std=c++17'
+ ])
+ 
+@@ -181,7 +181,7 @@ vkd3d_build = vcs_tag(
+ vkd3d_version = vcs_tag(
+   command : ['git', 'describe', '--always', '--tags', '--dirty=+'],
+   input   : 'vkd3d_version.h.in',
+-  output  : 'vkd3d_version.h', fallback : '301000')
++  output  : 'vkd3d_version.h', fallback : '3.1.0-exp')
+ 
+ dxil_spirv = subproject('dxil-spirv')
+ dxil_spirv_dep = dxil_spirv.get_variable('dxil_spirv_dep')

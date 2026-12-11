@@ -1,0 +1,194 @@
+From 4e83a4e54de7656b60f1a2ac16e9ab8a81a2aafb Mon Sep 17 00:00:00 2001
+From: Antigravity <local@invalid>
+Date: Fri, 11 Dec 2026 01:04:18 -0600
+Subject: [PATCH] usb: xhci: make interrupter moderation interval configurable
+ via module param and sysfs
+
+Add a boot/module parameter xhci_hcd.imod_ns (0-16383750 ns in 250 ns steps; -1 keeps each controller driver's default, e.g. 40000 ns for PCI xHCI) and a per-controller runtime sysfs attribute imod_ns on the host controller device.
+
+This eliminates up to 40,000 ns of interrupt moderation latency on 8 kHz HID / shared audio xHCI controllers (such as AMD Promontory 21 xhci-pci-prom21 and ASMedia xHCI) without changing default upstream behavior when unset, while preserving per-controller user overrides across suspend/resume and enforcing safe lock ordering and runtime-PM wakeups.
+---
+ .../admin-guide/kernel-parameters.txt         |  8 ++
+ drivers/usb/host/xhci.c                       | 91 +++++++++++++++++++
+ drivers/usb/host/xhci.h                       |  2 +
+ 3 files changed, 101 insertions(+)
+
+diff --git a/Documentation/admin-guide/kernel-parameters.txt b/Documentation/admin-guide/kernel-parameters.txt
+index 5c1c7e2..2f287a8 100644
+--- a/Documentation/admin-guide/kernel-parameters.txt
++++ b/Documentation/admin-guide/kernel-parameters.txt
+@@ -8706,6 +8706,14 @@ Kernel parameters
+ 			is active. This option allows the XIVE driver to use
+ 			loads instead, as on POWER9.
+ 
++	xhci-hcd.imod_ns= [USB,KNL]
++			Override the xHCI primary interrupter moderation
++			interval in nanoseconds (0-16383750, quantized to
++			250ns steps). The default (-1) keeps each controller
++			driver's default (40000 ns for PCI xHCI). Also tunable
++			per controller at runtime via the controller's
++			imod_ns sysfs attribute.
++
+ 	xhci-hcd.quirks		[USB,KNL]
+ 			A hex value specifying bitmask with supplemental xhci
+ 			host controller quirks. Meaning of each bit can be
+diff --git a/drivers/usb/host/xhci.c b/drivers/usb/host/xhci.c
+index c5000b8..7e0371c 100644
+--- a/drivers/usb/host/xhci.c
++++ b/drivers/usb/host/xhci.c
+@@ -16,6 +16,7 @@
+ #include <linux/log2.h>
+ #include <linux/module.h>
+ #include <linux/moduleparam.h>
++#include <linux/pm_runtime.h>
+ #include <linux/slab.h>
+ #include <linux/string_choices.h>
+ #include <linux/dmi.h>
+@@ -42,6 +43,14 @@ static unsigned long long quirks;
+ module_param(quirks, ullong, S_IRUGO);
+ MODULE_PARM_DESC(quirks, "Bit flags for quirks to be enabled as default");
+ 
++#define XHCI_IMOD_STEP_NS	250U
++#define XHCI_IMOD_MAX_NS	(IMODI_MASK * XHCI_IMOD_STEP_NS)
++
++static int imod_ns = -1;
++module_param(imod_ns, int, 0444);
++MODULE_PARM_DESC(imod_ns,
++		 "Primary interrupter moderation interval in ns (0-16383750, 250ns steps; -1 keeps controller default)");
++
+ void xhci_portsc_writel(struct xhci_port *port, u32 val)
+ {
+ 	trace_xhci_portsc_writel(port, val);
+@@ -360,6 +369,69 @@ int xhci_set_interrupter_moderation(struct xhci_interrupter *ir,
+ 	return 0;
+ }
+ 
++static ssize_t imod_ns_show(struct device *dev, struct device_attribute *attr,
++			    char *buf)
++{
++	struct usb_hcd *hcd = dev_get_drvdata(dev);
++	struct xhci_hcd *xhci;
++	unsigned long flags;
++	u32 interval;
++
++	if (!hcd)
++		return -ENODEV;
++
++	xhci = hcd_to_xhci(hcd);
++	spin_lock_irqsave(&xhci->lock, flags);
++	interval = xhci->imod_interval;
++	spin_unlock_irqrestore(&xhci->lock, flags);
++
++	return sysfs_emit(buf, "%u\n", interval);
++}
++
++static ssize_t imod_ns_store(struct device *dev, struct device_attribute *attr,
++			     const char *buf, size_t count)
++{
++	struct usb_hcd *hcd = dev_get_drvdata(dev);
++	struct xhci_hcd *xhci;
++	unsigned long flags;
++	u32 val;
++	int ret;
++
++	if (!hcd)
++		return -ENODEV;
++
++	ret = kstrtou32(buf, 0, &val);
++	if (ret)
++		return ret;
++	if (val > XHCI_IMOD_MAX_NS)
++		return -EINVAL;
++
++	val = (val / XHCI_IMOD_STEP_NS) * XHCI_IMOD_STEP_NS;
++
++	ret = pm_runtime_resume_and_get(dev);
++	if (ret < 0)
++		return ret;
++
++	xhci = hcd_to_xhci(hcd);
++	spin_lock_irqsave(&xhci->lock, flags);
++	if ((xhci->xhc_state & (XHCI_STATE_DYING | XHCI_STATE_REMOVING)) ||
++	    !xhci->interrupters || !xhci->interrupters[0]) {
++		ret = -ENODEV;
++	} else {
++		ret = xhci_set_interrupter_moderation(xhci->interrupters[0], val);
++		if (!ret) {
++			xhci->imod_interval = val;
++			xhci->imod_user_set = true;
++		}
++	}
++	spin_unlock_irqrestore(&xhci->lock, flags);
++
++	pm_runtime_put(dev);
++
++	return ret ? ret : count;
++}
++static DEVICE_ATTR_RW(imod_ns);
++
+ static void compliance_mode_recovery(struct timer_list *t)
+ {
+ 	struct xhci_hcd *xhci;
+@@ -648,6 +720,11 @@ int xhci_run(struct usb_hcd *hcd)
+ 	xhci_dbg_trace(xhci, trace_xhci_dbg_init,
+ 			"ERST deq = 64'h%0lx", (long unsigned int) temp_64);
+ 
++	if (!xhci->imod_user_set && imod_ns >= 0) {
++		u32 clamped = min_t(u32, (u32)imod_ns, XHCI_IMOD_MAX_NS);
++
++		xhci->imod_interval = (clamped / XHCI_IMOD_STEP_NS) * XHCI_IMOD_STEP_NS;
++	}
+ 	xhci_set_interrupter_moderation(ir, xhci->imod_interval);
+ 
+ 	if (xhci->quirks & XHCI_NEC_HOST) {
+@@ -669,6 +746,13 @@ int xhci_run(struct usb_hcd *hcd)
+ 
+ 	xhci_debugfs_init(xhci);
+ 
++	if (!xhci->imod_sysfs_created && hcd->self.controller) {
++		if (device_create_file(hcd->self.controller, &dev_attr_imod_ns))
++			xhci_warn(xhci, "Failed to create imod_ns sysfs attribute\n");
++		else
++			xhci->imod_sysfs_created = true;
++	}
++
+ 	if (xhci_has_one_roothub(xhci))
+ 		return xhci_run_finished(xhci);
+ 
+@@ -703,6 +787,11 @@ void xhci_stop(struct usb_hcd *hcd)
+ 
+ 	xhci_remove_dbc_dev(xhci);
+ 
++	if (xhci->imod_sysfs_created && hcd->self.controller) {
++		device_remove_file(hcd->self.controller, &dev_attr_imod_ns);
++		xhci->imod_sysfs_created = false;
++	}
++
+ 	spin_lock_irq(&xhci->lock);
+ 	xhci->xhc_state |= XHCI_STATE_HALTED;
+ 	xhci->cmd_ring_state = CMD_RING_STATE_STOPPED;
+@@ -1225,6 +1314,8 @@ int xhci_resume(struct xhci_hcd *xhci, bool power_lost, bool is_auto_resume)
+ 	}
+ 
+ 	/* step 4: set Run/Stop bit */
++	if (xhci->interrupters && xhci->interrupters[0])
++		xhci_set_interrupter_moderation(xhci->interrupters[0], xhci->imod_interval);
+ 	command = readl(&xhci->op_regs->command);
+ 	command |= CMD_RUN;
+ 	writel(command, &xhci->op_regs->command);
+diff --git a/drivers/usb/host/xhci.h b/drivers/usb/host/xhci.h
+index c7bfa7f..acd2808 100644
+--- a/drivers/usb/host/xhci.h
++++ b/drivers/usb/host/xhci.h
+@@ -1524,6 +1524,8 @@ struct xhci_hcd {
+ 	u8		max_ports;
+ 	/* imod_interval in ns (I * 250ns) */
+ 	u32		imod_interval;
++	bool		imod_user_set;
++	bool		imod_sysfs_created;
+ 	u32		page_size;
+ 	unsigned int	dma_mask_bits;
+ 	/* MSI-X/MSI vectors */
+-- 
+2.56.1
+

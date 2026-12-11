@@ -1,0 +1,374 @@
+From 03eb4a78291988860673b7a625ae8a8ef2a6ce79 Mon Sep 17 00:00:00 2001
+From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 00:51:12 -0600
+Subject: [PATCH] win32u: Eliminate queue-mask ping-pong, zero-timeout MsgWait
+ IPC, and redundant cursor/keystate overhead
+
+Live PMU profiling of wineserver during DX12 DirectInput 8 gameplay showed
+req_set_queue_mask and req_get_message dominating remaining input IPC because
+check_for_events()/check_for_driver_events() and NtUserPeekMessage() reset
+(wake_mask, changed_mask) back to (0, 0) while MsgWaitForMultipleObjectsEx
+(including dinput's per-poll check_dinput_events()) sets (0, QS_ALLINPUT).
+
+- Preserve current queue masks in check_for_events()/check_for_driver_events(),
+  refreshing access_time only when stale or after draining QS_DRIVER.
+- Do not force req_get_message from check_queue_bits() when the caller passed
+  zero masks (PeekMessage) and no matching wake/changed bits are set.
+- Fast-path zero-timeout non-alertable queue-only NtUserMsgWaitForMultipleObjectsEx
+  directly via queue_shm and rawinput_ring.
+- Signal the manual-reset process idle_event once instead of invoking NtSetEvent
+  on every wait/peek, guard thunk_lock_callback when NULL, use sched_yield() on
+  empty PeekMessage, avoid flush_window_surfaces() in GetAsyncKeyState/GetQueueStatus,
+  and fast-path NtUserGetCursor/no-op NtUserSetCursor via input_shm.
+---
+ dlls/win32u/cursoricon.c     |  26 ++++++-
+ dlls/win32u/input.c          |   6 +-
+ dlls/win32u/message.c        | 132 +++++++++++++++++++++++++++++++----
+ dlls/win32u/win32u_private.h |   1 +
+ 4 files changed, 148 insertions(+), 17 deletions(-)
+
+diff --git a/dlls/win32u/cursoricon.c b/dlls/win32u/cursoricon.c
+index 886540067be..622a446b13e 100644
+--- a/dlls/win32u/cursoricon.c
++++ b/dlls/win32u/cursoricon.c
+@@ -108,11 +108,27 @@ INT WINAPI NtUserShowCursor( BOOL show )
+ HCURSOR WINAPI NtUserSetCursor( HCURSOR cursor )
+ {
+     struct cursoricon_object *obj;
++    struct object_lock lock = OBJECT_LOCK_INIT;
++    const input_shm_t *input_shm;
++    user_handle_t cur_handle = 0;
+     HCURSOR old_cursor;
++    UINT status;
+     BOOL ret;
+ 
+     TRACE( "%p\n", cursor );
+ 
++    while ((status = get_shared_input( GetCurrentThreadId(), &lock, &input_shm )) == STATUS_PENDING)
++        cur_handle = input_shm->cursor;
++    if (!status && cur_handle == wine_server_user_handle( cursor ))
++    {
++        if (!cursor) return 0;
++        if ((obj = get_icon_ptr( cursor )))
++        {
++            release_user_handle_ptr( obj );
++            return cursor;
++        }
++    }
++
+     SERVER_START_REQ( set_cursor )
+     {
+         req->flags = SET_CURSOR_HANDLE;
+@@ -123,7 +139,7 @@ HCURSOR WINAPI NtUserSetCursor( HCURSOR cursor )
+     SERVER_END_REQ;
+     if (!ret) return 0;
+ 
+-    check_for_events( QS_INPUT );
++    check_for_events_noflush( QS_INPUT );
+ 
+     if (!(obj = get_icon_ptr( old_cursor ))) return 0;
+     release_user_handle_ptr( obj );
+@@ -135,8 +151,16 @@ HCURSOR WINAPI NtUserSetCursor( HCURSOR cursor )
+  */
+ HCURSOR WINAPI NtUserGetCursor(void)
+ {
++    struct object_lock lock = OBJECT_LOCK_INIT;
++    const input_shm_t *input_shm;
++    user_handle_t cursor = 0;
++    UINT status;
+     HCURSOR ret;
+ 
++    while ((status = get_shared_input( GetCurrentThreadId(), &lock, &input_shm )) == STATUS_PENDING)
++        cursor = input_shm->cursor;
++    if (!status) return wine_server_ptr_handle( cursor );
++
+     SERVER_START_REQ( set_cursor )
+     {
+         req->flags = 0;
+diff --git a/dlls/win32u/input.c b/dlls/win32u/input.c
+index e6f9f14afb6..27bb2fe3a88 100644
+--- a/dlls/win32u/input.c
++++ b/dlls/win32u/input.c
+@@ -832,7 +832,7 @@ SHORT WINAPI NtUserGetAsyncKeyState( INT key )
+ 
+     if (key < 0 || key >= 256) return 0;
+ 
+-    check_for_events( QS_ALLINPUT );
++    check_for_events_noflush( QS_ALLINPUT );
+ 
+     while ((status = get_shared_desktop( &lock, &desktop_shm )) == STATUS_PENDING)
+         state = desktop_shm->keystate[key];
+@@ -882,7 +882,7 @@ DWORD WINAPI NtUserGetQueueStatus( UINT flags )
+         return 0;
+     }
+ 
+-    check_for_events( flags );
++    check_for_events_noflush( flags );
+ 
+     if (get_shared_queue_bits( &wake_bits, &changed_bits ) && !(changed_bits & flags))
+         ret = MAKELONG( changed_bits & flags, wake_bits & flags );
+@@ -955,7 +955,7 @@ DWORD get_input_state(void)
+ {
+     UINT wake_bits, changed_bits;
+ 
+-    check_for_events( QS_INPUT );
++    check_for_events_noflush( QS_INPUT );
+ 
+     if (!get_shared_queue_bits( &wake_bits, &changed_bits )) return 0;
+     return wake_bits & (QS_KEY | QS_MOUSEBUTTON);
+diff --git a/dlls/win32u/message.c b/dlls/win32u/message.c
+index abce9982d4c..cb2e79d2b47 100644
+--- a/dlls/win32u/message.c
++++ b/dlls/win32u/message.c
+@@ -25,6 +25,7 @@
+ #endif
+ 
+ #include <assert.h>
++#include <sched.h>
+ #include "ntstatus.h"
+ #define WIN32_NO_STATUS
+ #include "winternl.h"
+@@ -2973,9 +2974,9 @@ static BOOL check_queue_bits( UINT wake_mask, UINT changed_mask, UINT signal_bit
+     {
+         bits = queue_shm->wake_bits;
+         if (internal) skip = !(queue_shm->internal_bits & QS_HARDWARE);
+-        /* if the masks need an update */
+-        else if (queue_shm->wake_mask != wake_mask) skip = FALSE;
+-        else if (queue_shm->changed_mask != changed_mask) skip = FALSE;
++        /* only force mask updates when the caller actually requests a non-zero wait mask */
++        else if ((wake_mask || changed_mask) &&
++                 (queue_shm->wake_mask != wake_mask || queue_shm->changed_mask != changed_mask)) skip = FALSE;
+         /* or if some bits need to be cleared, or queue is signaled */
+         else if (queue_shm->wake_bits & signal_bits) skip = FALSE;
+         else if (queue_shm->changed_bits & clear_bits) skip = FALSE;
+@@ -3016,6 +3017,17 @@ static UINT get_queue_bits_before_rawinput( UINT signal_bits )
+  * available; -1 on error.
+  * All pending sent messages are processed before returning.
+  */
++static LONG process_idle_event_signaled;
++
++static void signal_process_idle_event( HANDLE idle_event )
++{
++    if (idle_event && !ReadAcquire( &process_idle_event_signaled ))
++    {
++        NtSetEvent( idle_event, NULL );
++        WriteRelease( &process_idle_event_signaled, 1 );
++    }
++}
++
+ static int peek_message( MSG *msg, const struct peek_message_filter *filter )
+ {
+     LRESULT result;
+@@ -3122,7 +3134,7 @@ static int peek_message( MSG *msg, const struct peek_message_filter *filter )
+             if (buffer != buffer_init) free( buffer );
+             if (res == STATUS_PENDING)
+             {
+-                if (hwnd == (HWND)-1 && idle_event) NtSetEvent( idle_event, NULL );
++                if (hwnd == (HWND)-1) signal_process_idle_event( idle_event );
+                 return 0;
+             }
+             if (res != STATUS_BUFFER_OVERFLOW)
+@@ -3346,7 +3358,7 @@ static int peek_message( MSG *msg, const struct peek_message_filter *filter )
+             }
+             if (info.msg.message == WM_TIMER || info.msg.message == WM_SYSTIMER)
+             {
+-                if (!(flags & PM_NOYIELD) && idle_event) NtSetEvent( idle_event, NULL );
++                if (!(flags & PM_NOYIELD)) signal_process_idle_event( idle_event );
+             }
+             *msg = info.msg;
+             msg->pt = point_phys_to_win_dpi( info.msg.hwnd, info.msg.pt );
+@@ -3427,6 +3439,7 @@ static BOOL is_queue_signaled(void)
+     return signaled;
+ }
+ 
++/* check whether the queue masks match and access_time is fresh */
+ static BOOL check_queue_masks( UINT wake_mask, UINT changed_mask )
+ {
+     struct object_lock lock = OBJECT_LOCK_INIT;
+@@ -3444,6 +3457,26 @@ static BOOL check_queue_masks( UINT wake_mask, UINT changed_mask )
+     return skip;
+ }
+ 
++static BOOL check_queue_access_fresh( UINT *wake_mask, UINT *changed_mask )
++{
++    struct object_lock lock = OBJECT_LOCK_INIT;
++    const queue_shm_t *queue_shm;
++    BOOL fresh = FALSE;
++    UINT status;
++
++    *wake_mask = 0;
++    *changed_mask = 0;
++    while ((status = get_shared_queue( &lock, &queue_shm )) == STATUS_PENDING)
++    {
++        *wake_mask = queue_shm->wake_mask;
++        *changed_mask = queue_shm->changed_mask;
++        fresh = get_tick_count() - (UINT64)queue_shm->access_time / 10000 < 3000; /* avoid hung queue */
++    }
++
++    if (status) return FALSE;
++    return fresh;
++}
++
+ static BOOL check_internal_bits( UINT mask )
+ {
+     struct object_lock lock = OBJECT_LOCK_INIT;
+@@ -3487,9 +3520,45 @@ static BOOL process_driver_events( UINT events_mask, UINT wake_mask, UINT change
+     return is_queue_signaled();
+ }
+ 
++/* drain driver/internal hardware events without clobbering the queue wait masks */
++static BOOL process_driver_events_keep_masks( UINT events_mask )
++{
++    UINT wake_mask = 0, changed_mask = 0;
++    BOOL drained = FALSE;
++
++    if (check_internal_bits( QS_DRIVER )) drained = user_driver->pProcessEvents( events_mask );
++
++    if (!check_queue_access_fresh( &wake_mask, &changed_mask ) || drained)
++    {
++        SERVER_START_REQ( set_queue_mask )
++        {
++            req->poll_events = drained;
++            req->wake_mask = wake_mask;
++            req->changed_mask = changed_mask;
++            wine_server_call( req );
++        }
++        SERVER_END_REQ;
++    }
++
++    /* process every pending internal hardware messages */
++    if (check_internal_bits( QS_HARDWARE ))
++    {
++        struct peek_message_filter filter = {.internal = TRUE};
++        MSG msg;
++        peek_message( &msg, &filter );
++    }
++
++    return is_queue_signaled();
++}
++
+ void check_for_events( UINT flags )
+ {
+-    if (!process_driver_events( flags, 0, 0 ) && !(flags & QS_PAINT)) flush_window_surfaces( TRUE );
++    if (!process_driver_events_keep_masks( flags ) && !(flags & QS_PAINT)) flush_window_surfaces( TRUE );
++}
++
++void check_for_events_noflush( UINT flags )
++{
++    process_driver_events_keep_masks( flags );
+ }
+ 
+ /* monotonic timer tick for throttling driver event checks */
+@@ -3506,7 +3575,7 @@ static inline void check_for_driver_events(void)
+     if (get_user_thread_info()->last_driver_time != get_driver_check_time())
+     {
+         flush_window_surfaces( FALSE );
+-        process_driver_events( QS_ALLINPUT, 0, 0 );
++        process_driver_events_keep_masks( QS_ALLINPUT );
+         get_user_thread_info()->last_driver_time = get_driver_check_time();
+     }
+ }
+@@ -3563,7 +3632,8 @@ static DWORD wait_message( DWORD count, const HANDLE *handles, DWORD timeout, DW
+         abs->QuadPart = now.QuadPart - abs->QuadPart;
+     }
+ 
+-    if (!KeUserDispatchCallback( &params.dispatch, sizeof(params), &ret_ptr, &ret_len ) &&
++    if (thunk_lock_callback &&
++        !KeUserDispatchCallback( &params.dispatch, sizeof(params), &ret_ptr, &ret_len ) &&
+         ret_len == sizeof(params.locks))
+     {
+         params.locks = *(DWORD *)ret_ptr;
+@@ -3571,7 +3641,8 @@ static DWORD wait_message( DWORD count, const HANDLE *handles, DWORD timeout, DW
+     }
+ 
+     process_driver_events( QS_ALLINPUT, wake_mask, changed_mask );
+-    if (!(changed_mask & QS_SMRESULT) && (event = get_user_thread_info()->idle_event)) NtSetEvent( event, NULL );
++    if (!(changed_mask & QS_SMRESULT) && (event = get_user_thread_info()->idle_event))
++        signal_process_idle_event( event );
+ 
+     do
+     {
+@@ -3591,7 +3662,8 @@ static DWORD wait_message( DWORD count, const HANDLE *handles, DWORD timeout, DW
+     if (ret == WAIT_TIMEOUT && !count && !timeout) NtYieldExecution();
+     if (ret == count - 1) get_user_thread_info()->last_driver_time = get_driver_check_time();
+ 
+-    KeUserDispatchCallback( &params.dispatch, sizeof(params), &ret_ptr, &ret_len );
++    if (thunk_lock_callback)
++        KeUserDispatchCallback( &params.dispatch, sizeof(params), &ret_ptr, &ret_len );
+ 
+     return ret;
+ }
+@@ -3638,6 +3710,38 @@ DWORD WINAPI NtUserMsgWaitForMultipleObjectsEx( DWORD count, const HANDLE *handl
+         return WAIT_FAILED;
+     }
+ 
++    /* Fast path for zero-timeout non-alertable queue-only polls (e.g. dinput
++     * check_dinput_events): inspect queue_shm and rawinput_ring directly without
++     * mutating server masks, flushing surfaces, or taking thunk callbacks. */
++    if (!count && !timeout && !(flags & MWMO_ALERTABLE))
++    {
++        DWORD wake_mask = (flags & MWMO_INPUTAVAILABLE) ? mask : 0;
++        DWORD changed_mask = mask;
++        struct object_lock lock = OBJECT_LOCK_INIT;
++        const queue_shm_t *queue_shm;
++        UINT status, wake_bits = 0, changed_bits = 0;
++
++        process_driver_events_keep_masks( QS_ALLINPUT );
++
++        while ((status = get_shared_queue( &lock, &queue_shm )) == STATUS_PENDING)
++        {
++            wake_bits = queue_shm->wake_bits;
++            changed_bits = queue_shm->changed_bits;
++        }
++        if (!status)
++        {
++            if (!(changed_mask & QS_SMRESULT))
++                signal_process_idle_event( get_user_thread_info()->idle_event );
++            if ((wake_bits & wake_mask) || (changed_bits & changed_mask) ||
++                rawinput_ring_signaled( wake_mask, changed_mask ))
++            {
++                get_user_thread_info()->last_driver_time = get_driver_check_time();
++                return 0;
++            }
++            return WAIT_TIMEOUT;
++        }
++    }
++
+     /* add the queue to the handle list */
+     for (i = 0; i < count; i++) wait_handles[i] = normalize_std_handle( handles[i] );
+     wait_handles[count] = get_server_queue_handle();
+@@ -3728,14 +3832,16 @@ BOOL WINAPI NtUserPeekMessage( MSG *msg_out, HWND hwnd, UINT first, UINT last, U
+ 
+             flush_window_surfaces( TRUE );
+ 
+-            if (!KeUserDispatchCallback( &params.dispatch, sizeof(params), &ret_ptr, &ret_len ) &&
++            if (thunk_lock_callback &&
++                !KeUserDispatchCallback( &params.dispatch, sizeof(params), &ret_ptr, &ret_len ) &&
+                 ret_len == sizeof(params.locks))
+             {
+                 params.locks = *(DWORD *)ret_ptr;
+                 params.restore = TRUE;
+             }
+-            NtYieldExecution();
+-            KeUserDispatchCallback( &params.dispatch, sizeof(params), &ret_ptr, &ret_len );
++            sched_yield();
++            if (thunk_lock_callback)
++                KeUserDispatchCallback( &params.dispatch, sizeof(params), &ret_ptr, &ret_len );
+         }
+         return FALSE;
+     }
+diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
+index bbcff1e5719..c1284bff6ba 100644
+--- a/dlls/win32u/win32u_private.h
++++ b/dlls/win32u/win32u_private.h
+@@ -128,6 +128,7 @@ extern void track_keyboard_menu_bar( HWND hwnd, UINT wparam, WCHAR ch );
+ extern void track_mouse_menu_bar( HWND hwnd, INT ht, int x, int y );
+ 
+ /* message.c */
++extern void check_for_events_noflush( UINT flags );
+ extern NTSTATUS send_hardware_message( HWND hwnd, UINT flags, const INPUT *input, LPARAM lparam );
+ extern LRESULT send_internal_message_timeout( DWORD dest_pid, DWORD dest_tid, UINT msg, WPARAM wparam,
+                                               LPARAM lparam, UINT flags, UINT timeout,
+-- 
+2.56.1
+

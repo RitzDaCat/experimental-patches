@@ -1,0 +1,1143 @@
+From 7edd5e63b306725ffbb2fe98e12f244a105931c1 Mon Sep 17 00:00:00 2001
+From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 23:37:40 -0600
+Subject: [PATCH 14/15] ntdll: Poll steady-state sockets in-process for select 
+ and WSAPoll
+
+ws2_32 select() and WSAPoll() previously allocated heap buffers and sent
+IOCTL_AFD_POLL to wineserver on every call. Short-timeout socket polling
+loops (such as Warframe's network thread) caused ~49,000 synchronous
+wineserver IPC round-trips/s (~74 ms/s server CPU plus ~53 ms/s client
+CPU bouncing through req_ioctl, async_poll_timeout, ntsync, and req_select).
+
+Add a Wine-internal synchronous poll ioctl (IOCTL_AFD_WINE_POLL_SYNC) used
+by ws2_32 select() and WSAPoll() along with 64-entry stack buffers to avoid
+per-call heap allocations. Track per-handle socket eligibility lock-free in
+ntdll (connectionless DGRAM/RAW sockets and server-confirmed connected STREAM
+sockets with no WSAEventSelect/WSAAsyncSelect, shutdown, duplication, listen,
+or pending overlapped read/write asyncs) and run ppoll() directly in-process
+on the cached unix socket fds.
+
+Any error, hangup, EOF (MSG_PEEK == 0), state transition, concurrent handle
+close (signaled via a lazy eventfd), or user APC falls back transparently to
+wineserver IOCTL_AFD_POLL with unchanged semantics. Set WINE_AFD_INPROC_POLL=0
+to force the server path.
+---
+ dlls/ntdll/unix/file.c         |  55 ++-
+ dlls/ntdll/unix/server.c       |   6 +
+ dlls/ntdll/unix/socket.c       | 653 ++++++++++++++++++++++++++++++++-
+ dlls/ntdll/unix/thread.c       |   1 +
+ dlls/ntdll/unix/unix_private.h |   6 +
+ dlls/ws2_32/socket.c           |  49 ++-
+ include/wine/afd.h             |   1 +
+ 7 files changed, 749 insertions(+), 22 deletions(-)
+
+diff --git a/dlls/ntdll/unix/file.c b/dlls/ntdll/unix/file.c
+index f25f08237b0..e9cc80eeebe 100644
+--- a/dlls/ntdll/unix/file.c
++++ b/dlls/ntdll/unix/file.c
+@@ -5818,6 +5818,8 @@ struct async_irp
+     struct async_fileio io;
+     void               *buffer;   /* buffer for output */
+     ULONG               size;     /* size of buffer */
++    ULONG               code;     /* original ioctl code */
++    BOOL                wow64;    /* caller was wow64 */
+ };
+ 
+ static struct async_fileio *fileio_freelist;
+@@ -5852,6 +5854,32 @@ struct async_fileio *alloc_fileio( DWORD size, async_callback_t callback, HANDLE
+     return io;
+ }
+ 
++/* callback for ioctl async I/O completion */
++static BOOL ioctl_irp_completion( void *user, ULONG_PTR *info, unsigned int *status )
++{
++    struct async_irp *async = user;
++
++    if (*status == STATUS_ALERTED)
++    {
++        SERVER_START_REQ( get_async_result )
++        {
++            req->user_arg = wine_server_client_ptr( async );
++            wine_server_set_reply( req, async->buffer, async->size );
++            *status = virtual_locked_server_call( req );
++        }
++        SERVER_END_REQ;
++    }
++    if (async->code)
++    {
++        ULONG device = async->code >> 16;
++        if (device == FILE_DEVICE_BEEP || device == FILE_DEVICE_NETWORK)
++            sock_ioctl_server_completed( async->io.handle, async->code, *status,
++                                         async->buffer, async->size, async->wow64 );
++    }
++    release_fileio( &async->io );
++    return TRUE;
++}
++
+ /* callback for irp async I/O completion */
+ static BOOL irp_completion( void *user, ULONG_PTR *info, unsigned int *status )
+ {
+@@ -5989,7 +6017,7 @@ static unsigned int server_read_file( HANDLE handle, HANDLE event, PIO_APC_ROUTI
+     HANDLE wait_handle;
+     ULONG options;
+ 
+-    if (!(async = (struct async_irp *)alloc_fileio( sizeof(*async), irp_completion, handle )))
++    if (!(async = (struct async_irp *)alloc_fileio( sizeof(*async), ioctl_irp_completion, handle )))
+         return STATUS_NO_MEMORY;
+ 
+     async->buffer  = buffer;
+@@ -6024,7 +6052,7 @@ static unsigned int server_write_file( HANDLE handle, HANDLE event, PIO_APC_ROUT
+     HANDLE wait_handle;
+     ULONG options;
+ 
+-    if (!(async = (struct async_irp *)alloc_fileio( sizeof(*async), irp_completion, handle )))
++    if (!(async = (struct async_irp *)alloc_fileio( sizeof(*async), ioctl_irp_completion, handle )))
+         return STATUS_NO_MEMORY;
+ 
+     async->buffer  = NULL;
+@@ -6059,19 +6087,25 @@ static NTSTATUS server_ioctl_file( HANDLE handle, HANDLE event,
+     struct async_irp *async;
+     unsigned int status;
+     HANDLE wait_handle;
+-    ULONG options;
++    ULONG options, server_code = code;
++    ULONG device = code >> 16;
++
++    if (device == FILE_DEVICE_BEEP || device == FILE_DEVICE_NETWORK)
++        server_code = sock_ioctl_server_code( code );
+ 
+-    if (!(async = (struct async_irp *)alloc_fileio( sizeof(*async), irp_completion, handle )))
++    if (!(async = (struct async_irp *)alloc_fileio( sizeof(*async), ioctl_irp_completion, handle )))
+         return STATUS_NO_MEMORY;
+     async->buffer  = out_buffer;
+     async->size    = out_size;
++    async->code    = code;
++    async->wow64   = in_wow64_call();
+ 
+     SERVER_START_REQ( ioctl )
+     {
+-        req->code        = code;
++        req->code        = server_code;
+         req->async       = server_async( handle, &async->io, event, apc, apc_context, iosb_client_ptr(io) );
+         wine_server_add_data( req, in_buffer, in_size );
+-        if ((code & 3) != METHOD_BUFFERED) wine_server_add_data( req, out_buffer, out_size );
++        if ((server_code & 3) != METHOD_BUFFERED) wine_server_add_data( req, out_buffer, out_size );
+         wine_server_set_reply( req, out_buffer, out_size );
+         status = virtual_locked_server_call( req );
+         wait_handle = wine_server_ptr_handle( reply->wait );
+@@ -6083,9 +6117,14 @@ static NTSTATUS server_ioctl_file( HANDLE handle, HANDLE event,
+ 
+     if (status == STATUS_NOT_SUPPORTED)
+         WARN("Unsupported ioctl %x (device=%x access=%x func=%x method=%x)\n",
+-             code, code >> 16, (code >> 14) & 3, (code >> 2) & 0xfff, code & 3);
++             server_code, server_code >> 16, (server_code >> 14) & 3, (server_code >> 2) & 0xfff, server_code & 3);
+ 
+-    if (status != STATUS_PENDING) free( async );
++    if (status != STATUS_PENDING)
++    {
++        if (device == FILE_DEVICE_BEEP || device == FILE_DEVICE_NETWORK)
++            sock_ioctl_server_completed( handle, code, status, out_buffer, out_size, async->wow64 );
++        free( async );
++    }
+ 
+     if (wait_handle) status = wait_async( wait_handle, (options & FILE_SYNCHRONOUS_IO_ALERT) );
+     return status;
+diff --git a/dlls/ntdll/unix/server.c b/dlls/ntdll/unix/server.c
+index 30c7895101c..4d337b0b9c2 100644
+--- a/dlls/ntdll/unix/server.c
++++ b/dlls/ntdll/unix/server.c
+@@ -1944,8 +1944,13 @@ NTSTATUS WINAPI NtDuplicateObject( HANDLE source_process, HANDLE source, HANDLE
+     if (options & DUPLICATE_CLOSE_SOURCE)
+     {
+         fd = remove_fd_from_cache( source );
++        sock_poll_notify_close( source );
+         close_inproc_sync( source );
+     }
++    else if (source_process == NtCurrentProcess())
++    {
++        sock_poll_note_ineligible( source );
++    }
+ 
+     SERVER_START_REQ( dup_handle )
+     {
+@@ -2018,6 +2023,7 @@ NTSTATUS WINAPI NtClose( HANDLE handle )
+     /* always remove the cached fd; if the server request fails we'll just
+      * retrieve it again */
+     fd = remove_fd_from_cache( handle );
++    sock_poll_notify_close( handle );
+     close_inproc_sync( handle );
+ 
+     SERVER_START_REQ( close_handle )
+diff --git a/dlls/ntdll/unix/socket.c b/dlls/ntdll/unix/socket.c
+index 1ecaba78fdd..81247efc076 100644
+--- a/dlls/ntdll/unix/socket.c
++++ b/dlls/ntdll/unix/socket.c
+@@ -23,8 +23,17 @@
+ #endif
+ 
+ #include "config.h"
++#ifdef __linux__
++# ifndef _GNU_SOURCE
++#  define _GNU_SOURCE
++# endif
++# include <sys/eventfd.h>
++#endif
+ #include <assert.h>
+ #include <errno.h>
++#include <limits.h>
++#include <poll.h>
++#include <time.h>
+ #include <sys/types.h>
+ #include <sys/socket.h>
+ #include <sys/ioctl.h>
+@@ -125,6 +134,7 @@ struct async_recv_ioctl
+     int unix_flags;
+     unsigned int count;
+     BOOL icmp_over_dgram;
++    BOOL poll_async_tracked;
+     unsigned int ctrlrecv_options;
+     struct iovec iov[1];
+ };
+@@ -145,9 +155,275 @@ struct async_send_ioctl
+     unsigned int count;
+     unsigned int iov_cursor;
+     int fd;
++    BOOL poll_async_tracked;
+     struct iovec iov[1];
+ };
+ 
++/* Per-handle in-process poll eligibility table for IOCTL_AFD_WINE_POLL_SYNC.
++ * Mirrors the two-level handle index layout of fd_cache in server.c. */
++#define SOCK_POLL_BLOCK_SIZE  8192
++#define SOCK_POLL_ENTRIES     128
++
++#define SOCK_POLL_UNKNOWN       0
++#define SOCK_POLL_DGRAM         1
++#define SOCK_POLL_STREAM_UNCONN 2
++#define SOCK_POLL_STREAM_CONN   3
++#define SOCK_POLL_INELIGIBLE    4
++#define SOCK_POLL_KIND_MASK     0x7
++#define SOCK_POLL_F_OOBINLINE   0x8
++#define SOCK_POLL_ASYNC_SHIFT   8
++#define SOCK_POLL_ASYNC_STEP    (1 << SOCK_POLL_ASYNC_SHIFT)
++
++static LONG *sock_poll_table[SOCK_POLL_ENTRIES];
++static LONG sock_poll_initial_block[SOCK_POLL_BLOCK_SIZE];
++static pthread_mutex_t sock_poll_alloc_mutex = PTHREAD_MUTEX_INITIALIZER;
++
++#ifdef __linux__
++static LONG sock_poll_waiters;
++static LONG sock_poll_close_gen;
++static int sock_poll_efd = -1;
++static pthread_mutex_t sock_poll_efd_mutex = PTHREAD_MUTEX_INITIALIZER;
++
++static int get_sock_poll_efd(void)
++{
++    int efd = __atomic_load_n( &sock_poll_efd, __ATOMIC_ACQUIRE );
++
++    if (efd != -1) return efd;
++    pthread_mutex_lock( &sock_poll_efd_mutex );
++    efd = sock_poll_efd;
++    if (efd == -1)
++    {
++        efd = eventfd( 0, EFD_NONBLOCK | EFD_CLOEXEC );
++        if (efd != -1) __atomic_store_n( &sock_poll_efd, efd, __ATOMIC_RELEASE );
++    }
++    pthread_mutex_unlock( &sock_poll_efd_mutex );
++    return efd;
++}
++#endif
++
++static LONG *get_sock_poll_slot( HANDLE handle, BOOL allocate )
++{
++    unsigned int raw = wine_server_obj_handle( handle );
++    unsigned int idx, entry;
++    LONG *block;
++
++    if (!raw || (raw & 3)) return NULL;
++    idx = (raw >> 2) - 1;
++    entry = idx / SOCK_POLL_BLOCK_SIZE;
++    idx %= SOCK_POLL_BLOCK_SIZE;
++    if (entry >= SOCK_POLL_ENTRIES) return NULL;
++
++    block = __atomic_load_n( &sock_poll_table[entry], __ATOMIC_ACQUIRE );
++    if (!block)
++    {
++        if (!allocate) return NULL;
++        pthread_mutex_lock( &sock_poll_alloc_mutex );
++        block = sock_poll_table[entry];
++        if (!block)
++        {
++            if (!entry) block = sock_poll_initial_block;
++            else block = calloc( SOCK_POLL_BLOCK_SIZE, sizeof(*block) );
++            if (block) __atomic_store_n( &sock_poll_table[entry], block, __ATOMIC_RELEASE );
++        }
++        pthread_mutex_unlock( &sock_poll_alloc_mutex );
++        if (!block) return NULL;
++    }
++    return &block[idx];
++}
++
++void sock_poll_wake_waiters(void)
++{
++#ifdef __linux__
++    __atomic_add_fetch( &sock_poll_close_gen, 1, __ATOMIC_SEQ_CST );
++    if (__atomic_load_n( &sock_poll_waiters, __ATOMIC_SEQ_CST ) > 0)
++    {
++        ULONGLONG one = 1;
++        pthread_mutex_lock( &sock_poll_efd_mutex );
++        if (__atomic_load_n( &sock_poll_waiters, __ATOMIC_ACQUIRE ) > 0 && sock_poll_efd != -1)
++        {
++            ssize_t r = write( sock_poll_efd, &one, sizeof(one) );
++            (void)r;
++        }
++        pthread_mutex_unlock( &sock_poll_efd_mutex );
++    }
++#endif
++}
++
++void sock_poll_notify_close( HANDLE handle )
++{
++    LONG *slot = get_sock_poll_slot( handle, FALSE );
++
++    if (!slot) return;
++    if (__atomic_load_n( slot, __ATOMIC_ACQUIRE ) == SOCK_POLL_UNKNOWN) return;
++    if (__atomic_exchange_n( slot, SOCK_POLL_UNKNOWN, __ATOMIC_ACQ_REL ) != SOCK_POLL_UNKNOWN)
++        sock_poll_wake_waiters();
++}
++
++void sock_poll_note_ineligible( HANDLE handle )
++{
++    LONG *slot = get_sock_poll_slot( handle, TRUE );
++    LONG old, next;
++
++    if (!slot) return;
++    old = __atomic_load_n( slot, __ATOMIC_ACQUIRE );
++    do
++    {
++        if ((old & SOCK_POLL_KIND_MASK) == SOCK_POLL_INELIGIBLE) return;
++        next = (old & ~SOCK_POLL_KIND_MASK) | SOCK_POLL_INELIGIBLE;
++    } while (!__atomic_compare_exchange_n( slot, &old, next, TRUE, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE ));
++    sock_poll_wake_waiters();
++}
++
++static void sock_poll_note_create( HANDLE handle, int sock_type )
++{
++    LONG *slot = get_sock_poll_slot( handle, TRUE );
++    LONG kind;
++
++    if (!slot) return;
++    if (sock_type == WS_SOCK_DGRAM || sock_type == WS_SOCK_RAW) kind = SOCK_POLL_DGRAM;
++    else if (sock_type == WS_SOCK_STREAM) kind = SOCK_POLL_STREAM_UNCONN;
++    else kind = SOCK_POLL_INELIGIBLE;
++    __atomic_store_n( slot, kind, __ATOMIC_RELEASE );
++}
++
++static void sock_poll_note_connecting( HANDLE handle )
++{
++    LONG *slot = get_sock_poll_slot( handle, FALSE );
++    LONG old, next;
++
++    if (!slot) return;
++    old = __atomic_load_n( slot, __ATOMIC_ACQUIRE );
++    do
++    {
++        if ((old & SOCK_POLL_KIND_MASK) != SOCK_POLL_STREAM_CONN) return;
++        next = (old & ~SOCK_POLL_KIND_MASK) | SOCK_POLL_STREAM_UNCONN;
++    } while (!__atomic_compare_exchange_n( slot, &old, next, TRUE, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE ));
++    sock_poll_wake_waiters();
++}
++
++static void sock_poll_note_connected( HANDLE handle )
++{
++    LONG *slot = get_sock_poll_slot( handle, FALSE );
++    LONG old, next;
++
++    if (!slot) return;
++    old = __atomic_load_n( slot, __ATOMIC_ACQUIRE );
++    do
++    {
++        if ((old & SOCK_POLL_KIND_MASK) != SOCK_POLL_STREAM_UNCONN) return;
++        next = (old & ~SOCK_POLL_KIND_MASK) | SOCK_POLL_STREAM_CONN;
++    } while (!__atomic_compare_exchange_n( slot, &old, next, TRUE, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE ));
++}
++
++static void sock_poll_note_accepted( HANDLE handle )
++{
++    LONG *slot = get_sock_poll_slot( handle, TRUE );
++
++    if (slot) __atomic_store_n( slot, SOCK_POLL_STREAM_CONN, __ATOMIC_RELEASE );
++}
++
++static void sock_poll_set_oobinline( HANDLE handle, BOOL enabled )
++{
++    LONG *slot = get_sock_poll_slot( handle, FALSE );
++    LONG old, next;
++
++    if (!slot) return;
++    old = __atomic_load_n( slot, __ATOMIC_ACQUIRE );
++    do
++    {
++        if ((old & SOCK_POLL_KIND_MASK) == SOCK_POLL_UNKNOWN) return;
++        next = enabled ? (old | SOCK_POLL_F_OOBINLINE) : (old & ~SOCK_POLL_F_OOBINLINE);
++        if (next == old) return;
++    } while (!__atomic_compare_exchange_n( slot, &old, next, TRUE, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE ));
++}
++
++static BOOL sock_poll_async_begin( HANDLE handle )
++{
++    LONG *slot = get_sock_poll_slot( handle, FALSE );
++    LONG old, next;
++
++    if (!slot) return FALSE;
++    old = __atomic_load_n( slot, __ATOMIC_ACQUIRE );
++    do
++    {
++        if ((old & SOCK_POLL_KIND_MASK) == SOCK_POLL_UNKNOWN) return FALSE;
++        if ((unsigned int)old >= (unsigned int)(INT_MAX - SOCK_POLL_ASYNC_STEP)) return FALSE;
++        next = old + SOCK_POLL_ASYNC_STEP;
++    } while (!__atomic_compare_exchange_n( slot, &old, next, TRUE, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE ));
++    return TRUE;
++}
++
++static void sock_poll_async_end( HANDLE handle )
++{
++    LONG *slot = get_sock_poll_slot( handle, FALSE );
++    LONG old, next;
++
++    if (!slot) return;
++    old = __atomic_load_n( slot, __ATOMIC_ACQUIRE );
++    do
++    {
++        if (((unsigned int)old >> SOCK_POLL_ASYNC_SHIFT) == 0) return;
++        next = old - SOCK_POLL_ASYNC_STEP;
++    } while (!__atomic_compare_exchange_n( slot, &old, next, TRUE, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE ));
++}
++
++ULONG sock_ioctl_server_code( ULONG code )
++{
++    if (code == IOCTL_AFD_WINE_POLL_SYNC) return IOCTL_AFD_POLL;
++    return code;
++}
++
++void sock_ioctl_server_completed( HANDLE handle, ULONG code, NTSTATUS status,
++                                  const void *out_buffer, ULONG out_size, BOOL wow64 )
++{
++    if (status != STATUS_SUCCESS) return;
++
++    if (code == IOCTL_AFD_WINE_CONNECT)
++    {
++        sock_poll_note_connected( handle );
++    }
++    else if (code == IOCTL_AFD_WINE_ACCEPT && out_buffer && out_size >= sizeof(ULONG))
++    {
++        sock_poll_note_accepted( ULongToHandle( *(const ULONG *)out_buffer ) );
++    }
++    else if (code == IOCTL_AFD_WINE_POLL_SYNC && out_buffer)
++    {
++        unsigned int i, count;
++        if (wow64)
++        {
++            const struct afd_poll_params_32 *p = out_buffer;
++            if (out_size < offsetof( struct afd_poll_params_32, sockets[0] )) return;
++            count = p->count;
++            if (out_size < offsetof( struct afd_poll_params_32, sockets[count] )) return;
++            for (i = 0; i < count; ++i)
++            {
++                HANDLE h = ULongToHandle( p->sockets[i].socket );
++                int flags = p->sockets[i].flags;
++                if (flags & (AFD_POLL_CONNECT_ERR | AFD_POLL_HUP | AFD_POLL_RESET | AFD_POLL_CLOSE))
++                    sock_poll_note_ineligible( h );
++                else if (flags & (AFD_POLL_WRITE | AFD_POLL_READ | AFD_POLL_CONNECT))
++                    sock_poll_note_connected( h );
++            }
++        }
++        else
++        {
++            const struct afd_poll_params_64 *p = out_buffer;
++            if (out_size < offsetof( struct afd_poll_params_64, sockets[0] )) return;
++            count = p->count;
++            if (out_size < offsetof( struct afd_poll_params_64, sockets[count] )) return;
++            for (i = 0; i < count; ++i)
++            {
++                HANDLE h = (HANDLE)(ULONG_PTR)p->sockets[i].socket;
++                int flags = p->sockets[i].flags;
++                if (flags & (AFD_POLL_CONNECT_ERR | AFD_POLL_HUP | AFD_POLL_RESET | AFD_POLL_CLOSE))
++                    sock_poll_note_ineligible( h );
++                else if (flags & (AFD_POLL_WRITE | AFD_POLL_READ | AFD_POLL_CONNECT))
++                    sock_poll_note_connected( h );
++            }
++        }
++    }
++}
++
+ struct async_transmit_ioctl
+ {
+     struct async_fileio io;
+@@ -1002,7 +1278,10 @@ static BOOL async_recv_proc( void *user, ULONG_PTR *info, unsigned int *status )
+     if (*status == STATUS_ALERTED)
+     {
+         if ((*status = server_get_unix_fd( async->io.handle, 0, &fd, &needs_close, NULL, NULL )))
++        {
++            if (async->poll_async_tracked) sock_poll_async_end( async->io.handle );
+             return TRUE;
++        }
+ 
+         *status = try_recv( fd, async, info );
+         TRACE( "got status %#x, %#lx bytes read\n", *status, *info );
+@@ -1011,6 +1290,7 @@ static BOOL async_recv_proc( void *user, ULONG_PTR *info, unsigned int *status )
+         if (*status == STATUS_DEVICE_NOT_READY)
+             return FALSE;
+     }
++    if (async->poll_async_tracked) sock_poll_async_end( async->io.handle );
+     release_fileio( &async->io );
+     return TRUE;
+ }
+@@ -1049,6 +1329,8 @@ static NTSTATUS sock_recv( HANDLE handle, HANDLE event, PIO_APC_ROUTINE apc, voi
+         }
+     }
+ 
++    async->poll_async_tracked = sock_poll_async_begin( handle );
++
+     SERVER_START_REQ( recv_socket )
+     {
+         req->force_async = force_async;
+@@ -1069,6 +1351,7 @@ static NTSTATUS sock_recv( HANDLE handle, HANDLE event, PIO_APC_ROUTINE apc, voi
+     {
+         ULONG_PTR information;
+ 
++        sock_poll_note_connected( handle );
+         status = try_recv( fd, async, &information );
+         if (status == STATUS_DEVICE_NOT_READY && (force_async || !nonblocking))
+             status = STATUS_PENDING;
+@@ -1076,7 +1359,14 @@ static NTSTATUS sock_recv( HANDLE handle, HANDLE event, PIO_APC_ROUTINE apc, voi
+     }
+ 
+     if (status != STATUS_PENDING)
++    {
++        if (async->poll_async_tracked)
++        {
++            sock_poll_async_end( handle );
++            async->poll_async_tracked = FALSE;
++        }
+         release_fileio( &async->io );
++    }
+ 
+     if (wait_handle) status = wait_async( wait_handle, options & FILE_SYNCHRONOUS_IO_ALERT );
+     return status;
+@@ -1338,7 +1628,10 @@ static BOOL async_send_proc( void *user, ULONG_PTR *info, unsigned int *status )
+     {
+         needs_close = FALSE;
+         if ((fd = async->fd) == -1 && (*status = server_get_unix_fd( async->io.handle, 0, &fd, &needs_close, NULL, NULL )))
++        {
++            if (async->poll_async_tracked) sock_poll_async_end( async->io.handle );
+             return TRUE;
++        }
+ 
+         *status = try_send( fd, async );
+         TRACE( "got status %#x\n", *status );
+@@ -1351,6 +1644,7 @@ static BOOL async_send_proc( void *user, ULONG_PTR *info, unsigned int *status )
+     }
+     *info = async->sent_len;
+     if (async->fd != -1) close( async->fd );
++    if (async->poll_async_tracked) sock_poll_async_end( async->io.handle );
+     release_fileio( &async->io );
+     return TRUE;
+ }
+@@ -1388,6 +1682,8 @@ static NTSTATUS sock_send( HANDLE handle, HANDLE event, PIO_APC_ROUTINE apc, voi
+     unsigned int status;
+     ULONG options;
+ 
++    async->poll_async_tracked = sock_poll_async_begin( handle );
++
+     SERVER_START_REQ( send_socket )
+     {
+         req->flags = server_flags;
+@@ -1407,6 +1703,7 @@ static NTSTATUS sock_send( HANDLE handle, HANDLE event, PIO_APC_ROUTINE apc, voi
+ 
+     if (status == STATUS_ALERTED)
+     {
++        sock_poll_note_connected( handle );
+         status = try_send( fd, async );
+         hack_update_status( handle, &status );
+ 
+@@ -1483,6 +1780,11 @@ static NTSTATUS sock_send( HANDLE handle, HANDLE event, PIO_APC_ROUTINE apc, voi
+     if (status != STATUS_PENDING)
+     {
+         if (async->fd != -1) close( async->fd );
++        if (async->poll_async_tracked)
++        {
++            sock_poll_async_end( handle );
++            async->poll_async_tracked = FALSE;
++        }
+         release_fileio( &async->io );
+     }
+ 
+@@ -1894,6 +2196,327 @@ static int get_socket_af( HANDLE handle, union unix_sockaddr *addr )
+ }
+ 
+ 
++static BOOL inproc_afd_poll_enabled(void)
++{
++    static int enabled = -1;
++
++    if (enabled == -1)
++    {
++        const char *env = getenv( "WINE_AFD_INPROC_POLL" );
++        enabled = (!env || env[0] != '0') ? 1 : 0;
++    }
++    return enabled != 0;
++}
++
++static NTSTATUS sock_ioctl_poll_sync( HANDLE handle, IO_STATUS_BLOCK *io, void *in_buffer, UINT in_size,
++                                      void *out_buffer, UINT out_size, PIO_APC_ROUTINE apc )
++{
++#ifdef __linux__
++    struct pollfd stack_pfds[65];
++    int stack_needs_close[64], stack_masks[64], stack_out_flags[64];
++    HANDLE stack_handles[64];
++    BYTE stack_meta[64];
++    struct pollfd *pfds = stack_pfds;
++    int *needs_close = stack_needs_close, *masks = stack_masks, *out_flags = stack_out_flags;
++    HANDLE *handles = stack_handles;
++    BYTE *meta = stack_meta;
++    unsigned int i, count, resolved = 0, signaled_count = 0;
++    LONGLONG timeout;
++    BOOLEAN exclusive;
++    BOOL wow64 = in_wow64_call(), blocking, already_signaled = FALSE, efd_signaled = FALSE, waiter_registered = FALSE;
++    LONG start_gen;
++    int efd = -1;
++    ULONGLONG rel_ns = 0, deadline_ns = 0;
++    NTSTATUS status = STATUS_BAD_DEVICE_TYPE;
++    size_t output_size;
++
++    if (!inproc_afd_poll_enabled() || apc || !in_buffer || !out_buffer || out_size < in_size)
++        return STATUS_BAD_DEVICE_TYPE;
++
++    if (wow64)
++    {
++        const struct afd_poll_params_32 *p = in_buffer;
++        if (in_size < offsetof( struct afd_poll_params_32, sockets[0] )) return STATUS_BAD_DEVICE_TYPE;
++        count = p->count;
++        if (!count || in_size < offsetof( struct afd_poll_params_32, sockets[count] )) return STATUS_BAD_DEVICE_TYPE;
++        timeout = p->timeout;
++        exclusive = p->exclusive;
++    }
++    else
++    {
++        const struct afd_poll_params_64 *p = in_buffer;
++        if (in_size < offsetof( struct afd_poll_params_64, sockets[0] )) return STATUS_BAD_DEVICE_TYPE;
++        count = p->count;
++        if (!count || in_size < offsetof( struct afd_poll_params_64, sockets[count] )) return STATUS_BAD_DEVICE_TYPE;
++        timeout = p->timeout;
++        exclusive = p->exclusive;
++    }
++
++    if (exclusive) return STATUS_BAD_DEVICE_TYPE;
++    if (timeout > 0 && timeout != TIMEOUT_INFINITE) return STATUS_BAD_DEVICE_TYPE;
++    if (timeout < 0)
++    {
++        ULONGLONG ticks = (ULONGLONG)(-timeout);
++        if (ticks > (~0ULL / 100ULL)) return STATUS_BAD_DEVICE_TYPE;
++        rel_ns = ticks * 100ULL;
++    }
++
++    if (count > ARRAY_SIZE(stack_handles))
++    {
++        pfds = malloc( (count + 1) * sizeof(*pfds) );
++        needs_close = malloc( count * sizeof(*needs_close) );
++        masks = malloc( count * sizeof(*masks) );
++        out_flags = malloc( count * sizeof(*out_flags) );
++        handles = malloc( count * sizeof(*handles) );
++        meta = malloc( count * sizeof(*meta) );
++        if (!pfds || !needs_close || !masks || !out_flags || !handles || !meta) goto cleanup;
++    }
++
++    blocking = (timeout != 0);
++    if (blocking)
++    {
++        if ((efd = get_sock_poll_efd()) == -1) goto cleanup;
++        __atomic_add_fetch( &sock_poll_waiters, 1, __ATOMIC_SEQ_CST );
++        waiter_registered = TRUE;
++    }
++    start_gen = __atomic_load_n( &sock_poll_close_gen, __ATOMIC_SEQ_CST );
++
++    for (i = 0; i < count; ++i)
++    {
++        enum server_fd_type fd_type;
++        LONG *slot, val, kind;
++        HANDLE h;
++        int fd, mask;
++        short events = 0;
++
++        if (wow64)
++        {
++            const struct afd_poll_params_32 *p = in_buffer;
++            h = ULongToHandle( p->sockets[i].socket );
++            mask = p->sockets[i].flags;
++        }
++        else
++        {
++            const struct afd_poll_params_64 *p = in_buffer;
++            h = (HANDLE)(ULONG_PTR)p->sockets[i].socket;
++            mask = p->sockets[i].flags;
++        }
++
++        if (!(slot = get_sock_poll_slot( h, FALSE ))) goto cleanup;
++        val = __atomic_load_n( slot, __ATOMIC_ACQUIRE );
++        kind = val & SOCK_POLL_KIND_MASK;
++        if ((kind != SOCK_POLL_DGRAM && kind != SOCK_POLL_STREAM_CONN) ||
++            ((unsigned int)val >> SOCK_POLL_ASYNC_SHIFT) != 0)
++            goto cleanup;
++
++        if (server_get_unix_fd( h, 0, &fd, &needs_close[i], &fd_type, NULL )) goto cleanup;
++        resolved = i + 1;
++        if (fd_type != FD_TYPE_SOCKET) goto cleanup;
++
++        if (mask & AFD_POLL_READ) events |= POLLIN;
++        if ((mask & AFD_POLL_HUP) && kind == SOCK_POLL_STREAM_CONN) events |= POLLIN;
++        if (mask & AFD_POLL_OOB) events |= (val & SOCK_POLL_F_OOBINLINE) ? POLLIN : POLLPRI;
++        if (mask & AFD_POLL_WRITE) events |= POLLOUT;
++        if (kind == SOCK_POLL_STREAM_CONN && (mask & AFD_POLL_CONNECT)) already_signaled = TRUE;
++
++        handles[i] = h;
++        masks[i] = mask;
++        meta[i] = (kind == SOCK_POLL_STREAM_CONN ? 1 : 0) | ((val & SOCK_POLL_F_OOBINLINE) ? 2 : 0);
++        pfds[i].fd = fd;
++        pfds[i].events = events;
++        pfds[i].revents = 0;
++    }
++
++    if (blocking)
++    {
++        pfds[count].fd = efd;
++        pfds[count].events = POLLIN;
++        pfds[count].revents = 0;
++    }
++
++    for (;;)
++    {
++        struct timespec ts, *tsp = NULL;
++        int ret;
++
++        if (!blocking || already_signaled)
++        {
++            ts.tv_sec = 0;
++            ts.tv_nsec = 0;
++            tsp = &ts;
++        }
++        else if (timeout < 0)
++        {
++            ULONGLONG rem_ns;
++            if (!deadline_ns)
++            {
++                struct timespec now;
++                clock_gettime( CLOCK_MONOTONIC, &now );
++                deadline_ns = (ULONGLONG)now.tv_sec * 1000000000ULL + (ULONGLONG)now.tv_nsec + rel_ns;
++                rem_ns = rel_ns;
++            }
++            else
++            {
++                struct timespec now;
++                ULONGLONG now_ns;
++                clock_gettime( CLOCK_MONOTONIC, &now );
++                now_ns = (ULONGLONG)now.tv_sec * 1000000000ULL + (ULONGLONG)now.tv_nsec;
++                rem_ns = (deadline_ns > now_ns) ? (deadline_ns - now_ns) : 0;
++            }
++            ts.tv_sec = rem_ns / 1000000000ULL;
++            ts.tv_nsec = rem_ns % 1000000000ULL;
++            tsp = &ts;
++        }
++
++        ret = ppoll( pfds, blocking ? count + 1 : count, tsp, NULL );
++        if (ret < 0)
++        {
++            if (errno == EINTR) continue;
++            goto cleanup;
++        }
++
++        if (blocking && (pfds[count].revents & POLLIN))
++        {
++            efd_signaled = TRUE;
++            goto cleanup;
++        }
++        if (__atomic_load_n( &sock_poll_close_gen, __ATOMIC_SEQ_CST ) != start_gen)
++            goto cleanup;
++
++        signaled_count = 0;
++        for (i = 0; i < count; ++i)
++        {
++            short rev = pfds[i].revents;
++            int got = 0;
++
++            if (rev & (POLLERR | POLLHUP | POLLNVAL))
++            {
++                if (rev & (POLLERR | POLLHUP)) sock_poll_note_ineligible( handles[i] );
++                goto cleanup;
++            }
++            if ((meta[i] & 1) && (rev & POLLIN))
++            {
++                char dummy;
++                ssize_t nr = recv( pfds[i].fd, &dummy, 1, MSG_PEEK );
++                if (nr == 0)
++                {
++                    sock_poll_note_ineligible( handles[i] );
++                    goto cleanup;
++                }
++                if (nr < 0)
++                {
++                    if (errno == EAGAIN)
++                    {
++                        rev &= ~POLLIN;
++                    }
++                    else
++                    {
++                        sock_poll_note_ineligible( handles[i] );
++                        goto cleanup;
++                    }
++                }
++            }
++
++            if (rev & POLLIN) got |= AFD_POLL_READ;
++            if (rev & POLLPRI) got |= (meta[i] & 2) ? AFD_POLL_READ : AFD_POLL_OOB;
++            if (rev & POLLOUT) got |= AFD_POLL_WRITE;
++            if (meta[i] & 1) got |= AFD_POLL_CONNECT;
++
++            out_flags[i] = got & masks[i];
++            if (out_flags[i]) ++signaled_count;
++        }
++
++        if (signaled_count || !blocking || already_signaled || ret == 0)
++            break;
++        /* Spurious POLLIN (EAGAIN on MSG_PEEK): continue waiting until deadline. */
++        if (timeout < 0)
++        {
++            struct timespec now;
++            ULONGLONG now_ns;
++            clock_gettime( CLOCK_MONOTONIC, &now );
++            now_ns = (ULONGLONG)now.tv_sec * 1000000000ULL + (ULONGLONG)now.tv_nsec;
++            if (now_ns >= deadline_ns) break;
++        }
++    }
++
++    if (wow64)
++    {
++        struct afd_poll_params_32 *out = out_buffer;
++        unsigned int dst = 0;
++
++        out->timeout = timeout;
++        out->exclusive = 0;
++        for (i = 0; i < count; ++i)
++        {
++            if (!out_flags[i]) continue;
++            out->sockets[dst].socket = wine_server_obj_handle( handles[i] );
++            out->sockets[dst].flags = out_flags[i];
++            out->sockets[dst].status = 0;
++            ++dst;
++        }
++        out->count = dst;
++        output_size = offsetof( struct afd_poll_params_32, sockets[dst] );
++    }
++    else
++    {
++        struct afd_poll_params_64 *out = out_buffer;
++        unsigned int dst = 0;
++
++        out->timeout = timeout;
++        out->exclusive = 0;
++        for (i = 0; i < count; ++i)
++        {
++            if (!out_flags[i]) continue;
++            out->sockets[dst].socket = (ULONG_PTR)handles[i];
++            out->sockets[dst].flags = out_flags[i];
++            out->sockets[dst].status = 0;
++            ++dst;
++        }
++        out->count = dst;
++        output_size = offsetof( struct afd_poll_params_64, sockets[dst] );
++    }
++
++    status = (!signaled_count && timeout != 0) ? STATUS_TIMEOUT : STATUS_SUCCESS;
++    if (io)
++    {
++        io->Status = status;
++        io->Information = output_size;
++    }
++
++cleanup:
++    for (i = 0; i < resolved; ++i)
++        if (needs_close[i]) close( pfds[i].fd );
++
++    if (waiter_registered)
++    {
++        if (__atomic_sub_fetch( &sock_poll_waiters, 1, __ATOMIC_SEQ_CST ) == 0 && efd_signaled)
++        {
++            ULONGLONG val;
++            pthread_mutex_lock( &sock_poll_efd_mutex );
++            if (__atomic_load_n( &sock_poll_waiters, __ATOMIC_ACQUIRE ) == 0 && sock_poll_efd != -1)
++            {
++                ssize_t r = read( sock_poll_efd, &val, sizeof(val) );
++                (void)r;
++            }
++            pthread_mutex_unlock( &sock_poll_efd_mutex );
++        }
++    }
++
++    if (pfds != stack_pfds)
++    {
++        free( pfds );
++        free( needs_close );
++        free( masks );
++        free( out_flags );
++        free( handles );
++        free( meta );
++    }
++    return status;
++#else
++    return STATUS_BAD_DEVICE_TYPE;
++#endif
++}
++
+ NTSTATUS sock_ioctl( HANDLE handle, HANDLE event, PIO_APC_ROUTINE apc, void *apc_user, IO_STATUS_BLOCK *io,
+                      UINT code, void *in_buffer, UINT in_size, void *out_buffer, UINT out_size )
+ {
+@@ -1935,6 +2558,7 @@ NTSTATUS sock_ioctl( HANDLE handle, HANDLE event, PIO_APC_ROUTINE apc, void *apc
+             if (params->unknown1) FIXME( "listen: got unknown1 %#x\n", params->unknown1 );
+             if (params->unknown2) FIXME( "listen: got unknown2 %#x\n", params->unknown2 );
+ 
++            sock_poll_note_ineligible( handle );
+             status = STATUS_BAD_DEVICE_TYPE;
+             break;
+         }
+@@ -1946,6 +2570,7 @@ NTSTATUS sock_ioctl( HANDLE handle, HANDLE event, PIO_APC_ROUTINE apc, void *apc
+             TRACE( "event %p, mask %#x\n", params->event, params->mask );
+             if (out_size) FIXME( "unexpected output size %u\n", out_size );
+ 
++            sock_poll_note_ineligible( handle );
+             status = STATUS_BAD_DEVICE_TYPE;
+             break;
+         }
+@@ -1986,6 +2611,28 @@ NTSTATUS sock_ioctl( HANDLE handle, HANDLE event, PIO_APC_ROUTINE apc, void *apc
+             status = STATUS_BAD_DEVICE_TYPE;
+             break;
+ 
++        case IOCTL_AFD_WINE_POLL_SYNC:
++            return sock_ioctl_poll_sync( handle, io, in_buffer, in_size, out_buffer, out_size, apc );
++
++        case IOCTL_AFD_WINE_CREATE:
++            if (in_buffer && in_size >= sizeof(struct afd_create_params))
++                sock_poll_note_create( handle, ((const struct afd_create_params *)in_buffer)->type );
++            status = STATUS_BAD_DEVICE_TYPE;
++            break;
++
++        case IOCTL_AFD_WINE_CONNECT:
++            sock_poll_note_connecting( handle );
++            status = STATUS_BAD_DEVICE_TYPE;
++            break;
++
++        case IOCTL_AFD_WINE_SHUTDOWN:
++        case IOCTL_AFD_WINE_MESSAGE_SELECT:
++        case IOCTL_AFD_WINE_ACCEPT_INTO:
++        case IOCTL_AFD_WINE_DEFER:
++            sock_poll_note_ineligible( handle );
++            status = STATUS_BAD_DEVICE_TYPE;
++            break;
++
+         case IOCTL_AFD_RECV:
+         {
+             struct afd_recv_params params;
+@@ -2115,6 +2762,7 @@ NTSTATUS sock_ioctl( HANDLE handle, HANDLE event, PIO_APC_ROUTINE apc, void *apc
+                 status = STATUS_BUFFER_TOO_SMALL;
+                 break;
+             }
++            sock_poll_note_ineligible( handle );
+             status = sock_transmit( handle, event, apc, apc_user, io, fd, params );
+             if (needs_close) close( fd );
+             return status;
+@@ -2408,7 +3056,10 @@ NTSTATUS sock_ioctl( HANDLE handle, HANDLE event, PIO_APC_ROUTINE apc, void *apc
+             return do_getsockopt( handle, io, SOL_SOCKET, SO_OOBINLINE, out_buffer, out_size );
+ 
+         case IOCTL_AFD_WINE_SET_SO_OOBINLINE:
+-            return do_setsockopt( handle, io, SOL_SOCKET, SO_OOBINLINE, in_buffer, in_size );
++            status = do_setsockopt( handle, io, SOL_SOCKET, SO_OOBINLINE, in_buffer, in_size );
++            if (!status && in_buffer && in_size >= sizeof(int))
++                sock_poll_set_oobinline( handle, !!*(const int *)in_buffer );
++            return status;
+ 
+         case IOCTL_AFD_WINE_SET_IP_ADD_MEMBERSHIP:
+             return do_ip_multicast_setsockopt( handle, io, IP_ADD_MEMBERSHIP, in_buffer, in_size );
+diff --git a/dlls/ntdll/unix/thread.c b/dlls/ntdll/unix/thread.c
+index ec4e9eb393e..3e33f7b59ce 100644
+--- a/dlls/ntdll/unix/thread.c
++++ b/dlls/ntdll/unix/thread.c
+@@ -1993,6 +1993,7 @@ NTSTATUS WINAPI NtQueueApcThreadEx2( HANDLE handle, HANDLE reserve_handle, ULONG
+         ret = wine_server_call( req );
+     }
+     SERVER_END_REQ;
++    if (func && !ret) sock_poll_wake_waiters();
+     return ret;
+ }
+ 
+diff --git a/dlls/ntdll/unix/unix_private.h b/dlls/ntdll/unix/unix_private.h
+index c270d507940..e182a6a3592 100644
+--- a/dlls/ntdll/unix/unix_private.h
++++ b/dlls/ntdll/unix/unix_private.h
+@@ -376,6 +376,12 @@ extern NTSTATUS serial_DeviceIoControl( HANDLE device, HANDLE event, PIO_APC_ROU
+ extern NTSTATUS serial_FlushBuffersFile( int fd );
+ extern NTSTATUS sock_ioctl( HANDLE handle, HANDLE event, PIO_APC_ROUTINE apc, void *apc_user, IO_STATUS_BLOCK *io,
+                             UINT code, void *in_buffer, UINT in_size, void *out_buffer, UINT out_size );
++extern ULONG sock_ioctl_server_code( ULONG code );
++extern void sock_ioctl_server_completed( HANDLE handle, ULONG code, NTSTATUS status,
++                                         const void *out_buffer, ULONG out_size, BOOL wow64 );
++extern void sock_poll_notify_close( HANDLE handle );
++extern void sock_poll_note_ineligible( HANDLE handle );
++extern void sock_poll_wake_waiters(void);
+ extern NTSTATUS sock_read( HANDLE handle, int fd, HANDLE event, PIO_APC_ROUTINE apc, void *apc_user,
+                            IO_STATUS_BLOCK *io, void *buffer, ULONG length );
+ extern NTSTATUS sock_write( HANDLE handle, int fd, HANDLE event, PIO_APC_ROUTINE apc, void *apc_user,
+diff --git a/dlls/ws2_32/socket.c b/dlls/ws2_32/socket.c
+index a1167b06ae2..644f1aa93dc 100644
+--- a/dlls/ws2_32/socket.c
++++ b/dlls/ws2_32/socket.c
+@@ -2962,6 +2962,12 @@ int WINAPI select( int count, fd_set *read_ptr, fd_set *write_ptr,
+ 
+     struct fd_set *read_input = NULL;
+     struct afd_poll_params *params;
++    union
++    {
++        struct afd_poll_params params;
++        char buf[offsetof( struct afd_poll_params, sockets[64] )];
++    } stack_params;
++    fd_set stack_read;
+     unsigned int poll_count = 0;
+     ULONG params_size, i, j;
+     SOCKET poll_socket = 0;
+@@ -2985,7 +2991,12 @@ int WINAPI select( int count, fd_set *read_ptr, fd_set *write_ptr,
+     }
+ 
+     params_size = offsetof( struct afd_poll_params, sockets[poll_count] );
+-    if (!(params = calloc( params_size, 1 )))
++    if (poll_count <= 64)
++    {
++        params = &stack_params.params;
++        memset( params, 0, params_size );
++    }
++    else if (!(params = calloc( params_size, 1 )))
+     {
+         SetLastError( WSAENOBUFS );
+         return -1;
+@@ -3000,9 +3011,11 @@ int WINAPI select( int count, fd_set *read_ptr, fd_set *write_ptr,
+     {
+         unsigned int read_size = offsetof( struct fd_set, fd_array[read_ptr->fd_count] );
+ 
+-        if (!(read_input = malloc( read_size )))
++        if (read_ptr->fd_count <= ARRAY_SIZE(stack_read.fd_array))
++            read_input = &stack_read;
++        else if (!(read_input = malloc( read_size )))
+         {
+-            free( params );
++            if (params != &stack_params.params) free( params );
+             SetLastError( WSAENOBUFS );
+             return -1;
+         }
+@@ -3042,14 +3055,14 @@ int WINAPI select( int count, fd_set *read_ptr, fd_set *write_ptr,
+     assert( params->count == poll_count );
+ 
+     status = NtDeviceIoControlFile( (HANDLE)poll_socket, sync_event, NULL, NULL, &io,
+-                                    IOCTL_AFD_POLL, params, params_size, params, params_size );
++                                    IOCTL_AFD_WINE_POLL_SYNC, params, params_size, params, params_size );
+     if (status == STATUS_NOT_SUPPORTED) status = STATUS_INVALID_HANDLE;
+     if (status == STATUS_PENDING)
+     {
+         if (wait_event_alertable( sync_event ) == WAIT_FAILED)
+         {
+-            free( read_input );
+-            free( params );
++            if (read_input != &stack_read) free( read_input );
++            if (params != &stack_params.params) free( params );
+             return -1;
+         }
+         status = io.Status;
+@@ -3093,8 +3106,8 @@ int WINAPI select( int count, fd_set *read_ptr, fd_set *write_ptr,
+         }
+     }
+ 
+-    free( read_input );
+-    free( params );
++    if (read_input != &stack_read) free( read_input );
++    if (params != &stack_params.params) free( params );
+ 
+     SetLastError( NtStatusToWSAError( status ) );
+     TRACE( "status %#lx.\n", status );
+@@ -3134,6 +3147,11 @@ static unsigned int afd_poll_flag_to_win32( unsigned int flags )
+ int WINAPI WSAPoll( WSAPOLLFD *fds, ULONG count, int timeout )
+ {
+     struct afd_poll_params *params;
++    union
++    {
++        struct afd_poll_params params;
++        char buf[offsetof( struct afd_poll_params, sockets[64] )];
++    } stack_params;
+     ULONG params_size, i, j;
+     SOCKET poll_socket = 0;
+     IO_STATUS_BLOCK io;
+@@ -3155,7 +3173,12 @@ int WINAPI WSAPoll( WSAPOLLFD *fds, ULONG count, int timeout )
+     if (!(sync_event = get_sync_event())) return -1;
+ 
+     params_size = offsetof( struct afd_poll_params, sockets[count] );
+-    if (!(params = calloc( params_size, 1 )))
++    if (count <= 64)
++    {
++        params = &stack_params.params;
++        memset( params, 0, params_size );
++    }
++    else if (!(params = calloc( params_size, 1 )))
+     {
+         SetLastError(WSAENOBUFS);
+         return SOCKET_ERROR;
+@@ -3191,17 +3214,17 @@ int WINAPI WSAPoll( WSAPOLLFD *fds, ULONG count, int timeout )
+     if (!poll_socket)
+     {
+         SetLastError( WSAENOTSOCK );
+-        free( params );
++        if (params != &stack_params.params) free( params );
+         return -1;
+     }
+ 
+-    status = NtDeviceIoControlFile( (HANDLE)poll_socket, sync_event, NULL, NULL, &io, IOCTL_AFD_POLL,
++    status = NtDeviceIoControlFile( (HANDLE)poll_socket, sync_event, NULL, NULL, &io, IOCTL_AFD_WINE_POLL_SYNC,
+                                     params, params_size, params, params_size );
+     if (status == STATUS_PENDING)
+     {
+         if (wait_event_alertable( sync_event ) == WAIT_FAILED)
+         {
+-            free( params );
++            if (params != &stack_params.params) free( params );
+             return -1;
+         }
+         status = io.Status;
+@@ -3239,7 +3262,7 @@ int WINAPI WSAPoll( WSAPOLLFD *fds, ULONG count, int timeout )
+     }
+     if (status == STATUS_TIMEOUT) status = STATUS_SUCCESS;
+ 
+-    free( params );
++    if (params != &stack_params.params) free( params );
+ 
+     SetLastError( NtStatusToWSAError( status ) );
+     TRACE( "status %#lx.\n", status );
+diff --git a/include/wine/afd.h b/include/wine/afd.h
+index 2dc4000e9fe..959fd961bfb 100644
+--- a/include/wine/afd.h
++++ b/include/wine/afd.h
+@@ -297,6 +297,7 @@ C_ASSERT( sizeof(struct afd_get_events_params) == 56 );
+ #define IOCTL_AFD_WINE_SET_IP_RECVECN                   WINE_AFD_IOC(308)
+ #define IOCTL_AFD_WINE_GET_IPV6_RECVECN                 WINE_AFD_IOC(309)
+ #define IOCTL_AFD_WINE_SET_IPV6_RECVECN                 WINE_AFD_IOC(310)
++#define IOCTL_AFD_WINE_POLL_SYNC                        WINE_AFD_IOC(311)
+ 
+ struct afd_iovec
+ {
+-- 
+2.56.1
+

@@ -1,0 +1,554 @@
+Subject: [PATCH] framepacer: Fix ThreadedSleep bug and use nanosecond measured pacing
+
+Disable the buggy ThreadedSleep helper thread (whose inverted-sign check
+now - 100us < t - 150us woke a helper thread for sleeps already in the past)
+and delegate directly to self-measured dxvk::Sleep.
+
+Preserve VK_GOOGLE_display_timing refreshDuration in exact nanoseconds,
+parse fractional VRR refresh rates, replace the 8 us quantized bucket
+histogram and per-frame std::deque allocation with a fixed 256-sample
+zero-alloc ring quantile, derive VRR present-timing headroom from measured
+presentation spread (2 * (p95 - p50)), and use median + 3*MAD outlier
+rejection.
+---
+ src/dxvk/dxvk_presenter.cpp                        |  12 +-
+ src/dxvk/dxvk_presenter.h                          |   2 +-
+ src/dxvk/framepacer/dxvk_framepacer.cpp            |   9 +-
+ src/dxvk/framepacer/dxvk_framepacer_mode.h         |   6 +-
+ .../framepacer/dxvk_framepacer_mode_low_latency.h  |  75 +++++++-----
+ src/dxvk/framepacer/dxvk_latency_stats.h           | 129 +++++++++++----------
+ src/dxvk/framepacer/dxvk_threaded_sleep.h          |  64 +---------
+ 7 files changed, 132 insertions(+), 165 deletions(-)
+
+diff --git a/src/dxvk/dxvk_presenter.cpp b/src/dxvk/dxvk_presenter.cpp
+index abba2b6..15eaad0 100644
+--- a/src/dxvk/dxvk_presenter.cpp
++++ b/src/dxvk/dxvk_presenter.cpp
+@@ -1420,9 +1420,9 @@ namespace dxvk {
+ 
+     // This can happen on some platforms. We can't meaningfully enable timing.
+     if (!swapchainTiming.refreshDuration && !swapchainTiming.refreshInterval) {
+-      m_ptRefreshIntervalUs.store( 0, std::memory_order_relaxed );
++      m_ptRefreshIntervalNs.store( 0, std::memory_order_relaxed );
+       if (Rc<FramePacer> pacer = m_framePacer)
+-        pacer->getFramePacerMode()->setRefreshInterval(0);
++        pacer->getFramePacerMode()->setRefreshIntervalNs(0);
+       Logger::warn(str::format("Presenter: Unable to determine display refresh rate"));
+       return;
+     }
+@@ -1432,9 +1432,11 @@ namespace dxvk {
+     // implies variable refresh rate.
+     info.isVariableRefresh = swapchainTiming.refreshInterval == uint64_t(-1);
+     info.refreshIntervalNs = swapchainTiming.refreshDuration;
+-    m_ptRefreshIntervalUs.store( swapchainTiming.refreshDuration/1000, std::memory_order_relaxed );
++    if (!info.refreshIntervalNs && !info.isVariableRefresh)
++      info.refreshIntervalNs = swapchainTiming.refreshInterval;
++    m_ptRefreshIntervalNs.store( info.refreshIntervalNs, std::memory_order_relaxed );
+     if (Rc<FramePacer> pacer = m_framePacer)
+-      pacer->getFramePacerMode()->setRefreshInterval(m_ptRefreshIntervalUs);
++      pacer->getFramePacerMode()->setRefreshIntervalNs(info.refreshIntervalNs);
+ 
+     if (!info.refreshIntervalNs && !info.isVariableRefresh)
+       info.refreshIntervalNs = swapchainTiming.refreshInterval;
+@@ -2095,7 +2097,7 @@ namespace dxvk {
+     if (FramePacer* pacerPtr = dynamic_cast<FramePacer*>(tracker.ptr())) {
+       std::lock_guard lock(m_surfaceMutex);
+       m_framePacer = pacerPtr;
+-      m_framePacer->getFramePacerMode()->setRefreshInterval(m_ptRefreshIntervalUs);
++      m_framePacer->getFramePacerMode()->setRefreshIntervalNs(m_ptRefreshIntervalNs.load(std::memory_order_relaxed));
+       m_framePacer->registerSwapchain(m_swapchain);
+     } else {
+       m_framePacer = nullptr;
+diff --git a/src/dxvk/dxvk_presenter.h b/src/dxvk/dxvk_presenter.h
+index 4a5a104..4403abc 100644
+--- a/src/dxvk/dxvk_presenter.h
++++ b/src/dxvk/dxvk_presenter.h
+@@ -412,7 +412,7 @@ namespace dxvk {
+ 
+     uint64_t                    m_lastSignaled = 0u;
+     Rc<FramePacer>              m_framePacer;
+-    std::atomic<uint64_t>       m_ptRefreshIntervalUs = { 0 };
++    std::atomic<uint64_t>       m_ptRefreshIntervalNs = { 0 };
+ 
+     alignas(CACHE_LINE_SIZE)
+     dxvk::mutex                             m_timingMutex;
+diff --git a/src/dxvk/framepacer/dxvk_framepacer.cpp b/src/dxvk/framepacer/dxvk_framepacer.cpp
+index ae8d516..23cc57f 100644
+--- a/src/dxvk/framepacer/dxvk_framepacer.cpp
++++ b/src/dxvk/framepacer/dxvk_framepacer.cpp
+@@ -9,8 +9,11 @@
+ 
+ namespace dxvk {
+ 
+-  int getRefreshRate( std::string s ) {
+-    return std::abs( std::atoi( s.substr(16).c_str() ) );
++  double getRefreshRate( std::string s ) {
++    if (s.size() <= 16)
++      return 0.0;
++    double hz = std::strtod( s.substr(16).c_str(), nullptr );
++    return hz > 0.0 ? hz : 0.0;
+   }
+ 
+ 
+@@ -22,7 +25,7 @@ namespace dxvk {
+     // MAX_FRAME_LATENCY can have advantages in some games like God of War that provide inconsistent
+     // cpu frametimes. Also, it's tuned for highest fps which can be relevant in benchmarks.
+     FramePacerMode::Mode mode = FramePacerMode::LOW_LATENCY;
+-    int refreshRate = 0;
++    double refreshRate = 0.0;
+ 
+     std::string configStr = env::getEnvVar("DXVK_FRAME_PACE");
+ 
+diff --git a/src/dxvk/framepacer/dxvk_framepacer_mode.h b/src/dxvk/framepacer/dxvk_framepacer_mode.h
+index 12df63c..8022cd8 100644
+--- a/src/dxvk/framepacer/dxvk_framepacer_mode.h
++++ b/src/dxvk/framepacer/dxvk_framepacer_mode.h
+@@ -64,8 +64,8 @@ namespace dxvk {
+     uint64_t getFirstFrameId() const
+       { return m_firstFrameId; }
+ 
+-    void setRefreshInterval( uint64_t ptRefreshIntervalUs )
+-      { m_ptRefreshIntervalUs = ptRefreshIntervalUs; }
++    void setRefreshIntervalNs( uint64_t ptRefreshIntervalNs )
++      { m_ptRefreshIntervalNs.store(ptRefreshIntervalNs, std::memory_order_relaxed); }
+ 
+     static bool getDoubleFromEnv( const char* name, double* result );
+     static bool getIntFromEnv( const char* name, int* result );
+@@ -82,7 +82,7 @@ namespace dxvk {
+     std::atomic<int32_t>    m_fpsLimitFrametime = { 0 };
+     bool                    m_fpsLimitEnvOverride = { false };
+ 
+-    std::atomic<uint64_t>   m_ptRefreshIntervalUs = { 0 };
++    std::atomic<uint64_t>   m_ptRefreshIntervalNs = { 0 };
+ 
+   };
+ 
+diff --git a/src/dxvk/framepacer/dxvk_framepacer_mode_low_latency.h b/src/dxvk/framepacer/dxvk_framepacer_mode_low_latency.h
+index 3636b83..5bfbf78 100644
+--- a/src/dxvk/framepacer/dxvk_framepacer_mode_low_latency.h
++++ b/src/dxvk/framepacer/dxvk_framepacer_mode_low_latency.h
+@@ -54,7 +54,7 @@ namespace dxvk {
+     using time_point = high_resolution_clock::time_point;
+   public:
+ 
+-    LowLatencyMode(Mode mode, LatencyMarkersStorage* storage, FrameSync* frameSync, const DxvkOptions& options, uint64_t firstFrameId, int refreshRate = 0)
++    LowLatencyMode(Mode mode, LatencyMarkersStorage* storage, FrameSync* frameSync, const DxvkOptions& options, uint64_t firstFrameId, double refreshRate = 0.0)
+     : FramePacerMode(mode, mode == LOW_LATENCY ? "low-latency" : "low-latency-vrr", storage, frameSync, firstFrameId),
+       m_lowLatencyOffset(getLowLatencyOffset(options)),
+       m_allowCpuFramesOverlap(options.lowLatencyAllowCpuFramesOverlap),
+@@ -63,9 +63,10 @@ namespace dxvk {
+       Logger::info( str::format("  lowLatencyOffset: ", m_lowLatencyOffset) );
+       Logger::info( str::format("  lowLatencyAllowCpuFramesOverlap: ", m_allowCpuFramesOverlap) );
+ 
+-      if (refreshRate > 0) {
+-        m_vrrRefreshInterval = 1'000'000 / refreshRate;
+-        Logger::info( str::format("  vrr refresh rate: ", refreshRate) );
++      if (refreshRate > 0.0) {
++        m_vrrRefreshIntervalNs = static_cast<int64_t>(1'000'000'000.0 / refreshRate + 0.5);
++        m_vrrRefreshInterval = static_cast<int32_t>((m_vrrRefreshIntervalNs + 500) / 1000);
++        Logger::info( str::format("  vrr refresh rate: ", refreshRate, " Hz (", m_vrrRefreshIntervalNs, " ns)") );
+       }
+ 
+     }
+@@ -89,7 +90,7 @@ namespace dxvk {
+ 
+       if (finishedId == frameId-1) {
+         // we are the only in-flight frame
+-        int32_t delay = getFpsLimiterDelay( m, now );
++        int32_t delay = getFpsLimiterDelay( frameId, m, now );
+         sleepFor( now, delay );
+         return;
+       }
+@@ -109,7 +110,7 @@ namespace dxvk {
+         // this means, this path is mostly taken when being cpu limited.
+         int32_t gpuDelay = getGpuDelay( props, m, now );
+         int32_t delay = std::max( gpuDelay, getCpuDelay( props, m, now ) );
+-        delay = std::max( delay, getFpsLimiterDelay( m, now ) );
++        delay = std::max( delay, getFpsLimiterDelay( frameId, m, now ) );
+         delay = std::max( delay, getVrrDelay( frameId, props, now ) );
+ 
+         sleepFor( now, delay );
+@@ -133,7 +134,7 @@ namespace dxvk {
+       props = getSyncPrediction();
+       now = high_resolution_clock::now();
+       int32_t cpuDelay = getCpuDelay( props, m, now );
+-      int32_t delay = std::max( cpuDelay, getFpsLimiterDelay( m, now ) );
++      int32_t delay = std::max( cpuDelay, getFpsLimiterDelay( frameId, m, now ) );
+       delay = std::max( delay, getVrrDelay( frameId, props, now, lastFrameFinishPrediction ) );
+       sleepFor( now, delay );
+ 
+@@ -279,19 +280,23 @@ namespace dxvk {
+ 
+     bool isOutlier( uint64_t frameId ) const {
+ 
+-      constexpr int32_t numLoop = 7;
+-      int32_t totalCpuTime = 0;
+-      for (int32_t i=1; i<numLoop; ++i) {
+-        const SyncProps& props = m_props[ (frameId-i) % m_props.size() ];
+-        totalCpuTime += props.cpuUntilGpuStart;
+-      }
++      constexpr size_t kSamples = 6;
++      std::array<int32_t, kSamples> vals;
++      for (size_t i = 0; i < kSamples; ++i)
++        vals[i] = m_props[(frameId - 1 - i) % m_props.size()].cpuUntilGpuStart;
++
++      std::sort(vals.begin(), vals.end());
++      int32_t median = (vals[kSamples / 2 - 1] + vals[kSamples / 2]) / 2;
+ 
+-      int32_t avgCpuTime = totalCpuTime / (numLoop-1);
+-      const SyncProps& props = m_props[ frameId % m_props.size() ];
+-      if (props.cpuUntilGpuStart > 1.3*avgCpuTime)
+-        return true;
++      std::array<int32_t, kSamples> dev;
++      for (size_t i = 0; i < kSamples; ++i)
++        dev[i] = std::abs(vals[i] - median);
++      std::sort(dev.begin(), dev.end());
++      int32_t mad = (dev[kSamples / 2 - 1] + dev[kSamples / 2]) / 2;
+ 
+-      return false;
++      int32_t margin = std::max(3 * mad, median / 8);
++      const SyncProps& props = m_props[frameId % m_props.size()];
++      return props.cpuUntilGpuStart > median + margin;
+ 
+     }
+ 
+@@ -324,17 +329,27 @@ namespace dxvk {
+     }
+ 
+ 
+-    int32_t getFpsLimiterDelay( const LatencyMarkers* m, time_point now ) const {
++    int32_t getFpsLimiterDelay( uint64_t frameId, const LatencyMarkers* m, time_point now ) {
+ 
+       int32_t frametime = std::chrono::duration_cast<microseconds>( now - m->start ).count();
+ 
+-      // set an automatic fps limit in present_timing mode if no fps limit got set
+-      // this is needed to provide a good balanced default to not make the presentation
+-      // run too much into v-sync buffering while still providing good fps
+-      // can be overriden by customizing the fps limit
++      // In present_timing mode, derive VRR anti-VSync headroom from measured
++      // presentation jitter spread (2 * (p95 - p50)) once warmed up, bounded
++      // by [0, 5%] of the exact refresh interval.
+       int fpsLimitFrametime = m_fpsLimitFrametime.load( std::memory_order_relaxed );
+-      if (m_mode == LOW_LATENCY_VRR_PRESENT_TIMING && m_vrrRefreshInterval && !fpsLimitFrametime)
+-        fpsLimitFrametime = 1.05*m_vrrRefreshInterval;
++      int64_t refreshNs = m_vrrRefreshIntervalNs
++        ? m_vrrRefreshIntervalNs
++        : static_cast<int64_t>(m_ptRefreshIntervalNs.load( std::memory_order_relaxed ));
++      if (m_mode == LOW_LATENCY_VRR_PRESENT_TIMING && refreshNs && !fpsLimitFrametime) {
++        int32_t baseUs = static_cast<int32_t>((refreshNs + 500) / 1000);
++        int32_t maxMarginUs = baseUs / 20;
++        int32_t marginUs = maxMarginUs;
++        if (m_presentationStats.sampleCount() >= 32) {
++          int32_t spread = m_presentationStats.getSpreadP95P50(frameId);
++          marginUs = std::min(maxMarginUs, 2 * spread);
++        }
++        fpsLimitFrametime = baseUs + marginUs;
++      }
+ 
+       return std::max( 0, fpsLimitFrametime - frametime );
+ 
+@@ -351,7 +366,7 @@ namespace dxvk {
+       int32_t lastVBlank = std::chrono::duration_cast<microseconds> (
+         m->start + microseconds(m->gpuFinished) - now + microseconds(m_vrrVSyncBuffer.load())).count();
+ 
+-      int32_t targetVBlank = lastVBlank + (frameId-renderFinishedId) * m_vrrRefreshInterval;
++      int32_t targetVBlank = lastVBlank + static_cast<int32_t>((static_cast<int64_t>(frameId - renderFinishedId) * m_vrrRefreshIntervalNs + 500) / 1000);
+ 
+       // set last v-blank if we have more information about the last frame
+       if (renderFinishedId == frameId-2 && lastFrameFinishPrediction != time_point{} ) {
+@@ -373,8 +388,9 @@ namespace dxvk {
+       if (m_mode != LOW_LATENCY_VRR_PRESENT_TIMING)
+         return 0;
+ 
+-      m_vrrRefreshInterval = m_ptRefreshIntervalUs.load( std::memory_order_relaxed );
+-      if (!m_vrrRefreshInterval)
++      m_vrrRefreshIntervalNs = static_cast<int64_t>(m_ptRefreshIntervalNs.load( std::memory_order_relaxed ));
++      m_vrrRefreshInterval = static_cast<int32_t>((m_vrrRefreshIntervalNs + 500) / 1000);
++      if (!m_vrrRefreshIntervalNs)
+         return 0;
+ 
+       int32_t presentDelay = m_presentationStats.getMedian( frameId );
+@@ -382,7 +398,7 @@ namespace dxvk {
+       const LatencyMarkers* m = m_latencyMarkersStorage->getConstMarkers(presentFinishedId);
+       int32_t lastVBlank = std::chrono::duration_cast<microseconds>( m->end - now ).count();
+ 
+-      int32_t targetVBlank = lastVBlank + (frameId-presentFinishedId) * m_vrrRefreshInterval;
++      int32_t targetVBlank = lastVBlank + static_cast<int32_t>((static_cast<int64_t>(frameId - presentFinishedId) * m_vrrRefreshIntervalNs + 500) / 1000);
+ 
+       // set last v-blank if we have more information about the last frame
+       if (presentFinishedId == frameId-2 && lastFrameFinishPrediction != time_point{} ) {
+@@ -432,6 +448,7 @@ namespace dxvk {
+     const int32_t m_lowLatencyOffset;
+     const bool    m_allowCpuFramesOverlap;
+ 
++    int64_t m_vrrRefreshIntervalNs = { 0 };
+     int32_t m_vrrRefreshInterval = { 0 };
+     std::atomic<int32_t> m_vrrVSyncBuffer = { 0 };
+ 
+diff --git a/src/dxvk/framepacer/dxvk_latency_stats.h b/src/dxvk/framepacer/dxvk_latency_stats.h
+index fce4eae..d0c41a6 100644
+--- a/src/dxvk/framepacer/dxvk_latency_stats.h
++++ b/src/dxvk/framepacer/dxvk_latency_stats.h
+@@ -1,9 +1,9 @@
+ #pragma once
+ 
+ #include <stdint.h>
++#include <algorithm>
+ #include <array>
+ #include <atomic>
+-#include <deque>
+ #include <assert.h>
+ 
+ #include "../../util/util_time.h"
+@@ -20,92 +20,95 @@ namespace dxvk {
+     LatencyStats( int32_t duration_ms ) : m_duration(duration_ms) { }
+ 
+     void push( time_point t, int32_t latency ) {
+-
+-      int32_t index = getBucketIndex(latency);
+-
+-      ++m_buckets[index];
+-      ++m_numLatencies;
+-
+-      QueueItem item;
+-      item.timeStamp = t;
+-      item.latency   = latency;
+-
+-      m_queue.push_back(item);
+-
+-      // remove old items from the queue
+-      while (!m_queue.empty() && m_queue.front().timeStamp
+-        < high_resolution_clock::now() - std::chrono::milliseconds(m_duration) ) {
+-        index = getBucketIndex(m_queue.front().latency);
+-        --m_buckets[index];
+-        --m_numLatencies;
+-        m_queue.pop_front();
+-      }
+-
++      assert( latency >= 0 );
++      uint32_t idx = m_writeIdx.load(std::memory_order_relaxed);
++      m_ring[idx & (kRingSize - 1)] = { t, latency };
++      m_writeIdx.store(idx + 1, std::memory_order_release);
+     }
+ 
++    size_t sampleCount() const {
++      uint32_t total = m_writeIdx.load(std::memory_order_acquire);
++      return total < kRingSize ? total : kRingSize;
++    }
+ 
+     int32_t getMedian( uint64_t frameId ) {
+-
+-      // use a cache so we can efficiently call this multiple times per frame
+-      if (frameId == 0 || m_cachedMedian.frameId == frameId)
+-        return m_cachedMedian.median;
+-
+-      int32_t median = getPercentile(0.5);
+-
+-      m_cachedMedian.frameId = frameId;
+-      m_cachedMedian.median  = median;
+-
+-      return median;
+-
++      refreshCache(frameId);
++      return m_cachedStats.median;
+     }
+ 
++    int32_t getSpreadP95P50( uint64_t frameId ) {
++      refreshCache(frameId);
++      return m_cachedStats.p95 > m_cachedStats.median
++        ? (m_cachedStats.p95 - m_cachedStats.median)
++        : 0;
++    }
+ 
+     int32_t getPercentile( float p ) const {
+-
+       assert( p >= 0 && p <= 1 );
++      std::array<int32_t, kRingSize> vals;
++      size_t n = collectWindow(vals);
++      if (n == 0)
++        return 0;
++      std::sort(vals.begin(), vals.begin() + n);
++      size_t idx = static_cast<size_t>(p * static_cast<float>(n - 1));
++      return vals[idx];
++    }
+ 
+-      uint64_t targetCount = m_numLatencies * p;
+-      uint64_t count = 0;
+-      size_t index = 0;
+-      while (count < targetCount && index < m_buckets.size()) {
+-        count += m_buckets[index];
+-        ++index;
+-      }
+-
+-      if (index > 0) --index;
+-      return index * 8;
++  private:
+ 
++    static constexpr size_t kRingSize = 256;
++
++    size_t collectWindow( std::array<int32_t, kRingSize>& out ) const {
++      uint32_t total = m_writeIdx.load(std::memory_order_acquire);
++      size_t avail = total < kRingSize ? total : kRingSize;
++      if (avail == 0)
++        return 0;
++
++      time_point cutoff = high_resolution_clock::now() - std::chrono::milliseconds(m_duration);
++      size_t n = 0;
++      for (size_t i = 0; i < avail; ++i) {
++        const QueueItem& item = m_ring[(total - 1 - i) & (kRingSize - 1)];
++        if (item.timeStamp < cutoff && n > 0)
++          break;
++        out[n++] = item.latency;
++      }
++      return n;
+     }
+ 
++    void refreshCache( uint64_t frameId ) {
++      if (frameId == 0 || m_cachedStats.frameId == frameId)
++        return;
+ 
+-  private:
++      std::array<int32_t, kRingSize> vals;
++      size_t n = collectWindow(vals);
++      if (n == 0) {
++        m_cachedStats = { frameId, 0, 0 };
++        return;
++      }
+ 
+-    int getBucketIndex( int32_t latency ) const {
+-      assert( latency >= 0 );
+-      size_t index = latency / 8;
+-      return std::min( m_buckets.size()-1, index );
++      std::sort(vals.begin(), vals.begin() + n);
++      int32_t p50 = vals[(n - 1) / 2];
++      int32_t p95 = vals[(95 * (n - 1)) / 100];
++      m_cachedStats = { frameId, p50, p95 };
+     }
+ 
+-    constexpr static int32_t maxLatency = 5000;
+     const int32_t m_duration;
+ 
+-    std::array< std::atomic<int64_t>, 1+(maxLatency / 8) > m_buckets = { };
+-    std::atomic< int64_t > m_numLatencies = { 0 };
+-
+     struct QueueItem {
+-      time_point timeStamp;
+-      int32_t    latency;
++      time_point timeStamp = { };
++      int32_t    latency   = 0;
+     };
+ 
+-    // must only be accessed from one thread
+-    std::deque< QueueItem > m_queue;
++    std::array<QueueItem, kRingSize> m_ring = { };
++    std::atomic<uint32_t> m_writeIdx = { 0 };
+ 
+-    struct CachedMedian {
+-      uint64_t frameId;
+-      int32_t  median;
++    struct CachedStats {
++      uint64_t frameId = 0;
++      int32_t  median  = 0;
++      int32_t  p95     = 0;
+     };
+ 
+-    CachedMedian m_cachedMedian = { };
++    CachedStats m_cachedStats = { };
+ 
+   };
+ 
+@@ -129,8 +132,6 @@ namespace dxvk {
+ 
+   private:
+ 
+-    // note this cannot be changed unless m_curIndex is tracked accordingly
+-    // as we let it overflow automatically
+     static constexpr size_t size = 256;
+     std::array<int32_t, size> m_latencies = { };
+ 
+diff --git a/src/dxvk/framepacer/dxvk_threaded_sleep.h b/src/dxvk/framepacer/dxvk_threaded_sleep.h
+index a5a2bb9..6a04c33 100644
+--- a/src/dxvk/framepacer/dxvk_threaded_sleep.h
++++ b/src/dxvk/framepacer/dxvk_threaded_sleep.h
+@@ -15,77 +15,21 @@ namespace dxvk {
+ 
+     using TimePoint = Sleep::TimePoint;
+ 
+-    ThreadedSleep()
+-    : m_thread([this] { threadFunc(); })
+-    { }
++    ThreadedSleep() { }
+ 
+ 
+-    ~ThreadedSleep() {
+-
+-      m_stopped.store(true);
+-      m_start.signal_one();
+-      m_thread.join();
+-
+-    }
++    ~ThreadedSleep() { }
+ 
+ 
+     void sleepUntil( const TimePoint& t ) {
+-
+-      constexpr bool threadedSleep = true;
+-      if constexpr (!threadedSleep) {
+-        Sleep::sleepUntil(high_resolution_clock::now(), t);
+-        return;
+-      }
+-
+-      // don't sleep threaded if the sleep duration is too short
+-      // setup the wake up early enough so the scheduler "cannot" fail to miss "t"
+-
+-      TimePoint t2 = t - std::chrono::microseconds(150);
+-      if (high_resolution_clock::now() - std::chrono::microseconds(100) < t2) {
+-
+-        m_t.store(t2);
+-        m_start.signal_one();
+-        m_finish.wait();
+-
+-      }
+-
+-      // spin-wait the remaining microseconds
+-
+-      TimePoint now;
+-      do {
+-        now = high_resolution_clock::now();
+-      } while (now < t);
+-
++      Sleep::sleepUntil(high_resolution_clock::now(), t);
+     }
+ 
+ 
+-    void threadFunc() {
+-
+-      while (!m_stopped.load( std::memory_order_acquire)) {
+-
+-        m_start.wait();
+-        TimePoint t = m_t.load();
+-        Sleep::sleepUntil( high_resolution_clock::now(), t );
+-        m_finish.signal_one();
+-
+-      }
+-
+-      m_finish.signal_one();
+-
+-    }
++    
+ 
+   private:
+ 
+-    std::atomic<bool> m_stopped = { false };
+-    dxvk::thread m_thread;
+-
+-    sync::AtomicSignal m_start  = { "m_start", false };
+-    sync::AtomicSignal m_finish = { "m_finish", false };
+-
+-    std::atomic<TimePoint> m_t = { high_resolution_clock::now() };
+-
+-    static_assert( std::atomic<TimePoint>::is_always_lock_free );
+-
+   };
+ 
+ 

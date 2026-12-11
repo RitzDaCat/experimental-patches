@@ -191,6 +191,8 @@ private:
     static CommittedLayerDeltaState buildLayerDeltaState(DrmPipelineLayer *layer);
     CommittedDeltaState buildDeltaState() const;
     std::optional<TestedFullState> currentFullState(bool matchNonPrimaryByFormat) const;
+    uint32_t validatedCursorFbId() const;
+    bool canSkipAsyncCursorTest(DrmPipelineLayer *drmLayer, uint64_t failedEpoch, uint64_t modesetEpoch, const TestedFullState &candidate) const;
 
     // atomic modesetting only
     std::expected<void, OutputError> prepareAtomicCommit(DrmAtomicCommit *commit, CommitMode mode, const std::shared_ptr<OutputFrame> &frame);
@@ -217,6 +219,7 @@ private:
     std::optional<TestedFullState> m_validatedPresentState;
     uint64_t m_validatedFailedEpoch = 0;
     uint64_t m_validatedModesetEpoch = 0;
+    uint32_t m_validatedAsyncCursorFbId = 0;
     std::optional<CommittedDeltaState> m_committedDeltaState;
     uint64_t m_committedDeltaFailedEpoch = 0;
     uint64_t m_committedDeltaModesetEpoch = 0;

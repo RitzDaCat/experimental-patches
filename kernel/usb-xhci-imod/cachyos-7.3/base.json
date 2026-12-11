@@ -1,0 +1,6 @@
+{
+  "repository": "https://github.com/CachyOS/linux",
+  "commit": "6cbeb8c5e34e49a3b4c59e9c9e80cc45d7e0d5a7",
+  "tag": "cachyos-7.3.8-1",
+  "scope": "SHA-256 of pristine touched files, not the entire source tree"
+}

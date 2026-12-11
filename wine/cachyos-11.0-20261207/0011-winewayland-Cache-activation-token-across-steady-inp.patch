@@ -1,0 +1,147 @@
+Subject: [PATCH] winewayland: Cache activation token across steady keyboard and pointer input
+
+Avoid creating and committing a new xdg_activation_token_v1 Wayland
+object on every key and mouse button press and release while the active
+toplevel already holds an unconsumed token.
+
+Keep unconditional token refresh on wl_keyboard.enter (focus changes),
+skip token requests on key/button release, and refresh on press only
+when the cached token has been consumed or belongs to a different hwnd.
+---
+ dlls/winewayland.drv/wayland_keyboard.c |  3 ++-
+ dlls/winewayland.drv/wayland_pointer.c  |  3 ++-
+ dlls/winewayland.drv/wayland_surface.c  | 44 ++++++++++++++++++++++++++++++---
+ dlls/winewayland.drv/waylanddrv.h       |  1 +
+ 4 files changed, 46 insertions(+), 5 deletions(-)
+
+diff --git a/dlls/winewayland.drv/wayland_keyboard.c b/dlls/winewayland.drv/wayland_keyboard.c
+index 97f73f3..9de31bf 100644
+--- a/dlls/winewayland.drv/wayland_keyboard.c
++++ b/dlls/winewayland.drv/wayland_keyboard.c
+@@ -1077,7 +1077,8 @@ static void keyboard_handle_key(void *data, struct wl_keyboard *wl_keyboard,
+     if (state == WL_KEYBOARD_KEY_STATE_RELEASED) input.ki.dwFlags |= KEYEVENTF_KEYUP;
+     NtUserSendHardwareInput(hwnd, 0, &input, 0);
+     update_keystate(key, state);
+-    wayland_refresh_activation_token(hwnd);
++    if (state == WL_KEYBOARD_KEY_STATE_PRESSED)
++        wayland_ensure_activation_token(hwnd);
+ }
+ 
+ static void keyboard_handle_modifiers(void *data, struct wl_keyboard *wl_keyboard,
+diff --git a/dlls/winewayland.drv/wayland_pointer.c b/dlls/winewayland.drv/wayland_pointer.c
+index 7dda0ae..86b959d 100644
+--- a/dlls/winewayland.drv/wayland_pointer.c
++++ b/dlls/winewayland.drv/wayland_pointer.c
+@@ -286,7 +286,8 @@ static void pointer_handle_button(void *data, struct wl_pointer *wl_pointer,
+     TRACE("hwnd=%p button=%#x state=%u\n", hwnd, button, state);
+ 
+     NtUserSendHardwareInput(hwnd, 0, &input, 0);
+-    wayland_refresh_activation_token(hwnd);
++    if (state == WL_POINTER_BUTTON_STATE_PRESSED)
++        wayland_ensure_activation_token(hwnd);
+ }
+ 
+ static void pointer_handle_axis(void *user_data, struct wl_pointer *wl_pointer,
+diff --git a/dlls/winewayland.drv/wayland_surface.c b/dlls/winewayland.drv/wayland_surface.c
+index eb9e36c..a9eba6c 100644
+--- a/dlls/winewayland.drv/wayland_surface.c
++++ b/dlls/winewayland.drv/wayland_surface.c
+@@ -2047,12 +2047,18 @@ const static struct xdg_activation_token_v1_listener activate_listener = {
+     activate_token_handle_done,
+ };
+ 
++static HWND process_activate_token_hwnd = NULL;
++static LONG process_activate_token_pending = 0;
++
+ static void save_token_handle_done(void *user_data,
+                                    struct xdg_activation_token_v1 *xdg_activation_token_v1,
+                                    const char *token)
+ {
++    HWND hwnd = user_data;
+     /* TODO: move this token to wineserver (or a shared memory) */
+     char *temp = InterlockedExchangePointer((void **)&process_activate_token, strdup(token));
++    InterlockedExchangePointer((void **)&process_activate_token_hwnd, hwnd);
++    __atomic_store_n(&process_activate_token_pending, 0, __ATOMIC_RELEASE);
+     xdg_activation_token_v1_destroy(xdg_activation_token_v1);
+     if (temp) free(temp);
+ }
+@@ -2100,25 +2106,56 @@ void wayland_surface_flash_window(struct wayland_surface *surface)
+     xdg_activation_token_v1_commit(token);
+ }
+ 
+-void wayland_refresh_activation_token(HWND hwnd)
++static void wayland_request_activation_token(HWND hwnd, BOOL force)
+ {
+     struct wayland_win_data *data;
+     struct wayland_surface *surface;
+     struct xdg_activation_token_v1 *token;
++    BOOL committed = FALSE;
+ 
+     if (!process_wayland.xdg_activation_v1) return;
+-    if (!(data = wayland_win_data_get(hwnd))) return;
++    if (!force)
++    {
++        if (__atomic_load_n(&process_activate_token, __ATOMIC_ACQUIRE) &&
++            __atomic_load_n(&process_activate_token_hwnd, __ATOMIC_ACQUIRE) == hwnd)
++            return;
++        if (InterlockedCompareExchange(&process_activate_token_pending, 1, 0))
++            return;
++    }
++    else
++    {
++        __atomic_store_n(&process_activate_token_pending, 1, __ATOMIC_RELEASE);
++    }
++
++    if (!(data = wayland_win_data_get(hwnd)))
++    {
++        __atomic_store_n(&process_activate_token_pending, 0, __ATOMIC_RELEASE);
++        return;
++    }
+     if (!(surface = data->wayland_surface) || !wayland_surface_is_toplevel(surface))
+         goto done;
+ 
+     if (!(token = wayland_surface_create_token(surface, TRUE))) goto done;
+-    xdg_activation_token_v1_add_listener(token, &save_token_listener, NULL);
++    xdg_activation_token_v1_add_listener(token, &save_token_listener, hwnd);
+     xdg_activation_token_v1_commit(token);
++    committed = TRUE;
+ 
+ done:
++    if (!committed)
++        __atomic_store_n(&process_activate_token_pending, 0, __ATOMIC_RELEASE);
+     wayland_win_data_release(data);
+ }
+ 
++void wayland_refresh_activation_token(HWND hwnd)
++{
++    wayland_request_activation_token(hwnd, TRUE);
++}
++
++void wayland_ensure_activation_token(HWND hwnd)
++{
++    wayland_request_activation_token(hwnd, FALSE);
++}
++
+ void wayland_surface_activate(struct wayland_surface *surface)
+ {
+     struct xdg_activation_token_v1 *token;
+@@ -2127,6 +2164,7 @@ void wayland_surface_activate(struct wayland_surface *surface)
+     if (!process_wayland.xdg_activation_v1) return;
+     if (!wayland_surface_is_toplevel(surface)) return;
+ 
++    InterlockedExchangePointer((void **)&process_activate_token_hwnd, NULL);
+     token_str = InterlockedExchangePointer((void **)&process_activate_token, NULL);
+ 
+     if (token_str)
+diff --git a/dlls/winewayland.drv/waylanddrv.h b/dlls/winewayland.drv/waylanddrv.h
+index 30f517c..5a03363 100644
+--- a/dlls/winewayland.drv/waylanddrv.h
++++ b/dlls/winewayland.drv/waylanddrv.h
+@@ -549,6 +549,7 @@ void set_client_surface(HWND hwnd, struct wayland_client_surface *client);
+ BOOL set_window_surface_contents(HWND hwnd, struct wayland_shm_buffer *shm_buffer, HRGN damage_region);
+ struct wayland_shm_buffer *get_window_surface_contents(HWND hwnd);
+ void wayland_refresh_activation_token(HWND hwnd);
++void wayland_ensure_activation_token(HWND hwnd);
+ void wayland_window_init(void);
+ BOOL wayland_is_overlay_active(void);
+ 

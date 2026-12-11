@@ -38,7 +38,70 @@
           "0007-compositor-linear-offload-with-cursor.patch",
           "0008-drm-tearing-with-other-planes.patch",
           "0009-wayland-early-buffer-apply.patch",
-          "0010-compositor-drm-direct-scanout-hotpath-and-in-fence.patch"
+          "0010-compositor-drm-direct-scanout-hotpath-and-in-fence.patch",
+          "0011-input-zero-alloc-8khz-fastpath-and-cursor-test-cache.patch"
+        ]
+      }
+    },
+    {
+      "component": "graphics/dxvk",
+      "version": "ac01fcec",
+      "path": "graphics/dxvk/ac01fcec",
+      "current": true,
+      "base": {
+        "repository": "https://github.com/doitsujin/dxvk",
+        "commit": "ac01fcec0d7d0ecd526694bcf6bbe1dd51f4e7b6"
+      },
+      "series": {
+        "default": [
+          "0001-util-Use-self-measured-adaptive-sleep-overshoot.patch",
+          "0002-meson-identify-experimental-build.patch"
+        ],
+        "all": [
+          "0001-util-Use-self-measured-adaptive-sleep-overshoot.patch",
+          "0002-meson-identify-experimental-build.patch"
+        ]
+      }
+    },
+    {
+      "component": "graphics/dxvk-low-latency",
+      "version": "f1a4d403",
+      "path": "graphics/dxvk-low-latency/f1a4d403",
+      "current": true,
+      "base": {
+        "repository": "https://github.com/netborg-afps/dxvk-low-latency",
+        "commit": "f1a4d403e79d2634ede3739cd412cf6f5241a566"
+      },
+      "series": {
+        "default": [
+          "0001-util-Use-self-measured-adaptive-sleep-overshoot.patch",
+          "0002-framepacer-Fix-threaded-sleep-and-use-measured-ns-pa.patch",
+          "0003-meson-identify-experimental-build.patch"
+        ],
+        "all": [
+          "0001-util-Use-self-measured-adaptive-sleep-overshoot.patch",
+          "0002-framepacer-Fix-threaded-sleep-and-use-measured-ns-pa.patch",
+          "0003-meson-identify-experimental-build.patch"
+        ]
+      }
+    },
+    {
+      "component": "graphics/vkd3d-low-latency",
+      "version": "da999d4e",
+      "path": "graphics/vkd3d-low-latency/da999d4e",
+      "current": true,
+      "base": {
+        "repository": "https://github.com/netborg-afps/vkd3d-low-latency",
+        "commit": "da999d4e2cdfbaf7207275cf09eb08850f4cd55f"
+      },
+      "series": {
+        "default": [
+          "0001-framepacer-Fix-SleepValueFilter-and-use-measured-ada.patch",
+          "0002-meson-identify-experimental-build.patch"
+        ],
+        "all": [
+          "0001-framepacer-Fix-SleepValueFilter-and-use-measured-ada.patch",
+          "0002-meson-identify-experimental-build.patch"
         ]
       }
     },
@@ -150,6 +213,47 @@
       }
     },
     {
+      "component": "kernel/usb-xhci-imod",
+      "version": "cachyos-7.3",
+      "path": "kernel/usb-xhci-imod/cachyos-7.3",
+      "current": true,
+      "base": {
+        "repository": "https://github.com/CachyOS/linux",
+        "commit": "6cbeb8c5e34e49a3b4c59e9c9e80cc45d7e0d5a7",
+        "tag": "cachyos-7.3.8-1"
+      },
+      "series": {
+        "default": [
+          "0001-usb-xhci-make-interrupter-moderation-interval-config.patch",
+          "0002-localversion-identify-experimental-build.patch"
+        ],
+        "all": [
+          "0001-usb-xhci-make-interrupter-moderation-interval-config.patch",
+          "0002-localversion-identify-experimental-build.patch"
+        ]
+      }
+    },
+    {
+      "component": "proton/proton-cachyos",
+      "version": "cachyos-11.0-20261207",
+      "path": "proton/proton-cachyos/cachyos-11.0-20261207",
+      "current": true,
+      "base": {
+        "repository": "https://github.com/CachyOS/proton-cachyos",
+        "commit": "b3f5084f63c5b3451ad6378a48b82f7ce10900dc"
+      },
+      "series": {
+        "default": [
+          "0001-proton-Use-physical-core-topology-for-DXVK-compiler-.patch",
+          "0002-proton-identify-experimental-build.patch"
+        ],
+        "all": [
+          "0001-proton-Use-physical-core-topology-for-DXVK-compiler-.patch",
+          "0002-proton-identify-experimental-build.patch"
+        ]
+      }
+    },
+    {
       "component": "scheduler/scx-cake",
       "version": "v1.4.3",
       "path": "scheduler/scx-cake/v1.4.3",
@@ -216,8 +320,20 @@
           "0004-win32u-Deliver-raw-mouse-input-in-process-when-the-f.patch",
           "0005-winepipewire.drv-Pace-render-streams-by-the-graph.patch",
           "0006-sfnt2fon-Read-the-font-file-before-passing-it-to-Fre.patch",
-          "0007-faudio-Use-a-short-device-period-for-shared-streams.patch",
-          "0008-configure-identify-experimental-build.patch"
+          "0007-winepipewire.drv-Detect-per-device-audio-periods-fro.patch",
+          "0008-mmdevapi-Use-double-buffered-shared-period-floor-for.patch",
+          "0009-faudio-Use-a-short-device-period-for-shared-streams.patch",
+          "0010-winewayland-Defer-xdg_toplevel_set_minimized-across-.patch",
+          "0011-winewayland-Cache-activation-token-across-steady-inp.patch",
+          "0012-ntdll-Use-clock_nanosleep-and-low-timer-slack-for-ti.patch",
+          "0013-ntdll-Strip-gameoverlayrenderer.so-when-spawning-win.patch",
+          "0014-ntdll-Poll-steady-state-sockets-in-process-for-selec.patch",
+          "0015-winewayland-win32u-server-Skip-no-op-legacy-mouse-IP.patch",
+          "0016-win32u-Eliminate-queue-mask-ping-pong-zero-timeout-M.patch",
+          "0017-win32u-winewayland-Fix-clip_fullscreen_window-thread.patch",
+          "0018-server-Guard-internal-get_hardware_message-and-cache.patch",
+          "0019-win32u-server-Optimize-keyboard-and-click-hot-paths-.patch",
+          "0020-configure-identify-experimental-build.patch"
         ],
         "all": [
           "0001-server-Regenerate-protocol-files.patch",
@@ -226,8 +342,20 @@
           "0004-win32u-Deliver-raw-mouse-input-in-process-when-the-f.patch",
           "0005-winepipewire.drv-Pace-render-streams-by-the-graph.patch",
           "0006-sfnt2fon-Read-the-font-file-before-passing-it-to-Fre.patch",
-          "0007-faudio-Use-a-short-device-period-for-shared-streams.patch",
-          "0008-configure-identify-experimental-build.patch"
+          "0007-winepipewire.drv-Detect-per-device-audio-periods-fro.patch",
+          "0008-mmdevapi-Use-double-buffered-shared-period-floor-for.patch",
+          "0009-faudio-Use-a-short-device-period-for-shared-streams.patch",
+          "0010-winewayland-Defer-xdg_toplevel_set_minimized-across-.patch",
+          "0011-winewayland-Cache-activation-token-across-steady-inp.patch",
+          "0012-ntdll-Use-clock_nanosleep-and-low-timer-slack-for-ti.patch",
+          "0013-ntdll-Strip-gameoverlayrenderer.so-when-spawning-win.patch",
+          "0014-ntdll-Poll-steady-state-sockets-in-process-for-selec.patch",
+          "0015-winewayland-win32u-server-Skip-no-op-legacy-mouse-IP.patch",
+          "0016-win32u-Eliminate-queue-mask-ping-pong-zero-timeout-M.patch",
+          "0017-win32u-winewayland-Fix-clip_fullscreen_window-thread.patch",
+          "0018-server-Guard-internal-get_hardware_message-and-cache.patch",
+          "0019-win32u-server-Optimize-keyboard-and-click-hot-paths-.patch",
+          "0020-configure-identify-experimental-build.patch"
         ]
       }
     }

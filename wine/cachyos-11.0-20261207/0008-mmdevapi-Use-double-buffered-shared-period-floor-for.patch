@@ -1,0 +1,51 @@
+Subject: [PATCH] mmdevapi: Use double-buffered shared period floor for event-driven IAudioClient3 render
+
+With graph-paced render wakeups in winepipewire.drv, event-driven shared
+render streams opened via IAudioClient3::InitializeSharedAudioStream()
+no longer suffer a random 0-1 period timer phase offset against the audio
+graph. Size their minimum ring buffer to 2 periods (one draining, one
+being mixed) instead of 3, cutting one full period of audio queue delay.
+
+Legacy IAudioClient::Initialize() and capture streams keep the 3-period
+floor. WINE_AUDIO_SHARED_PERIODS=2..8 overrides the multiplier for testing.
+---
+ dlls/mmdevapi/client.c | 22 ++++++++++++++++++++--
+ 1 file changed, 20 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/mmdevapi/client.c b/dlls/mmdevapi/client.c
+index 3a89e89..8470b36 100644
+--- a/dlls/mmdevapi/client.c
++++ b/dlls/mmdevapi/client.c
+@@ -145,12 +145,30 @@ static HRESULT adjust_timing(struct audio_client *client, const BOOLEAN force_de
+     TRACE("Device periods: %lu default and %lu minimum\n", (ULONG)def_period, (ULONG)min_period);
+ 
+     if (mode == AUDCLNT_SHAREMODE_SHARED) {
++        unsigned int min_periods = 3;
++
+         if (*period == 0 || force_def_period)
+             *period = def_period;
+         else if (*period < min_period)
+             return AUDCLNT_E_INVALID_DEVICE_PERIOD;
+-        if (*duration < 3 * *period)
+-            *duration = 3 * *period;
++
++        /* Event-driven shared render streams initialized via IAudioClient3
++         * (duration == 0, !force_def_period) are paced directly by the PipeWire
++         * graph callback, so double buffering (2 periods) avoids a full extra
++         * period of queue delay without phase-drift underruns. */
++        if (!force_def_period && *duration == 0 && client->dataflow == eRender &&
++            (flags & AUDCLNT_STREAMFLAGS_EVENTCALLBACK)) {
++            const char *env = getenv("WINE_AUDIO_SHARED_PERIODS");
++            min_periods = 2;
++            if (env && *env) {
++                unsigned long v = strtoul(env, NULL, 10);
++                if (v >= 2 && v <= 8)
++                    min_periods = (unsigned int)v;
++            }
++        }
++
++        if (*duration < (REFERENCE_TIME)min_periods * *period)
++            *duration = (REFERENCE_TIME)min_periods * *period;
+     } else {
+         const WAVEFORMATEXTENSIBLE *fmtex = (WAVEFORMATEXTENSIBLE *)fmt;
+         if (fmtex->Format.wFormatTag == WAVE_FORMAT_EXTENSIBLE &&

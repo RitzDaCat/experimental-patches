@@ -1,0 +1,1212 @@
+From 74eebb540989d189184f2e7982d46155ad9cbbf2 Mon Sep 17 00:00:00 2001
+From: Antigravity <local@invalid>
+Date: Fri, 11 Dec 2026 00:58:51 -0600
+Subject: [PATCH] input: zero-alloc 8 kHz libinput/Wayland fast path, lazy
+ IdleDetector, and cursor test cache
+
+Eliminate per-event timer resets, heap allocations, redundant syscalls, pointer-lock hit-testing, and redundant atomic TEST_ONLY ioctls on the 8 kHz input and hardware cursor hot paths:
+- IdleDetector: record steady_clock timestamp in activity() and re-arm lazily in timerEvent() instead of stop/start on every input packet.
+- LibInput::Context: gate libinput debug log priority and skip vsnprintf when KWIN_LIBINPUT debug/info logging is disabled.
+- LibInput::Connection & LibinputBackend: call dispatch() once before draining events, replace per-batch std::deque with pre-reserved reusable std::vector (preserving re-entrancy safety and device-checked motion coalescing), and wake the main thread via eventfd instead of cross-thread Qt::QueuedConnection QMetaCallEvent allocations.
+- Wayland pointer/relative-pointer/keyboard: iterate resourceMap().equal_range() directly instead of heap-allocating QList via values().
+- PointerInputRedirection / ScreenEdgeInputFilter / KeyboardInputRedirection: skip stacking-order update() and screen-edge checks while pointer-locked, and reuse modifiersRelevantForGlobalShortcuts().
+- DrmPipeline::presentAsync: under DirectScanoutFirst, skip synchronous CommitMode::Test for steady-state in-bounds hardware cursor moves matching the already-validated pipeline state and cursor framebuffer ID, keeping m_validatedPresentState synchronized and failing closed on any FB/size/bounds/epoch/policy change.
+---
+ autotests/drm/mockDrmTest.cpp             | 144 ++++++++++++++++++++++
+ src/backends/drm/drm_pipeline.cpp         | 136 ++++++++++++++++++--
+ src/backends/drm/drm_pipeline.h           |   3 +
+ src/backends/libinput/connection.cpp      | 107 ++++++++++++----
+ src/backends/libinput/connection.h        |  13 +-
+ src/backends/libinput/context.cpp         |  13 +-
+ src/backends/libinput/libinputbackend.cpp |  16 ++-
+ src/backends/libinput/libinputbackend.h   |   4 +
+ src/idledetector.cpp                      |  16 ++-
+ src/idledetector.h                        |   2 +
+ src/input.cpp                             |   3 +
+ src/keyboard_input.cpp                    |   2 +-
+ src/pointer_input.cpp                     |   4 +-
+ src/pointer_input.h                       |   5 +
+ src/wayland/keyboard.cpp                  |  48 +++++---
+ src/wayland/pointer.cpp                   |  56 +++++----
+ src/wayland/relativepointer_v1.cpp        |  19 +--
+ 17 files changed, 498 insertions(+), 93 deletions(-)
+
+diff --git a/autotests/drm/mockDrmTest.cpp b/autotests/drm/mockDrmTest.cpp
+index 00bf70e..42cf8f4 100644
+--- a/autotests/drm/mockDrmTest.cpp
++++ b/autotests/drm/mockDrmTest.cpp
+@@ -108,6 +108,7 @@ private Q_SLOTS:
+     void testMultiMonitorDedicatedOverlayAssignment();
+     void testSteadyStatePresentCacheAndSourceRectEpsilon();
+     void testSteadyStateDeltaCommit();
++    void testAsyncCursorMoveSkipsRedundantAtomicTest();
+     void testExplicitSignaledAcquireFenceSkipsExport();
+     void testNvidiaInFenceCommitAndFallback();
+     void testImmediateBatchRenderLoopDispatch();
+@@ -1736,6 +1737,149 @@ void DrmTest::testSteadyStateDeltaCommit()
+     verifyCleanup(mockGpu.get());
+ }
+ 
++void DrmTest::testAsyncCursorMoveSkipsRedundantAtomicTest()
++{
++    const auto mockGpu = findPrimaryDevice(1);
++    QVERIFY(mockGpu);
++    mockGpu->deviceCaps[MOCKDRM_DEVICE_CAP_ATOMIC] = 1;
++    mockGpu->connectors.push_back(std::make_shared<MockConnector>(mockGpu.get()));
++    mockGpu->planes.push_back(std::make_shared<MockPlane>(mockGpu.get(), PlaneType::Cursor, 0));
++
++    const auto session = Session::create(Session::Type::Noop);
++    const auto backend = std::make_unique<DrmBackend>(session.get());
++    TestDrmRenderBackend testRenderBackend;
++    backend->setRenderBackend(&testRenderBackend);
++    auto gpu = std::make_unique<DrmGpu>(backend.get(), mockGpu->fd, DrmDevice::open(mockGpu->devNode));
++    gpu->createLayers();
++
++    LatencyExperiment::ensureLoaded();
++    const bool previousDirectScanoutFirst = LatencyExperiment::directScanoutFirst();
++    const auto restorePolicy = qScopeGuard([previousDirectScanoutFirst]() {
++        LatencyExperiment::policy.directScanoutFirst.store(previousDirectScanoutFirst, std::memory_order_relaxed);
++    });
++    LatencyExperiment::policy.directScanoutFirst.store(true, std::memory_order_relaxed);
++
++    QVERIFY(gpu->updateOutputs());
++    QCOMPARE(gpu->drmOutputs().size(), 1);
++    DrmOutput *const output = gpu->drmOutputs().front();
++    output->renderLoop()->inhibit();
++    DrmPipeline *const pipeline = output->pipeline();
++    pipeline->setEnable(true);
++    pipeline->setActive(true);
++    QVERIFY(gpu->testPendingConfiguration().has_value());
++    pipeline->applyPendingChanges();
++    DrmPlane *const primaryPlane = pipeline->crtc()->primaryPlane();
++    QVERIFY(primaryPlane);
++    DrmPlane *cursorPlane = nullptr;
++    for (DrmPipelineLayer *layer : pipeline->layers()) {
++        if (layer->plane() && layer->plane()->type.enumValue() == DrmPlane::TypeIndex::Cursor) {
++            cursorPlane = layer->plane();
++            break;
++        }
++    }
++    QVERIFY(cursorPlane);
++
++    TestDrmLayer primaryLayer(primaryPlane);
++    TestDrmLayer cursorLayer(cursorPlane);
++    pipeline->setLayers({&primaryLayer, &cursorLayer});
++    pipeline->setCrtcColorPipeline(ColorPipeline{});
++    pipeline->setPresentationMode(PresentationMode::AdaptiveSync);
++
++    auto makeFb = [&](int w, int h, uint32_t fmt, OwnedFakeBuffer &owner) -> std::shared_ptr<DrmFramebuffer> {
++        owner.reset(new FakeDmabufBuffer(w, h, fmt, DRM_FORMAT_MOD_LINEAR, w * 4));
++        uint32_t fbId = 0;
++        if (drmModeAddFB2(mockGpu->fd, w, h, fmt, nullptr, nullptr, nullptr, &fbId, 0) != 0) {
++            return nullptr;
++        }
++        return std::make_shared<DrmFramebuffer>(std::make_shared<DrmFramebufferData>(gpu.get(), fbId, owner.get()), owner.get(), FileDescriptor{}, /*alreadyReadable=*/true);
++    };
++
++    OwnedFakeBuffer primaryOwner, cursorOwner1, cursorOwner2;
++    auto primaryFb = makeFb(1920, 1080, DRM_FORMAT_XRGB8888, primaryOwner);
++    auto cursorFb1 = makeFb(64, 64, DRM_FORMAT_ARGB8888, cursorOwner1);
++    auto cursorFb2 = makeFb(64, 64, DRM_FORMAT_ARGB8888, cursorOwner2);
++    QVERIFY(primaryFb && cursorFb1 && cursorFb2);
++
++    primaryLayer.setEnabled(true);
++    primaryLayer.setSourceRect(RectF(0, 0, 1920, 1080));
++    primaryLayer.setTargetRect(Rect(0, 0, 1920, 1080));
++    primaryLayer.setOffloadTransform(OutputTransform::Normal);
++    primaryLayer.setColor(ColorDescription::sRGB, RenderingIntent::Perceptual, ColorPipeline{});
++    primaryLayer.setCurrentBuffer(primaryFb);
++
++    cursorLayer.setEnabled(true);
++    cursorLayer.setSourceRect(RectF(0, 0, 64, 64));
++    cursorLayer.setTargetRect(Rect(100, 100, 64, 64));
++    cursorLayer.setOffloadTransform(OutputTransform::Normal);
++    cursorLayer.setColor(ColorDescription::sRGB, RenderingIntent::Perceptual, ColorPipeline{});
++    cursorLayer.setCurrentBuffer(cursorFb1);
++    pipeline->applyPendingChanges();
++
++    QVERIFY(DrmPipeline::commitPipelines({pipeline}, gpu.get(), DrmPipeline::CommitMode::CommitModeset).has_value());
++
++    auto asyncMoveAndFlip = [&](const Rect &rect, uint64_t expectedCommits) {
++        cursorLayer.setTargetRect(rect);
++        QVERIFY(pipeline->presentAsync(&cursorLayer, std::nullopt).has_value());
++        QTRY_COMPARE_WITH_TIMEOUT(mockGpu->atomicCommitCount.load(std::memory_order_acquire), expectedCommits, 2000);
++        DrmCommit *const committed = DrmCommit::take(mockGpu->lastCommitUserData.load(std::memory_order_relaxed));
++        QVERIFY(committed != nullptr);
++        committed->pageFlipped(std::chrono::steady_clock::now().time_since_epoch());
++    };
++
++    const uint64_t tests0 = mockGpu->atomicTestCount.load();
++    const uint64_t commits0 = mockGpu->atomicCommitCount.load(std::memory_order_acquire);
++
++    // 1. Cold cache: runs TEST_ONLY once and caches validated state + cursor FB id
++    asyncMoveAndFlip(Rect(120, 140, 64, 64), commits0 + 1);
++    QCOMPARE(mockGpu->atomicTestCount.load(), tests0 + 1);
++
++    // 2. Steady-state in-bounds cursor move (same FB, same size): skips TEST_ONLY!
++    asyncMoveAndFlip(Rect(240, 320, 64, 64), commits0 + 2);
++    QCOMPARE(mockGpu->atomicTestCount.load(), tests0 + 1);
++
++    // 3. Subsequent primary testPresent() ALSO hits cache because cursor targetRect stayed synchronized
++    QVERIFY(pipeline->testPresent(nullptr).has_value());
++    QCOMPARE(mockGpu->atomicTestCount.load(), tests0 + 1);
++
++    // 4. Partially off-screen cursor move: conservatively runs TEST_ONLY
++    asyncMoveAndFlip(Rect(-16, 100, 64, 64), commits0 + 3);
++    QCOMPARE(mockGpu->atomicTestCount.load(), tests0 + 2);
++
++    // 5. Back in-bounds with same FB: cache hit again
++    asyncMoveAndFlip(Rect(300, 200, 64, 64), commits0 + 4);
++    QCOMPARE(mockGpu->atomicTestCount.load(), tests0 + 2);
++
++    // 6. Cursor FB changes (e.g. cursor shape change): conservatively runs TEST_ONLY
++    cursorLayer.setCurrentBuffer(cursorFb2);
++    asyncMoveAndFlip(Rect(310, 210, 64, 64), commits0 + 5);
++    QCOMPARE(mockGpu->atomicTestCount.load(), tests0 + 3);
++
++    // 7. In-bounds move with new validated cursor FB: cache hit
++    asyncMoveAndFlip(Rect(350, 250, 64, 64), commits0 + 6);
++    QCOMPARE(mockGpu->atomicTestCount.load(), tests0 + 3);
++
++    // 8. Modeset epoch bumps: forces TEST_ONLY
++    gpu->bumpModesetEpoch();
++    asyncMoveAndFlip(Rect(360, 260, 64, 64), commits0 + 7);
++    QCOMPARE(mockGpu->atomicTestCount.load(), tests0 + 4);
++
++    // 9. DirectScanoutFirst=false: fails closed to stock TEST_ONLY
++    LatencyExperiment::policy.directScanoutFirst.store(false, std::memory_order_relaxed);
++    asyncMoveAndFlip(Rect(380, 280, 64, 64), commits0 + 8);
++    QCOMPARE(mockGpu->atomicTestCount.load(), tests0 + 5);
++
++    primaryLayer.releaseBuffers();
++    cursorLayer.releaseBuffers();
++    primaryFb.reset();
++    cursorFb1.reset();
++    cursorFb2.reset();
++    pipeline->setLayers({});
++    pipeline->applyPendingChanges();
++    gpu->releaseBuffers();
++    gpu.reset();
++    verifyCleanup(mockGpu.get());
++}
++
+ void DrmTest::testExplicitSignaledAcquireFenceSkipsExport()
+ {
+     const auto mockGpu = findPrimaryDevice(1);
+diff --git a/src/backends/drm/drm_pipeline.cpp b/src/backends/drm/drm_pipeline.cpp
+index 12c994d..0f28f7e 100644
+--- a/src/backends/drm/drm_pipeline.cpp
++++ b/src/backends/drm/drm_pipeline.cpp
+@@ -86,6 +86,7 @@ std::expected<void, OutputError> DrmPipeline::testPresent(const std::shared_ptr<
+     }
+     if (!directScanoutFirst) {
+         m_validatedPresentState.reset();
++        m_validatedAsyncCursorFbId = 0;
+     }
+ 
+     const bool tearingCommit = tearsWithOtherPlanes() && isTearingPending() && !needsModeset() && !m_pending.needsModesetProperties && !isCrtcColorChanged() && !isPrimaryColorChanged();
+@@ -100,6 +101,7 @@ std::expected<void, OutputError> DrmPipeline::testPresent(const std::shared_ptr<
+         if (!ret) {
+             m_testedFullState.reset();
+             m_validatedPresentState.reset();
++            m_validatedAsyncCursorFbId = 0;
+             return ret;
+         }
+         if (!tearingCommit) {
+@@ -108,8 +110,10 @@ std::expected<void, OutputError> DrmPipeline::testPresent(const std::shared_ptr<
+                 m_validatedPresentState = validatedState;
+                 m_validatedFailedEpoch = failedEpoch;
+                 m_validatedModesetEpoch = modesetEpoch;
++                m_validatedAsyncCursorFbId = validatedCursorFbId();
+             } else {
+                 m_validatedPresentState.reset();
++                m_validatedAsyncCursorFbId = 0;
+             }
+             return ret;
+         }
+@@ -123,6 +127,7 @@ std::expected<void, OutputError> DrmPipeline::testPresent(const std::shared_ptr<
+     if (!ret) {
+         m_testedFullState.reset();
+         m_validatedPresentState.reset();
++        m_validatedAsyncCursorFbId = 0;
+         return ret;
+     }
+     for (DrmPipelineLayer *layer : m_pending.layers) {
+@@ -131,6 +136,7 @@ std::expected<void, OutputError> DrmPipeline::testPresent(const std::shared_ptr<
+             if (!ret) {
+                 m_testedFullState.reset();
+                 m_validatedPresentState.reset();
++                m_validatedAsyncCursorFbId = 0;
+                 return ret;
+             }
+         }
+@@ -139,12 +145,15 @@ std::expected<void, OutputError> DrmPipeline::testPresent(const std::shared_ptr<
+     if (!ret) {
+         m_testedFullState.reset();
+         m_validatedPresentState.reset();
++        m_validatedAsyncCursorFbId = 0;
+     } else if (validatedState) {
+         m_validatedPresentState = validatedState;
+         m_validatedFailedEpoch = failedEpoch;
+         m_validatedModesetEpoch = modesetEpoch;
++        m_validatedAsyncCursorFbId = validatedCursorFbId();
+     } else {
+         m_validatedPresentState.reset();
++        m_validatedAsyncCursorFbId = 0;
+     }
+     return ret;
+ }
+@@ -198,6 +207,75 @@ std::optional<DrmPipeline::TestedFullState> DrmPipeline::currentFullState(bool m
+     return state;
+ }
+ 
++uint32_t DrmPipeline::validatedCursorFbId() const
++{
++    for (DrmPipelineLayer *layer : m_pending.layers) {
++        if (layer->plane() && layer->plane()->type.enumValue() == DrmPlane::TypeIndex::Cursor && layer->isEnabled()) {
++            if (const auto fb = layer->currentBuffer()) {
++                return fb->framebufferId();
++            }
++        }
++    }
++    return 0;
++}
++
++bool DrmPipeline::canSkipAsyncCursorTest(DrmPipelineLayer *drmLayer, uint64_t failedEpoch, uint64_t modesetEpoch, const TestedFullState &candidate) const
++{
++    if (!LatencyExperiment::directScanoutFirst()
++        || !activePending()
++        || needsModeset()
++        || m_pending.needsModesetProperties
++        || isCrtcColorChanged()
++        || isPrimaryColorChanged()
++        || !m_validatedPresentState.has_value()
++        || m_validatedFailedEpoch != failedEpoch
++        || m_validatedModesetEpoch != modesetEpoch
++        || !drmLayer->plane()
++        || drmLayer->plane()->type.enumValue() != DrmPlane::TypeIndex::Cursor
++        || !drmLayer->isEnabled()) {
++        return false;
++    }
++    const auto fb = drmLayer->currentBuffer();
++    if (!fb || m_validatedAsyncCursorFbId == 0 || fb->framebufferId() != m_validatedAsyncCursorFbId) {
++        return false;
++    }
++    const TestedFullState &validated = *m_validatedPresentState;
++    if (candidate.crtc != validated.crtc
++        || candidate.mode != validated.mode
++        || candidate.presentationMode != validated.presentationMode
++        || candidate.contentType != validated.contentType
++        || candidate.crtcColorPipelineId != validated.crtcColorPipelineId
++        || candidate.layers.size() != validated.layers.size()) {
++        return false;
++    }
++    const Rect modeBounds(QPoint(0, 0), m_pending.mode->size());
++    bool matchedCursor = false;
++    for (qsizetype i = 0; i < candidate.layers.size(); ++i) {
++        const TestedLayerState &candLayer = candidate.layers[i];
++        const TestedLayerState &valLayer = validated.layers[i];
++        if (candLayer.plane == drmLayer->plane()) {
++            if (valLayer.plane != drmLayer->plane()
++                || !candLayer.enabled
++                || !valLayer.enabled
++                || candLayer.type != valLayer.type
++                || candLayer.plane->type.enumValue() != DrmPlane::TypeIndex::Cursor
++                || candLayer.targetRect.size() != valLayer.targetRect.size()
++                || !modeBounds.contains(candLayer.targetRect)) {
++                return false;
++            }
++            TestedLayerState normalized = candLayer;
++            normalized.targetRect = valLayer.targetRect;
++            if (normalized != valLayer) {
++                return false;
++            }
++            matchedCursor = true;
++        } else if (candLayer != valLayer) {
++            return false;
++        }
++    }
++    return matchedCursor;
++}
++
+ DrmPipeline::CommittedLayerDeltaState DrmPipeline::buildLayerDeltaState(DrmPipelineLayer *layer)
+ {
+     CommittedLayerDeltaState entry;
+@@ -364,6 +442,7 @@ std::expected<void, OutputError> DrmPipeline::present(const QList<OutputLayer *>
+         if (!ret) {
+             m_testedFullState.reset();
+             m_validatedPresentState.reset();
++            m_validatedAsyncCursorFbId = 0;
+             m_committedDeltaState.reset();
+             return ret;
+         }
+@@ -384,6 +463,7 @@ std::expected<void, OutputError> DrmPipeline::present(const QList<OutputLayer *>
+             if (!ret) {
+                 m_testedFullState.reset();
+                 m_validatedPresentState.reset();
++                m_validatedAsyncCursorFbId = 0;
+                 m_committedDeltaState.reset();
+                 return ret;
+             }
+@@ -401,6 +481,7 @@ std::expected<void, OutputError> DrmPipeline::present(const QList<OutputLayer *>
+             if (!ret) {
+                 m_testedFullState.reset();
+                 m_validatedPresentState.reset();
++                m_validatedAsyncCursorFbId = 0;
+                 m_committedDeltaState.reset();
+                 return ret;
+             }
+@@ -410,6 +491,7 @@ std::expected<void, OutputError> DrmPipeline::present(const QList<OutputLayer *>
+             if (!ret) {
+                 m_testedFullState.reset();
+                 m_validatedPresentState.reset();
++                m_validatedAsyncCursorFbId = 0;
+                 m_committedDeltaState.reset();
+                 return ret;
+             }
+@@ -516,6 +598,7 @@ std::expected<void, OutputError> DrmPipeline::commitPipelinesAtomic(const QList<
+             pipeline->m_next.needsModesetProperties = pipeline->m_pending.needsModesetProperties = false;
+             pipeline->m_testedFullState.reset();
+             pipeline->m_validatedPresentState.reset();
++            pipeline->m_validatedAsyncCursorFbId = 0;
+             pipeline->m_committedDeltaState.reset();
+             if (pipeline->activePending()) {
+                 pipeline->m_presentedCrtcColorCrtc = pipeline->m_pending.crtc;
+@@ -912,21 +995,57 @@ std::expected<void, OutputError> DrmPipeline::presentAsync(OutputLayer *layer, s
+     }
+     const auto drmLayer = static_cast<DrmPipelineLayer *>(layer);
+     if (drmLayer->plane()) {
+-        // test the full state, to take pending commits into account
+-        auto err = DrmPipeline::commitPipelinesAtomic({this}, gpu(), CommitMode::Test, nullptr, {});
+-        if (!err.has_value()) {
+-            m_testedFullState.reset();
+-            m_validatedPresentState.reset();
+-            m_committedDeltaState.reset();
+-            return err;
++        const bool directScanoutFirst = LatencyExperiment::directScanoutFirst();
++        const uint64_t failedEpoch = m_commitThread ? m_commitThread->failedCommitEpoch() : 0;
++        const uint64_t modesetEpoch = gpu()->modesetEpoch();
++        const auto candidateState = (directScanoutFirst && activePending() && !needsModeset() && !m_pending.needsModesetProperties)
++            ? currentFullState(/*matchNonPrimaryByFormat=*/true)
++            : std::nullopt;
++        const bool skipTest = candidateState.has_value()
++            && canSkipAsyncCursorTest(drmLayer, failedEpoch, modesetEpoch, *candidateState);
++        if (!skipTest) {
++            // test the full state, to take pending commits into account
++            auto err = DrmPipeline::commitPipelinesAtomic({this}, gpu(), CommitMode::Test, nullptr, {});
++            if (!err.has_value()) {
++                m_testedFullState.reset();
++                m_validatedPresentState.reset();
++                m_validatedAsyncCursorFbId = 0;
++                m_committedDeltaState.reset();
++                return err;
++            }
++            if (candidateState && !isCrtcColorChanged() && !isPrimaryColorChanged()) {
++                m_validatedPresentState = candidateState;
++                m_validatedFailedEpoch = failedEpoch;
++                m_validatedModesetEpoch = modesetEpoch;
++                m_validatedAsyncCursorFbId = validatedCursorFbId();
++            } else if (!directScanoutFirst) {
++                m_validatedPresentState.reset();
++                m_validatedAsyncCursorFbId = 0;
++            }
++        } else {
++            for (auto &entry : m_validatedPresentState->layers) {
++                if (entry.plane == drmLayer->plane()) {
++                    entry.targetRect = drmLayer->targetRect();
++                    break;
++                }
++            }
++            if (m_testedFullState) {
++                for (auto &entry : m_testedFullState->layers) {
++                    if (entry.plane == drmLayer->plane()) {
++                        entry.targetRect = drmLayer->targetRect();
++                        break;
++                    }
++                }
++            }
+         }
+         // only give the actual state update to the commit thread, so that it can potentially reorder the commits
+         auto partialUpdate = std::make_unique<DrmAtomicCommit>(gpu(), this);
+         partialUpdate->requestPageflipEvent(m_pending.crtc->id());
+-        err = prepareAtomicPlane(partialUpdate.get(), drmLayer->plane(), drmLayer, nullptr);
++        auto err = prepareAtomicPlane(partialUpdate.get(), drmLayer->plane(), drmLayer, nullptr);
+         if (!err.has_value()) {
+             m_testedFullState.reset();
+             m_validatedPresentState.reset();
++            m_validatedAsyncCursorFbId = 0;
+             m_committedDeltaState.reset();
+             return err;
+         }
+@@ -1007,6 +1126,7 @@ void DrmPipeline::revertPendingChanges()
+     m_pending = m_next;
+     m_testedFullState.reset();
+     m_validatedPresentState.reset();
++    m_validatedAsyncCursorFbId = 0;
+     m_committedDeltaState.reset();
+ }
+ 
+diff --git a/src/backends/drm/drm_pipeline.h b/src/backends/drm/drm_pipeline.h
+index a92a615..7e00e21 100644
+--- a/src/backends/drm/drm_pipeline.h
++++ b/src/backends/drm/drm_pipeline.h
+@@ -191,6 +191,8 @@ private:
+     static CommittedLayerDeltaState buildLayerDeltaState(DrmPipelineLayer *layer);
+     CommittedDeltaState buildDeltaState() const;
+     std::optional<TestedFullState> currentFullState(bool matchNonPrimaryByFormat) const;
++    uint32_t validatedCursorFbId() const;
++    bool canSkipAsyncCursorTest(DrmPipelineLayer *drmLayer, uint64_t failedEpoch, uint64_t modesetEpoch, const TestedFullState &candidate) const;
+ 
+     // atomic modesetting only
+     std::expected<void, OutputError> prepareAtomicCommit(DrmAtomicCommit *commit, CommitMode mode, const std::shared_ptr<OutputFrame> &frame);
+@@ -217,6 +219,7 @@ private:
+     std::optional<TestedFullState> m_validatedPresentState;
+     uint64_t m_validatedFailedEpoch = 0;
+     uint64_t m_validatedModesetEpoch = 0;
++    uint32_t m_validatedAsyncCursorFbId = 0;
+     std::optional<CommittedDeltaState> m_committedDeltaState;
+     uint64_t m_committedDeltaFailedEpoch = 0;
+     uint64_t m_committedDeltaModesetEpoch = 0;
+diff --git a/src/backends/libinput/connection.cpp b/src/backends/libinput/connection.cpp
+index 3a59131..550177e 100644
+--- a/src/backends/libinput/connection.cpp
++++ b/src/backends/libinput/connection.cpp
+@@ -32,12 +32,15 @@
+ 
+ #include <QDBusConnection>
+ #include <QMutexLocker>
++#include <QScopeGuard>
+ #include <QSocketNotifier>
+ 
+ #include <algorithm>
+ #include <cmath>
+ #include <libinput.h>
+ #include <ranges>
++#include <sys/eventfd.h>
++#include <unistd.h>
+ 
+ namespace KWin
+ {
+@@ -196,6 +199,7 @@ Connection *Connection::create(Session *session)
+ 
+ Connection::Connection(std::unique_ptr<Context> &&input)
+     : m_notifier(nullptr)
++    , m_wakeFd(eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC))
+     , m_connectionAdaptor(std::make_unique<ConnectionAdaptor>(this))
+     , m_input(std::move(input))
+     , m_inputTelemetryEnabled(inputTelemetryEnabled())
+@@ -203,6 +207,9 @@ Connection::Connection(std::unique_ptr<Context> &&input)
+     , m_inputTelemetryInterval(inputTelemetryInterval())
+ {
+     Q_ASSERT(m_input);
++    m_eventQueue.reserve(64);
++    m_producerBatch.reserve(64);
++    m_consumerQueue.reserve(64);
+     if (m_inputTelemetryEnabled) {
+         m_inputTelemetryWindowStart = std::chrono::steady_clock::now().time_since_epoch();
+     }
+@@ -214,10 +221,36 @@ Connection::Connection(std::unique_ptr<Context> &&input)
+ Connection::~Connection()
+ {
+     m_eventQueue.clear();
++    m_producerBatch.clear();
++    m_consumerQueue.clear();
++    if (m_wakeFd >= 0) {
++        close(m_wakeFd);
++        m_wakeFd = -1;
++    }
+     qDeleteAll(m_devices);
+     qDeleteAll(m_tools);
+ }
+ 
++void Connection::notifyWakeFd()
++{
++    if (m_wakeFd < 0) {
++        return;
++    }
++    const uint64_t one = 1;
++    while (write(m_wakeFd, &one, sizeof(one)) == -1 && errno == EINTR) {
++    }
++}
++
++void Connection::drainWakeFd()
++{
++    if (m_wakeFd < 0) {
++        return;
++    }
++    uint64_t value = 0;
++    while (read(m_wakeFd, &value, sizeof(value)) == -1 && errno == EINTR) {
++    }
++}
++
+ void Connection::setup()
+ {
+     // NOTE We need the initial device list for the startup of other parts of KWin,
+@@ -273,17 +306,15 @@ void Connection::handleEvent()
+         m_inputTelemetryProducerSampleCountdown = m_inputTelemetrySampleDivisor;
+     }
+ 
+-    // Drain evdev/libinput into a local batch without holding m_mutex so the
+-    // main thread never stalls on kernel read() syscalls and vice versa.
+-    std::deque<std::unique_ptr<Event>> localBatch;
++    // Drain evdev/libinput into a reusable local batch without holding m_mutex
++    // so the main thread never stalls on kernel read() syscalls and vice versa.
++    // Call dispatch() once up front rather than once per popped event so a burst
++    // of N packets incurs 1 epoll_wait instead of N+1.
++    m_producerBatch.clear();
+     uint64_t localQueuedSamples = 0;
+     uint64_t localMotionsQueued = 0;
+-    do {
+-        m_input->dispatch();
+-        std::unique_ptr<Event> event = m_input->event();
+-        if (!event) {
+-            break;
+-        }
++    m_input->dispatch();
++    while (std::unique_ptr<Event> event = m_input->event()) {
+         if (m_inputTelemetryEnabled) {
+             const bool periodicSample = --m_inputTelemetryEventSampleCountdown == 0;
+             if (periodicSample) {
+@@ -297,23 +328,24 @@ void Connection::handleEvent()
+                 localMotionsQueued++;
+             }
+         }
+-        localBatch.push_back(std::move(event));
+-    } while (true);
++        m_producerBatch.push_back(std::move(event));
++    }
+ 
+-    const uint64_t eventsQueued = localBatch.size();
++    const uint64_t eventsQueued = m_producerBatch.size();
+     bool emitEventsRead = false;
+     {
+         const auto waitStart = sampleProducerTiming ? std::chrono::steady_clock::now().time_since_epoch() : std::chrono::nanoseconds::zero();
+         QMutexLocker locker(&m_mutex);
+         const auto lockAcquired = sampleProducerTiming ? std::chrono::steady_clock::now().time_since_epoch() : std::chrono::nanoseconds::zero();
+         const bool wasEmpty = m_eventQueue.empty();
+-        if (!localBatch.empty()) {
++        if (!m_producerBatch.empty()) {
+             if (wasEmpty) {
+-                m_eventQueue.swap(localBatch);
++                m_eventQueue.swap(m_producerBatch);
+             } else {
+-                for (auto &event : localBatch) {
++                for (auto &event : m_producerBatch) {
+                     m_eventQueue.push_back(std::move(event));
+                 }
++                m_producerBatch.clear();
+             }
+             emitEventsRead = wasEmpty;
+         }
+@@ -331,7 +363,11 @@ void Connection::handleEvent()
+         }
+     }
+     if (emitEventsRead) {
+-        Q_EMIT eventsRead();
++        if (m_wakeFd >= 0) {
++            notifyWakeFd();
++        } else {
++            Q_EMIT eventsRead();
++        }
+     }
+ }
+ 
+@@ -410,23 +446,37 @@ TabletTool *Connection::getOrCreateTool(libinput_tablet_tool *handle)
+ 
+ void Connection::processEvents()
+ {
++    // Drain the eventfd BEFORE locking m_mutex so any empty->non-empty push
++    // after our swap writes a fresh wakeup strictly after this read.
++    drainWakeFd();
++
+     const bool sampleConsumerTiming = m_inputTelemetryEnabled && --m_inputTelemetryConsumerSampleCountdown == 0;
+     if (sampleConsumerTiming) {
+         m_inputTelemetryConsumerSampleCountdown = m_inputTelemetrySampleDivisor;
+     }
+     const auto waitStart = sampleConsumerTiming ? std::chrono::steady_clock::now().time_since_epoch() : std::chrono::nanoseconds::zero();
+ 
+-    // Swap out the shared queue under m_mutex in O(1) and release the lock
+-    // immediately so the libinput reader thread never blocks behind Wayland or
+-    // cursor signal dispatch.
+-    std::deque<std::unique_ptr<Event>> localQueue;
++    // Swap out the shared queue under m_mutex in O(1) using a reusable buffer
++    // (while staying re-entrancy safe for nested event loops) and release the
++    // lock immediately so the libinput reader thread never blocks behind Wayland
++    // or cursor signal dispatch.
++    std::vector<std::unique_ptr<Event>> localQueue;
++    if (m_consumerQueue.empty()) {
++        localQueue.swap(m_consumerQueue);
++    }
++    const auto restoreConsumerQueue = qScopeGuard([this, &localQueue]() {
++        localQueue.clear();
++        if (m_consumerQueue.empty() && m_consumerQueue.capacity() < localQueue.capacity()) {
++            m_consumerQueue.swap(localQueue);
++        }
++    });
+     std::chrono::nanoseconds lockAcquired = std::chrono::nanoseconds::zero();
+     std::chrono::nanoseconds lockReleased = std::chrono::nanoseconds::zero();
+     {
+         QMutexLocker locker(&m_mutex);
+         lockAcquired = sampleConsumerTiming ? std::chrono::steady_clock::now().time_since_epoch() : std::chrono::nanoseconds::zero();
+         localQueue.swap(m_eventQueue);
+-        if (m_inputTelemetryEnabled) {
++        if (m_inputTelemetryEnabled && !localQueue.empty()) {
+             m_inputTelemetryWindow.consumerBatches++;
+             m_inputTelemetryWindow.eventsProcessed += localQueue.size();
+             m_inputTelemetryWindow.maxQueueDepth = std::max<uint64_t>(m_inputTelemetryWindow.maxQueueDepth, localQueue.size());
+@@ -444,12 +494,14 @@ void Connection::processEvents()
+             }
+         }
+     }
++    if (localQueue.empty()) {
++        return;
++    }
+ 
+     uint64_t motionsCoalesced = 0;
+     bool dispatchedClientInput = false;
+-    while (!localQueue.empty()) {
+-        std::unique_ptr<Event> event = std::move(localQueue.front());
+-        localQueue.pop_front();
++    for (std::size_t i = 0; i < localQueue.size(); ++i) {
++        std::unique_ptr<Event> event = std::move(localQueue[i]);
+         const auto eventType = event->type();
+         if (eventType != LIBINPUT_EVENT_DEVICE_ADDED && eventType != LIBINPUT_EVENT_DEVICE_REMOVED) {
+             dispatchedClientInput = true;
+@@ -547,15 +599,16 @@ void Connection::processEvents()
+             auto delta = pe->delta();
+             auto deltaNonAccel = pe->deltaUnaccelerated();
+             auto latestTime = pe->time();
+-            while (!localQueue.empty() && localQueue.front()->type() == LIBINPUT_EVENT_POINTER_MOTION) {
++            while (i + 1 < localQueue.size()
++                   && localQueue[i + 1]->type() == LIBINPUT_EVENT_POINTER_MOTION
++                   && localQueue[i + 1]->device() == pe->device()) {
+                 if (m_inputTelemetryEnabled) {
+                     motionsCoalesced++;
+                 }
+-                std::unique_ptr<PointerEvent> p{static_cast<PointerEvent *>(localQueue.front().release())};
++                std::unique_ptr<PointerEvent> p{static_cast<PointerEvent *>(localQueue[++i].release())};
+                 delta += p->delta();
+                 deltaNonAccel += p->deltaUnaccelerated();
+                 latestTime = p->time();
+-                localQueue.pop_front();
+             }
+             Q_EMIT pe->device()->pointerMotion(delta, deltaNonAccel, latestTime, pe->device());
+             Q_EMIT pe->device()->pointerFrame(pe->device());
+diff --git a/src/backends/libinput/connection.h b/src/backends/libinput/connection.h
+index ef3b1ab..9aef077 100644
+--- a/src/backends/libinput/connection.h
++++ b/src/backends/libinput/connection.h
+@@ -21,9 +21,9 @@
+ #include <array>
+ #include <chrono>
+ #include <cstdint>
+-#include <deque>
+ #include <fstream>
+ #include <optional>
++#include <vector>
+ 
+ class QSocketNotifier;
+ class QThread;
+@@ -62,6 +62,10 @@ public:
+     void updateScreens();
+     void deactivate();
+     void processEvents();
++    int wakeFd() const
++    {
++        return m_wakeFd;
++    }
+ 
+     QList<Device *> devices() const;
+     QStringList devicesSysNames() const;
+@@ -117,6 +121,8 @@ private:
+ 
+     Connection(std::unique_ptr<Context> &&input);
+     void handleEvent();
++    void notifyWakeFd();
++    void drainWakeFd();
+     void recordInputTelemetryDuration(InputTelemetryDistribution &distribution, std::chrono::nanoseconds duration);
+     void recordInputTelemetryEvent(const Event *event, std::chrono::nanoseconds drainStart);
+     void writeInputTelemetry(const InputTelemetryWindow &window, std::chrono::nanoseconds intervalEnd, std::chrono::nanoseconds intervalDuration);
+@@ -127,8 +133,11 @@ private:
+     void addDevice(libinput_device *nativeDevice);
+ 
+     std::unique_ptr<QSocketNotifier> m_notifier;
++    int m_wakeFd = -1;
+     QRecursiveMutex m_mutex;
+-    std::deque<std::unique_ptr<Event>> m_eventQueue;
++    std::vector<std::unique_ptr<Event>> m_eventQueue;
++    std::vector<std::unique_ptr<Event>> m_producerBatch;
++    std::vector<std::unique_ptr<Event>> m_consumerQueue;
+     QList<Device *> m_devices;
+     QList<TabletTool *> m_tools;
+     KSharedConfigPtr m_config;
+diff --git a/src/backends/libinput/context.cpp b/src/backends/libinput/context.cpp
+index bddd09d..b501224 100644
+--- a/src/backends/libinput/context.cpp
++++ b/src/backends/libinput/context.cpp
+@@ -29,6 +29,12 @@ namespace LibInput
+ 
+ static void libinputLogHandler(libinput *libinput, libinput_log_priority priority, const char *format, va_list args)
+ {
++    if (priority == LIBINPUT_LOG_PRIORITY_DEBUG && !KWIN_LIBINPUT().isDebugEnabled()) {
++        return;
++    }
++    if (priority == LIBINPUT_LOG_PRIORITY_INFO && !KWIN_LIBINPUT().isInfoEnabled()) {
++        return;
++    }
+     char buf[1024];
+     if (std::vsnprintf(buf, 1023, format, args) <= 0) {
+         return;
+@@ -53,8 +59,11 @@ Context::Context(Session *session, std::unique_ptr<Udev> &&udev)
+     , m_suspended(false)
+     , m_udev(std::move(udev))
+ {
+-    libinput_log_set_priority(m_libinput, LIBINPUT_LOG_PRIORITY_DEBUG);
+-    libinput_log_set_handler(m_libinput, &libinputLogHandler);
++    if (m_libinput) {
++        libinput_log_set_priority(m_libinput,
++                                  KWIN_LIBINPUT().isDebugEnabled() ? LIBINPUT_LOG_PRIORITY_DEBUG : LIBINPUT_LOG_PRIORITY_INFO);
++        libinput_log_set_handler(m_libinput, &libinputLogHandler);
++    }
+ }
+ 
+ Context::~Context()
+diff --git a/src/backends/libinput/libinputbackend.cpp b/src/backends/libinput/libinputbackend.cpp
+index 934d822..7bd9212 100644
+--- a/src/backends/libinput/libinputbackend.cpp
++++ b/src/backends/libinput/libinputbackend.cpp
+@@ -8,6 +8,8 @@
+ #include "connection.h"
+ #include "device.h"
+ 
++#include <QSocketNotifier>
++
+ namespace KWin
+ {
+ 
+@@ -20,9 +22,16 @@ LibinputBackend::LibinputBackend(Session *session, QObject *parent)
+     m_connection = LibInput::Connection::create(session);
+     m_connection->moveToThread(&m_thread);
+ 
+-    connect(m_connection, &LibInput::Connection::eventsRead, this, [this]() {
+-        m_connection->processEvents();
+-    }, Qt::QueuedConnection);
++    if (m_connection->wakeFd() >= 0) {
++        m_wakeNotifier = std::make_unique<QSocketNotifier>(m_connection->wakeFd(), QSocketNotifier::Read, this);
++        connect(m_wakeNotifier.get(), &QSocketNotifier::activated, this, [this]() {
++            m_connection->processEvents();
++        });
++    } else {
++        connect(m_connection, &LibInput::Connection::eventsRead, this, [this]() {
++            m_connection->processEvents();
++        }, Qt::QueuedConnection);
++    }
+ 
+     connect(m_connection, &LibInput::Connection::deviceAdded,
+             this, &InputBackend::deviceAdded);
+@@ -39,6 +48,7 @@ LibinputBackend::~LibinputBackend()
+         Q_EMIT deviceRemoved(device);
+     }
+ 
++    m_wakeNotifier.reset();
+     m_connection->deleteLater();
+     m_thread.quit();
+     m_thread.wait();
+diff --git a/src/backends/libinput/libinputbackend.h b/src/backends/libinput/libinputbackend.h
+index ba77d0b..29a2d23 100644
+--- a/src/backends/libinput/libinputbackend.h
++++ b/src/backends/libinput/libinputbackend.h
+@@ -9,6 +9,9 @@
+ #include "core/inputbackend.h"
+ 
+ #include <QThread>
++#include <memory>
++
++class QSocketNotifier;
+ 
+ namespace KWin
+ {
+@@ -36,6 +39,7 @@ public:
+ private:
+     QThread m_thread;
+     LibInput::Connection *m_connection = nullptr;
++    std::unique_ptr<QSocketNotifier> m_wakeNotifier;
+ };
+ 
+ } // namespace KWin
+diff --git a/src/idledetector.cpp b/src/idledetector.cpp
+index 117119a..0ef3db1 100644
+--- a/src/idledetector.cpp
++++ b/src/idledetector.cpp
+@@ -7,6 +7,8 @@
+ #include "idledetector.h"
+ #include "input.h"
+ 
++#include <algorithm>
++
+ using namespace std::chrono_literals;
+ 
+ namespace KWin
+@@ -18,6 +20,7 @@ IdleDetector::IdleDetector(std::chrono::milliseconds timeout, OperatingMode mode
+     , m_mode(mode)
+ {
+     Q_ASSERT(timeout >= 0ms);
++    m_lastActivity = std::chrono::steady_clock::now();
+     m_timer.start(timeout, this);
+ 
+     input()->addIdleDetector(this);
+@@ -33,6 +36,12 @@ IdleDetector::~IdleDetector()
+ void IdleDetector::timerEvent(QTimerEvent *event)
+ {
+     if (event->timerId() == m_timer.timerId()) {
++        const auto elapsed = std::chrono::steady_clock::now() - m_lastActivity;
++        if (elapsed < m_timeout) {
++            const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(m_timeout - elapsed);
++            m_timer.start(std::max(remaining, 1ms), this);
++            return;
++        }
+         m_timer.stop();
+         markAsIdle();
+     }
+@@ -61,13 +70,18 @@ void IdleDetector::setInhibited(bool inhibited)
+     if (inhibited) {
+         m_timer.stop();
+     } else {
++        m_lastActivity = std::chrono::steady_clock::now();
+         m_timer.start(m_timeout, this);
+     }
+ }
+ 
+ void IdleDetector::activity()
+ {
+-    if (!m_isInhibited) {
++    if (m_isInhibited) {
++        return;
++    }
++    m_lastActivity = std::chrono::steady_clock::now();
++    if (!m_timer.isActive() || m_isIdle) {
+         m_timer.start(m_timeout, this);
+         markAsResumed();
+     }
+diff --git a/src/idledetector.h b/src/idledetector.h
+index 760c069..df8a5ef 100644
+--- a/src/idledetector.h
++++ b/src/idledetector.h
+@@ -10,6 +10,7 @@
+ 
+ #include <QBasicTimer>
+ #include <QObject>
++#include <chrono>
+ 
+ namespace KWin
+ {
+@@ -47,6 +48,7 @@ private:
+ 
+     QBasicTimer m_timer;
+     std::chrono::milliseconds m_timeout;
++    std::chrono::steady_clock::time_point m_lastActivity;
+     bool m_isIdle = false;
+     bool m_isInhibited = false;
+     OperatingMode m_mode = OperatingMode::FollowsInhibitors;
+diff --git a/src/input.cpp b/src/input.cpp
+index 76e0829..3b1b5ba 100644
+--- a/src/input.cpp
++++ b/src/input.cpp
+@@ -1898,6 +1898,9 @@ public:
+     }
+     bool pointerMotion(PointerMotionEvent *event) override
+     {
++        if (input()->pointer()->isLocked()) {
++            return false;
++        }
+         workspace()->screenEdges()->handlePointerMotion(event->position, event->timestamp);
+         // always forward
+         return false;
+diff --git a/src/keyboard_input.cpp b/src/keyboard_input.cpp
+index 5597455..78fb92d 100644
+--- a/src/keyboard_input.cpp
++++ b/src/keyboard_input.cpp
+@@ -316,7 +316,7 @@ void KeyboardInputRedirection::processKey(uint32_t key, KeyboardKeyState state,
+         .nativeVirtualKey = keySym,
+         .text = m_xkb->toString(m_xkb->currentKeysym()),
+         .modifiers = m_xkb->modifiers(),
+-        .modifiersRelevantForGlobalShortcuts = m_xkb->modifiersRelevantForGlobalShortcuts(key),
++        .modifiersRelevantForGlobalShortcuts = globalShortcutsModifiers,
+         .timestamp = time,
+         .serial = waylandServer()->display()->nextSerial(),
+     };
+diff --git a/src/pointer_input.cpp b/src/pointer_input.cpp
+index 954d8f5..174b4cb 100644
+--- a/src/pointer_input.cpp
++++ b/src/pointer_input.cpp
+@@ -283,7 +283,9 @@ void PointerInputRedirection::processMotionInternal(const QPointF &pos, const QP
+         .timestamp = time,
+     };
+ 
+-    update();
++    if (!m_locked || !focus() || type == MotionType::Warp) {
++        update();
++    }
+     input()->processSpies(&InputEventSpy::pointerMotion, &event);
+     input()->processFilters(&InputEventFilter::pointerMotion, &event);
+ }
+diff --git a/src/pointer_input.h b/src/pointer_input.h
+index 105060f..0ab0ec5 100644
+--- a/src/pointer_input.h
++++ b/src/pointer_input.h
+@@ -81,6 +81,11 @@ public:
+         return m_confined || m_locked;
+     }
+ 
++    bool isLocked() const
++    {
++        return m_locked;
++    }
++
+     bool isAutoScroll() const
+     {
+         return m_autoscroll;
+diff --git a/src/wayland/keyboard.cpp b/src/wayland/keyboard.cpp
+index e64fa73..3fc20ec 100644
+--- a/src/wayland/keyboard.cpp
++++ b/src/wayland/keyboard.cpp
+@@ -54,9 +54,10 @@ QList<KeyboardInterfacePrivate::Resource *> KeyboardInterfacePrivate::keyboardsF
+ 
+ void KeyboardInterfacePrivate::sendLeave(SurfaceInterface *surface, quint32 serial)
+ {
+-    const QList<Resource *> keyboards = keyboardsForClient(surface->client());
+-    for (Resource *keyboardResource : keyboards) {
+-        send_leave(keyboardResource->handle, serial, surface->resource());
++    const auto map = resourceMap();
++    const auto [begin, end] = map.equal_range(surface->client()->client());
++    for (auto it = begin; it != end; ++it) {
++        send_leave(it.value()->handle, serial, surface->resource());
+     }
+ }
+ 
+@@ -64,9 +65,10 @@ void KeyboardInterfacePrivate::sendEnter(SurfaceInterface *surface, quint32 seri
+ {
+     QByteArray data = QByteArray::fromRawData(reinterpret_cast<const char *>(pressedKeys.constData()), sizeof(quint32) * pressedKeys.size());
+ 
+-    const QList<Resource *> keyboards = keyboardsForClient(surface->client());
+-    for (Resource *keyboardResource : keyboards) {
+-        send_enter(keyboardResource->handle, serial, surface->resource(), data);
++    const auto map = resourceMap();
++    const auto [begin, end] = map.equal_range(surface->client()->client());
++    for (auto it = begin; it != end; ++it) {
++        send_enter(it.value()->handle, serial, surface->resource(), data);
+     }
+ }
+ 
+@@ -115,9 +117,10 @@ void KeyboardInterface::setKeymap(const QByteArray &content)
+ 
+ void KeyboardInterfacePrivate::sendModifiers(SurfaceInterface *surface, quint32 depressed, quint32 latched, quint32 locked, quint32 group, quint32 serial)
+ {
+-    const QList<Resource *> keyboards = keyboardsForClient(surface->client());
+-    for (Resource *keyboardResource : keyboards) {
+-        send_modifiers(keyboardResource->handle, serial, depressed, latched, locked, group);
++    const auto map = resourceMap();
++    const auto [begin, end] = map.equal_range(surface->client()->client());
++    for (auto it = begin; it != end; ++it) {
++        send_modifiers(it.value()->handle, serial, depressed, latched, locked, group);
+     }
+ }
+ 
+@@ -209,12 +212,15 @@ void KeyboardInterface::sendKey(quint32 key, KeyboardKeyState state, ClientConne
+         break;
+     }
+ 
+-    const QList<KeyboardInterfacePrivate::Resource *> keyboards = d->keyboardsForClient(client);
+-    for (KeyboardInterfacePrivate::Resource *keyboardResource : keyboards) {
++    const auto map = d->resourceMap();
++    const auto [begin, end] = map.equal_range(client->client());
++    const quint32 timestampMs = d->seat->timestamp().count();
++    for (auto it = begin; it != end; ++it) {
++        KeyboardInterfacePrivate::Resource *keyboardResource = it.value();
+         if (keyboardResource->version() < WL_KEYBOARD_KEY_STATE_REPEATED_SINCE_VERSION && state == KeyboardKeyState::Repeated) {
+             continue;
+         }
+-        d->send_key(keyboardResource->handle, serial, d->seat->timestamp().count(), key, waylandState);
++        d->send_key(keyboardResource->handle, serial, timestampMs, key, waylandState);
+     }
+ }
+ 
+@@ -266,10 +272,11 @@ void KeyboardInterface::sendModifiers(quint32 depressed, quint32 latched, quint3
+ 
+ void KeyboardInterface::sendModifiers(quint32 depressed, quint32 latched, quint32 locked, quint32 group, ClientConnection *client)
+ {
+-    const QList<KeyboardInterfacePrivate::Resource *> keyboards = d->keyboardsForClient(client);
++    const auto map = d->resourceMap();
++    const auto [begin, end] = map.equal_range(client->client());
+     const quint32 serial = d->seat->display()->nextSerial();
+-    for (KeyboardInterfacePrivate::Resource *keyboardResource : keyboards) {
+-        d->send_modifiers(keyboardResource->handle, serial, depressed, latched, locked, group);
++    for (auto it = begin; it != end; ++it) {
++        d->send_modifiers(it.value()->handle, serial, depressed, latched, locked, group);
+     }
+ }
+ 
+@@ -300,9 +307,14 @@ qint32 KeyboardInterface::keyRepeatRate() const
+ 
+ bool KeyboardInterface::clientUseCompositorRepetition(ClientConnection *client) const
+ {
+-    return std::ranges::any_of(d->keyboardsForClient(client), [](KeyboardInterfacePrivate::Resource *keyboardResource) {
+-        return keyboardResource->version() >= WL_KEYBOARD_KEY_STATE_REPEATED_SINCE_VERSION;
+-    });
++    const auto map = d->resourceMap();
++    const auto [begin, end] = map.equal_range(client->client());
++    for (auto it = begin; it != end; ++it) {
++        if (it.value()->version() >= WL_KEYBOARD_KEY_STATE_REPEATED_SINCE_VERSION) {
++            return true;
++        }
++    }
++    return false;
+ }
+ 
+ }
+diff --git a/src/wayland/pointer.cpp b/src/wayland/pointer.cpp
+index 118c94d..1335a31 100644
+--- a/src/wayland/pointer.cpp
++++ b/src/wayland/pointer.cpp
+@@ -113,24 +113,28 @@ void PointerInterfacePrivate::pointer_bind_resource(Resource *resource)
+ 
+ void PointerInterfacePrivate::sendLeave(quint32 serial)
+ {
+-    const QList<Resource *> pointerResources = pointersForClient(focusedSurface->client());
+-    for (Resource *resource : pointerResources) {
+-        send_leave(resource->handle, serial, focusedSurface->resource());
++    const auto map = resourceMap();
++    const auto [begin, end] = map.equal_range(focusedSurface->client()->client());
++    for (auto it = begin; it != end; ++it) {
++        send_leave(it.value()->handle, serial, focusedSurface->resource());
+     }
+ }
+ 
+ void PointerInterfacePrivate::sendEnter(const QPointF &position, quint32 serial)
+ {
+-    const QList<Resource *> pointerResources = pointersForClient(focusedSurface->client());
+-    for (Resource *resource : pointerResources) {
+-        send_enter(resource->handle, serial, focusedSurface->resource(), wl_fixed_from_double(position.x()), wl_fixed_from_double(position.y()));
++    const auto map = resourceMap();
++    const auto [begin, end] = map.equal_range(focusedSurface->client()->client());
++    for (auto it = begin; it != end; ++it) {
++        send_enter(it.value()->handle, serial, focusedSurface->resource(), wl_fixed_from_double(position.x()), wl_fixed_from_double(position.y()));
+     }
+ }
+ 
+ void PointerInterfacePrivate::sendFrame()
+ {
+-    const QList<Resource *> pointerResources = pointersForClient(focusedSurface->client());
+-    for (Resource *resource : pointerResources) {
++    const auto map = resourceMap();
++    const auto [begin, end] = map.equal_range(focusedSurface->client()->client());
++    for (auto it = begin; it != end; ++it) {
++        Resource *resource = it.value();
+         if (resource->version() >= WL_POINTER_FRAME_SINCE_VERSION) {
+             send_frame(resource->handle);
+         }
+@@ -229,20 +233,22 @@ void PointerInterface::sendButton(quint32 button, PointerButtonState state, quin
+         return;
+     }
+ 
+-    const auto pointerResources = d->pointersForClient(d->focusedSurface->client());
++    const auto map = d->resourceMap();
++    const auto [begin, end] = map.equal_range(d->focusedSurface->client()->client());
+     const quint32 waylandState = pointerButtonStateToWaylandState(state);
+-    for (PointerInterfacePrivate::Resource *resource : pointerResources) {
+-        d->send_button(resource->handle, serial, d->seat->timestamp().count(), button, waylandState);
++    for (auto it = begin; it != end; ++it) {
++        d->send_button(it.value()->handle, serial, d->seat->timestamp().count(), button, waylandState);
+     }
+ }
+ 
+ void PointerInterface::sendButton(quint32 button, PointerButtonState state, ClientConnection *client)
+ {
+-    const auto pointerResources = d->pointersForClient(client);
++    const auto map = d->resourceMap();
++    const auto [begin, end] = map.equal_range(client->client());
+     const quint32 waylandState = pointerButtonStateToWaylandState(state);
+     const quint32 serial = d->seat->display()->nextSerial();
+-    for (PointerInterfacePrivate::Resource *resource : pointerResources) {
+-        d->send_button(resource->handle, serial, d->seat->timestamp().count(), button, waylandState);
++    for (auto it = begin; it != end; ++it) {
++        d->send_button(it.value()->handle, serial, d->seat->timestamp().count(), button, waylandState);
+     }
+ }
+ 
+@@ -295,8 +301,10 @@ void PointerInterface::sendAxis(Qt::Orientation orientation, qreal delta, qint32
+         valueAxisLowRes = delta;
+     }
+ 
+-    const auto pointerResources = d->pointersForClient(d->focusedSurface->client());
+-    for (PointerInterfacePrivate::Resource *resource : pointerResources) {
++    const auto map = d->resourceMap();
++    const auto [begin, end] = map.equal_range(d->focusedSurface->client()->client());
++    for (auto it = begin; it != end; ++it) {
++        PointerInterfacePrivate::Resource *resource = it.value();
+         const quint32 version = resource->version();
+ 
+         // Don't send anything if the client doesn't support high-res scrolling and
+@@ -373,9 +381,13 @@ void PointerInterface::sendMotion(const QPointF &position)
+ 
+     const QPointF localPos = d->focusedSurface->toSurfaceLocal(position);
+ 
+-    const auto pointerResources = d->pointersForClient(d->focusedSurface->client());
+-    for (PointerInterfacePrivate::Resource *resource : pointerResources) {
+-        d->send_motion(resource->handle, d->seat->timestamp().count(), wl_fixed_from_double(localPos.x()), wl_fixed_from_double(localPos.y()));
++    const auto map = d->resourceMap();
++    const auto [begin, end] = map.equal_range(d->focusedSurface->client()->client());
++    const quint32 timestampMs = d->seat->timestamp().count();
++    const wl_fixed_t fixedX = wl_fixed_from_double(localPos.x());
++    const wl_fixed_t fixedY = wl_fixed_from_double(localPos.y());
++    for (auto it = begin; it != end; ++it) {
++        d->send_motion(it.value()->handle, timestampMs, fixedX, fixedY);
+     }
+ }
+ 
+@@ -389,8 +401,10 @@ void PointerInterface::sendWarp(const QPointF &position)
+ 
+     const QPointF localPos = d->focusedSurface->toSurfaceLocal(position);
+ 
+-    const auto pointerResources = d->pointersForClient(d->focusedSurface->client());
+-    for (PointerInterfacePrivate::Resource *resource : pointerResources) {
++    const auto map = d->resourceMap();
++    const auto [begin, end] = map.equal_range(d->focusedSurface->client()->client());
++    for (auto it = begin; it != end; ++it) {
++        PointerInterfacePrivate::Resource *resource = it.value();
+         if (resource->version() >= WL_POINTER_WARP_SINCE_VERSION) {
+             d->send_warp(resource->handle, wl_fixed_from_double(localPos.x()), wl_fixed_from_double(localPos.y()));
+         } else {
+diff --git a/src/wayland/relativepointer_v1.cpp b/src/wayland/relativepointer_v1.cpp
+index 199d910..75fe38a 100644
+--- a/src/wayland/relativepointer_v1.cpp
++++ b/src/wayland/relativepointer_v1.cpp
+@@ -80,15 +80,16 @@ void RelativePointerV1Interface::sendRelativeMotion(const QPointF &delta, const
+     const QPointF scaledDelta = pointer->focusedSurface()->toSurfaceLocal(delta);
+ 
+     ClientConnection *focusedClient = pointer->focusedSurface()->client();
+-    const QList<Resource *> pointerResources = resourceMap().values(focusedClient->client());
+-    for (Resource *pointerResource : pointerResources) {
+-        send_relative_motion(pointerResource->handle,
+-                             time.count() >> 32,
+-                             time.count() & 0xffffffff,
+-                             wl_fixed_from_double(scaledDelta.x()),
+-                             wl_fixed_from_double(scaledDelta.y()),
+-                             wl_fixed_from_double(deltaNonAccelerated.x()),
+-                             wl_fixed_from_double(deltaNonAccelerated.y()));
++    const auto map = resourceMap();
++    const auto [begin, end] = map.equal_range(focusedClient->client());
++    const uint32_t utimeHi = time.count() >> 32;
++    const uint32_t utimeLo = time.count() & 0xffffffff;
++    const wl_fixed_t dx = wl_fixed_from_double(scaledDelta.x());
++    const wl_fixed_t dy = wl_fixed_from_double(scaledDelta.y());
++    const wl_fixed_t dxUnaccel = wl_fixed_from_double(deltaNonAccelerated.x());
++    const wl_fixed_t dyUnaccel = wl_fixed_from_double(deltaNonAccelerated.y());
++    for (auto it = begin; it != end; ++it) {
++        send_relative_motion(it.value()->handle, utimeHi, utimeLo, dx, dy, dxUnaccel, dyUnaccel);
+     }
+ }
+ 
+-- 
+2.56.1
+

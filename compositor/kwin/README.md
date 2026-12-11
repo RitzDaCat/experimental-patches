@@ -1,13 +1,14 @@
 # KWin
 
 Current target: KWin 6.8.4 (`6.8.4-1` on Arch, `6.8.4-1.1` on CachyOS), revision
-42. All 9 consolidated subsystem patches apply with zero fuzz, the patched KWin
-compiles, and all patched C++ Qt and Python tests pass (rev 42 booted and
-live-verified for zero-copy SDR-on-HDR direct scanout on `7.3.8-1-cachyos` /
-NVIDIA `620.85.02`). See the
+44. All 11 consolidated subsystem patches apply with zero fuzz, the patched KWin
+compiles with zero warnings in patched files, and all patched C++ Qt (`17/17`
+mock-DRM, `3/3` colorspace, `9/9` safety-margin) and Python (`111/111`) tests
+pass (rev 42 booted and live-verified for zero-copy SDR-on-HDR direct scanout on
+`7.3.8-1-cachyos` / NVIDIA `620.85.02`). See the
 [compatibility matrix](../../compatibility/).
 
-The complete [KWin 6.8.4 bundle](v6.8.4/) is included here: all 9 consolidated
+The complete [KWin 6.8.4 bundle](v6.8.4/) is included here: all 11 consolidated
 patches, the Arch package recipe (`PKGBUILD`), installer (`install.sh`), policy
 switch (`kwin-latencyctl`), per-game Steam wrapper (`kwin-latency-game`),
 pacman hooks, capture tools, tests and source references. No private repository
@@ -72,14 +73,16 @@ verify, compare against stock KWin, report, and recover.
 
 ## The patches
 
-All 9 consolidated subsystem patches, in apply order, in
-[`patches/`](v6.8.4/patches/). Patches 3 and 5–9 stay off unless the running
-kernel matches `/etc/kwin-latency/allowed-kernel` (patch 1) and `kwinrc`
-`[LatencyExperiment]` allows them (default on since revision 32; each has its
-own key, with patch 6 binding `NvidiaOutputLutColorOp` vs legacy `GAMMA_LUT` at
-CRTC startup). Patch 2 (`PreciseTimer`) is unconditional. Patch 4 (telemetry)
-is kernel-gated and default-off unless `KWIN_LATENCY_CAPTURE=1` or
-`KWIN_INPUT_LATENCY_TELEMETRY=1` is set.
+All 11 consolidated subsystem patches, in apply order, in
+[`patches/`](v6.8.4/patches/). Patches 3, 5–10, and the async cursor test cache
+in patch 11 stay off unless the running kernel matches
+`/etc/kwin-latency/allowed-kernel` (patch 1) and `kwinrc` `[LatencyExperiment]`
+allows them (default on since revision 32 except opt-in `NvidiaInFenceSubmit`;
+each has its own key, with patch 6 binding `NvidiaOutputLutColorOp` vs legacy
+`GAMMA_LUT` at CRTC startup). Patch 2 (`PreciseTimer`) and the zero-alloc input
+mechanics in patch 11 are unconditional. Patch 4 (telemetry) is kernel-gated and
+default-off unless `KWIN_LATENCY_CAPTURE=1` or `KWIN_INPUT_LATENCY_TELEMETRY=1`
+is set.
 
 | # | Patch | What it does |
 | --- | --- | --- |
@@ -92,3 +95,5 @@ is kernel-gated and default-off unless `KWIN_LATENCY_CAPTURE=1` or
 | 7 | `0007-compositor-linear-offload-with-cursor` | Keeps linear blending, NVIDIA Lite direct scanout, and opaque fullscreen >32 bpp (FP16 HDR) direct scanout active while the hardware cursor is visible (`LinearCursorOffload`) |
 | 8 | `0008-drm-tearing-with-other-planes` | Keeps cursor/overlay planes enabled during tearing, decides async presentation per commit, tracks CRTC and primary-plane colour state (demoting transition frames only), and excludes cursor-demoted frames from training `DrmSafetyMargin` (`TearingWithOtherPlanes`) |
 | 9 | `0009-wayland-early-buffer-apply` | Applies a lone directly-scanned-out tearing/VRR surface (explicit sync; VRR works with visible cursor) before its acquire fence signals, waits via event-driven `ppoll()` for fences and VRR cursor delay, jumps directly to `earliestReadyTarget()`, scales `pageflipSlop` to `min(500 us, R/16)`, replaces whole-ms `fallbackTimer` with lazy `PreciseTimer`, skips single-surface `Transaction::apply()` sort, and splits `LibInput::Connection` mutexes with immediate Wayland client socket flush (`EarlyBufferApply`) |
+| 10 | `0010-compositor-drm-direct-scanout-hotpath-and-in-fence` | Steady-state 1-object / 1-property (`FB_ID`) delta atomic commits, `ImmediateDispatchScope` past-deadline batch dispatch without `compositeTimer`, signaled acquire-fence export skip + ref-counted shared fence fds, and opt-in default-off NVIDIA primary-plane `IN_FENCE_FD` submit with rollback (`DirectScanoutFirst`, `NvidiaInFenceSubmit`) |
+| 11 | `0011-input-zero-alloc-8khz-fastpath-and-cursor-test-cache` | Lazy `steady_clock` `IdleDetector`, `LibInput::Context` debug-log gating, single upfront `libinput_dispatch()`, pre-reserved reusable `std::vector` queues with device-checked motion coalescing and `eventfd` main-thread wakeup, zero-alloc Wayland `resourceMap().equal_range()` dispatch, pointer-lock `update()`/`ScreenEdge` bypass, deduplicated `modifiersRelevantForGlobalShortcuts()`, and `DirectScanoutFirst` in-bounds hardware cursor `TEST_ONLY` cache (`DrmTest::testAsyncCursorMoveSkipsRedundantAtomicTest`) |

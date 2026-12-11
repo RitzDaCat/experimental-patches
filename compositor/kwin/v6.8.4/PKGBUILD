@@ -1,7 +1,7 @@
 pkgname=kwin
 pkgver=6.8.4
 pkgrel=${KWIN_LATENCY_PKGREL:-1.1}
-_kwin_latency_revision=43
+_kwin_latency_revision=44
 pkgdesc="KWin $pkgver latency experiment revision $_kwin_latency_revision"
 xdata=("kwin-latency-revision=$_kwin_latency_revision"
        "kwin-latency-base=$pkgver-$pkgrel")
@@ -92,6 +92,7 @@ source=(https://download.kde.org/stable/plasma/$pkgver/$pkgname-$pkgver.tar.xz
         file://$startdir/patches/0008-drm-tearing-with-other-planes.patch
         file://$startdir/patches/0009-wayland-early-buffer-apply.patch
         file://$startdir/patches/0010-compositor-drm-direct-scanout-hotpath-and-in-fence.patch
+        file://$startdir/patches/0011-input-zero-alloc-8khz-fastpath-and-cursor-test-cache.patch
         file://$startdir/bin/kwin-latency-game
         file://$startdir/packaging/kwin-latency-check-gate.sh
         file://$startdir/packaging/kwin-latency-kernel-gate.hook
@@ -108,6 +109,7 @@ sha256sums=(
   'a0268a23aa79b9fa978e21ad5a0ba55124381d81797c5db39212d4f54dcf2415'
   '39040b012a5fc3cb9e106a40902e4b418c673dba8e0a45c5be21bbf5e1109900'
   '0ecba19a384e29c268be55024982c56b770fb150229163912ad1be0e20c8b857'
+  '3f6cfc58dad77386ac8a3545cdc3e20eaa34690960e573ab69390c67781862fb'
   '69f4bd62c518a9e9a8ec3fe91a09a41110611f5e85c24be730ee96ad183d7fa6'
   'f4985ea8c057dce5e48ff25f1a3c4df90873804dc7e8d158a3599637e97ff291'
   'f1d40339eece7fede77b769fb52a0a6e0b05b9d57c2cd8d8e8c46f562c1370ea'
@@ -117,7 +119,7 @@ sha256sums=(
 prepare() {
   # Every .patch in source, in its order: Arch 6.8.4-1 (which CachyOS 6.8.4-1.1
   # rebuilds) carries no distribution patches — the two 6.8.3-3 input fixes
-  # (1940416, 47f0382) are part of upstream 6.8.4 — followed by the 10
+  # (1940416, 47f0382) are part of upstream 6.8.4 — followed by the 11
   # consolidated subsystem patches. Strict --fuzz=0 refuses silent offset drift.
   local entry
   for entry in "${source[@]}"; do
@@ -177,6 +179,7 @@ check() {
     testMultiMonitorDedicatedOverlayAssignment \
     testSteadyStatePresentCacheAndSourceRectEpsilon \
     testSteadyStateDeltaCommit \
+    testAsyncCursorMoveSkipsRedundantAtomicTest \
     testExplicitSignaledAcquireFenceSkipsExport \
     testNvidiaInFenceCommitAndFallback \
     testImmediateBatchRenderLoopDispatch \

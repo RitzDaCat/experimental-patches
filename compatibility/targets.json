@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "checked_on": "2026-12-08",
+  "checked_on": "2026-12-11",
   "scope": "Exact touched-file source preimages and upstream/package tracking; application is separate from build, boot and measurement.",
   "targets": [
     {
@@ -220,6 +220,45 @@
       "series": "series"
     },
     {
+      "id": "usb-xhci-imod",
+      "component": "kernel/usb-xhci-imod",
+      "version": "7.3.8-1",
+      "patch_set": "kernel/usb-xhci-imod/cachyos-7.3",
+      "status": "applies",
+      "base": {
+        "repository": "https://github.com/CachyOS/linux",
+        "commit": "6cbeb8c5e34e49a3b4c59e9c9e80cc45d7e0d5a7",
+        "tag": "cachyos-7.3.8-1"
+      },
+      "tracking": [
+        {
+          "kind": "package",
+          "url": "https://mirror.cachyos.org/repo/x86_64_v4/cachyos-znver4/",
+          "name": "linux-cachyos",
+          "version": "7.3.8-1"
+        },
+        {
+          "kind": "git",
+          "repository": "https://github.com/CachyOS/linux",
+          "ref": "refs/tags/cachyos-7.3.8-1",
+          "commit": "6cbeb8c5e34e49a3b4c59e9c9e80cc45d7e0d5a7"
+        }
+      ],
+      "files": {
+        "Documentation/admin-guide/kernel-parameters.txt": "f95a1aa0eaf45b1223a219759c073ebaee1d49b93677eab1c0eb618ea5161f2a",
+        "drivers/usb/host/xhci.c": "1ba71aeeef058591a9877c99c8711bacf9b8c9a0fbc4d270f1320d5a6a91b949",
+        "drivers/usb/host/xhci.h": "44ca06ce699192d60302896df23ef3ee243abe979ac5f3c759de9830ec311cc0"
+      },
+      "absent_files": [
+        "localversion.30-exp"
+      ],
+      "patches": {
+        "0001-usb-xhci-make-interrupter-moderation-interval-config.patch": "8899fd209a40f0eab519bfdfa65db451f9b91e74de746ea393fce715b3b1fa76",
+        "0002-localversion-identify-experimental-build.patch": "c049b73deb0ca0d99d8cbdfcd8a4a66a9efe1e1d54296309db1dce423f4f6cad"
+      },
+      "series": "series"
+    },
+    {
       "id": "scx-cake",
       "component": "scheduler/scx-cake",
       "version": "1.4.3",
@@ -335,7 +374,10 @@
         "src/backends/drm/drm_virtual_egl_layer.cpp": "82ce662d0251ae12d50545c23ef81a43d0a6066ff5c8de02833057c3b19519f3",
         "src/backends/libinput/connection.cpp": "cba19cec18e6572368bbf27c56e8a2b52d5ed622fbba9cb46ffd07454e85a8be",
         "src/backends/libinput/connection.h": "13ba1f73eec1c43d53fbcea09e375733de1bfb78e42ce526108cdf3a4d7cedfe",
+        "src/backends/libinput/context.cpp": "23e2233b4a80fc81288a738bd097d3e3a099bbc434a9998b1a1bdbb8fced768a",
         "src/backends/libinput/events.h": "ea264682c44cb82bba301804062aa4117cbfda0603120b814be0b29d961d04e1",
+        "src/backends/libinput/libinputbackend.cpp": "c05479cd19969a14f0551bf3d820ae4410894404dfdbe95ce0af915fde8c8586",
+        "src/backends/libinput/libinputbackend.h": "e6a89f6de9b24c1fc5ec5e16726c147c94b1e95a09e0cfe5fe439ae0522fbbba",
         "src/backends/wayland/wayland_egl_backend.cpp": "105df2d540bff9c2a89e1ec3b1959f918002df176ab31501b1da2bc74fb6ae17",
         "src/compositor.cpp": "198b9bb089410eb6381c22dd76c161faa375937ebde1656c3b2285199f326ce3",
         "src/compositor.h": "fb587981c6809ed0128f2af681be448cb4ab40f8a63096443ca8f5e94a5797af",
@@ -353,6 +395,10 @@
         "src/effect/effect.h": "00c88f50aeec7ba1ff7d8423eac46bc9b346528724b6c7b2e5c0bf543f547411",
         "src/effect/effecthandler.cpp": "89fc9d076ba3ce4946d9fae89659862116a5d7299e39119860c09b6269ee7779",
         "src/effect/effecthandler.h": "4a4bb1dcafbd6d117b0471307cd3ac6077f67316d7c11713fa0d99bbe2f981eb",
+        "src/idledetector.cpp": "e6ae21882790388f7a7c03ce6411bcb315af629075d0aab8b42ce00a33a99456",
+        "src/idledetector.h": "73ef56cc2a81370ec8ac7280a6aae3644d346646ecab6e1139ee0f7352de0744",
+        "src/input.cpp": "604a69ba42d4f75029080fbd78ee0b93440d9179789febebf542f7cfb1798a3c",
+        "src/keyboard_input.cpp": "f7847e7f2c6d64478ef55b6f94d6d7a1cc0da12dbb40e983134d6620ee9447e8",
         "src/opengl/eglcontext.cpp": "cead290615c3da14727fd09bebc879d2671bcdb112f1ae9d0845b55392c60455",
         "src/opengl/eglcontext.h": "4f02d49f6708e7313654e993a95c7cf32ca198f03f2e8b88a362ad2513887524",
         "src/opengl/glrendertimequery.cpp": "46f25bc4c185581c08e6bc741d37f2bf292a9300da0bbf087380998a52a05a8d",
@@ -363,6 +409,8 @@
         "src/plugins/screentransform/screentransform.h": "90491de3f2729392bcf6608b2ddfa23adc5cffaf295e7a680e95a4c92a180912",
         "src/plugins/shakecursor/shakecursor.h": "d964f46a8c550b2bc1c0b92174a4b1203334ef07990ab220cc0c6682072a5624",
         "src/plugins/startupfeedback/startupfeedback.h": "9c421c4816bc07e277e7a93a72b2cee079739484658be586f1116f5a141a3883",
+        "src/pointer_input.cpp": "a5fd800f98d7c1a750f8b3ae4b94e35f32943eecfcb6265661b2223057a6e31b",
+        "src/pointer_input.h": "e24867cbf901f1bf6e4e75052b326f0846e25c04727074c20469edcadda741e7",
         "src/scene/surfaceitem.cpp": "053c90e2c7bfd13611d7fab4e1f477280c324dbf7472ebd97de7559ac36ff0b4",
         "src/scene/surfaceitem.h": "a984b4afc7e7f61d3cf27e913f153bab3d8c4fedfabe633d3a40f6df7d2a7cea",
         "src/scene/surfaceitem_wayland.cpp": "42dfef103522cd5cd860ac925c29ffc14a48c52277d4880f4575ca820bebe249",
@@ -373,6 +421,9 @@
         "src/utils/vsyncsource.cpp": "75b0c5878abd1f973af150ec3ff20b63929a1f822a66ad0bd4474e39321b74a7",
         "src/utils/vsyncsource.h": "b5db45101a7287d34050b32a9d8d081519f73033c21b5e57e1c58eb852661c9d",
         "src/wayland/display.cpp": "2297d093b3a2d608975a22d148975fa5b5be0d9c6ec94dff3f14a8690ec683ec",
+        "src/wayland/keyboard.cpp": "f9a7f2b50e9e23096fe4837e320f668735f276c14368e926bcd32e5356815743",
+        "src/wayland/pointer.cpp": "b6b7de591fd4488bec43262d1773f54c716db3c5b6dfeed74defb10d8b3f6543",
+        "src/wayland/relativepointer_v1.cpp": "f2d5be70a9c7440f3ebc5cfa16195dfb8503648a64cf63e1de64ab5ce36f08f4",
         "src/wayland/surface.cpp": "b5f80e991ae6d6369b296bf8a9b98fc7a4b1cad63273db900394cd451e9838df",
         "src/wayland/surface.h": "77909f0b72ea7ca33f3f10848630a4ef76603f8721bf2d492b3c2604de8f2dd6",
         "src/wayland/surface_p.h": "4a2da6624a5a8aab69926ed3a7e08328fdcd0678e917508aad22816cf11fcde3",
@@ -396,7 +447,8 @@
         "0007-compositor-linear-offload-with-cursor.patch": "03b76158960be6854f8eff6d3b578df6d18b3926351185a34f5ae0873ce30d74",
         "0008-drm-tearing-with-other-planes.patch": "a0268a23aa79b9fa978e21ad5a0ba55124381d81797c5db39212d4f54dcf2415",
         "0009-wayland-early-buffer-apply.patch": "39040b012a5fc3cb9e106a40902e4b418c673dba8e0a45c5be21bbf5e1109900",
-        "0010-compositor-drm-direct-scanout-hotpath-and-in-fence.patch": "0ecba19a384e29c268be55024982c56b770fb150229163912ad1be0e20c8b857"
+        "0010-compositor-drm-direct-scanout-hotpath-and-in-fence.patch": "0ecba19a384e29c268be55024982c56b770fb150229163912ad1be0e20c8b857",
+        "0011-input-zero-alloc-8khz-fastpath-and-cursor-test-cache.patch": "3f6cfc58dad77386ac8a3545cdc3e20eaa34690960e573ab69390c67781862fb"
       }
     },
     {
@@ -457,16 +509,38 @@
       ],
       "files": {
         "configure.ac": "e42f75114069f44fcb6f1beb0d974487e698f6840f2d41d01534b501f40854a2",
+        "dlls/mmdevapi/client.c": "f8fabb05ba0a7d3240a7c8ff8763a12e21bc96edbab2bf84676a8fa68a2e3c47",
+        "dlls/ntdll/unix/file.c": "36c7c3a9b9fe59637dfa4c9741bc0fc171cc1fa35280260760658b31e2525137",
+        "dlls/ntdll/unix/loader.c": "617904744eb9f96c0d164b78eeef729d598840907623ee2887eb69962fc0ef3d",
+        "dlls/ntdll/unix/server.c": "2e4eaa87474c079c6ad41d9d718332c5aec896575251ae185660a82ec82a6dc3",
+        "dlls/ntdll/unix/socket.c": "3378f197cbb53917046bee5b4418a5d274da05277e9043102613c13a54c97f76",
+        "dlls/ntdll/unix/sync.c": "ba4c6b4f2193e79019cad60b2cca44e52d32d9f48d7db2bcc2c119ae4ac9a012",
+        "dlls/ntdll/unix/thread.c": "041d85e1d5b2939520ba6c68b2cc6fdf9d19f84a95c3cf05c819510d8716b801",
+        "dlls/ntdll/unix/unix_private.h": "e849746c0657ae7e5deebe2a4f71d438c9f927dd5b905b2bc2475b4dd51ba6ad",
         "dlls/user32/tests/input.c": "20269d1db8c7ab46835fb9c0745e80da18ec6c2f7e2372a24760e59ad27edf6b",
+        "dlls/win32u/cursoricon.c": "117ec7ec940c11eda43d894da89d88e0bc8a364e61e806833fd07bbcf424b122",
+        "dlls/win32u/driver.c": "fa8261f712d40ba416a3a64361ae1e4e2b0b8b124ccb8034bcc61dabc4f440c5",
+        "dlls/win32u/imm.c": "bf62b83bbe6ef8baa335c7a2054d4fb7147211707252533660db7c829939002a",
         "dlls/win32u/input.c": "1fc0aca427399dcda007060a899bbb26b3e0a1f9ca27f7c1ace60dc1c2e0e3b9",
         "dlls/win32u/message.c": "add3efda48b0f59985bcee534f9675f67d7301d36f82a055d09e4eafe538d23c",
+        "dlls/win32u/ntuser_private.h": "c871e5a2dd2aefd2a324e91cb5209beee949424a4c5b98f4db2561e3b81dae9d",
         "dlls/win32u/rawinput.c": "fa1e66b5696a4681b38b574b88d012ac24dea42b8df757795beb5200f0f17c44",
         "dlls/win32u/sysparams.c": "f0ee46f5740623989769349e5982d2c47461e7b8f72f99f6b584144adc493e5e",
         "dlls/win32u/win32u_private.h": "f4c0c22219052636fca5b62e9855827e055e996ae588ffad4a02d99332af21dc",
+        "dlls/win32u/window.c": "63d82fa525ef8d43c1da49647d6d7bbf3e7f23168e28f2d828e2f6099f4851fa",
         "dlls/winepipewire.drv/pipewire.c": "3ec6d602d3b51d40f23f480a25a8b5df0e68b0adddd357453f13e1bf19ff9c9b",
+        "dlls/winewayland.drv/wayland_keyboard.c": "32584961a02465bcd4c5acc608ea978de7bdf5f1eb9daa207d02419cd29dbc02",
         "dlls/winewayland.drv/wayland_pointer.c": "b8c7498a862b2a30813f4b92c588c910189ea004f7a59e7997a968a221124469",
+        "dlls/winewayland.drv/wayland_surface.c": "524ceed679bc78347f957894f9c8ff225ac90c62a3c26d9d5b547019e38de35d",
+        "dlls/winewayland.drv/waylanddrv.h": "d62753bd0ffc0a0c04cc65f5c4286efd44240465962b71e264e7c7b23121c79c",
+        "dlls/winewayland.drv/window.c": "763d342899716e652204df79f3b219f86c9957ef3c480d2d29177d7f1c2cc898",
+        "dlls/ws2_32/socket.c": "e991854d1ac8e5079999d514865f6c2185005da210f967b9006eff7d093c3005",
+        "include/wine/afd.h": "2784b3569fea33c99623eb151d5e4813b1bc7763d8462d21ecec4fbd3ec3ce9c",
         "include/wine/server_protocol.h": "9af2c3ca58fe4ef5cb1a17d141c3226378f207b061f4358a20189962505bd49f",
         "libs/faudio/src/FAudio_platform_win32.c": "d16b2d458ee88c02c26fbab10fc2d98ecffa26d7d3e059024a775cd1945e97aa",
+        "server/hook.c": "ed6dbdf95dd7f7b1733017334af14cae93a0a8dcdd3d8baad63348bb055ec91f",
+        "server/inproc_sync.c": "56e6ba0f722ad374829bec2934151c5cb6e616578431158094b22163efe5b5b9",
+        "server/main.c": "b3dd676a3b13966fa78e760114a85b77c8748a6da3011798c15f680d24925bc6",
         "server/process.c": "bf4243a776b70e56046222fcbb3d392d76f096c10ef89f586eb40ae545a8f5ac",
         "server/protocol.def": "489b65e21a9c68b633d3ca817ec2238cabbf8f6deb2e48fe746dd1e253023e00",
         "server/queue.c": "f1778783fdb501c7d1c86d5a95f8305eb861900cd8f7920ef8815d6f8d2812cd",
@@ -484,8 +558,20 @@
         "0004-win32u-Deliver-raw-mouse-input-in-process-when-the-f.patch": "493e235164d772c08effef61fa0aee177970ed6bb77d722db2486e5f153c48e2",
         "0005-winepipewire.drv-Pace-render-streams-by-the-graph.patch": "e615a7505277302251568810502ccdf07c336f7de584ef0c0d9dad1fde8917a4",
         "0006-sfnt2fon-Read-the-font-file-before-passing-it-to-Fre.patch": "7aadfb60f8082ccfbbb4e5df942b9db457974e35178f0e62794f9e5ff1260e7c",
-        "0007-faudio-Use-a-short-device-period-for-shared-streams.patch": "56cee3bfccfbe983e2542b58e171daf299d441c44fbbf6bfc8b6d079b0cadf14",
-        "0008-configure-identify-experimental-build.patch": "325cccb50d38492ad9ff52c69410678784a4227d612250bf90e8075b24fd357c"
+        "0007-winepipewire.drv-Detect-per-device-audio-periods-fro.patch": "c1fa754735124d951fadbebc5cd3f05effbf6cec20239d48888d54d17f4c5e99",
+        "0008-mmdevapi-Use-double-buffered-shared-period-floor-for.patch": "9532e771235709033cda3624580cdfb741292c20170e4771f9bfd1032d8ff9f3",
+        "0009-faudio-Use-a-short-device-period-for-shared-streams.patch": "56cb8929bb92671f8d4fa1d2ff1aebe0f1836549e9c5acba456d026be8974138",
+        "0010-winewayland-Defer-xdg_toplevel_set_minimized-across-.patch": "a804554b0a81dead9aabd2a10fc1e824710fb7144da8b1538a87658b468a7842",
+        "0011-winewayland-Cache-activation-token-across-steady-inp.patch": "2778dab226d5629d8dc42c8fba8a31ccad46912de3ccbf15f24d46968d5a8c37",
+        "0012-ntdll-Use-clock_nanosleep-and-low-timer-slack-for-ti.patch": "6dfdb847657d007d4c9afada39ea318147c457bcadfe8095d4afb74dfa557780",
+        "0013-ntdll-Strip-gameoverlayrenderer.so-when-spawning-win.patch": "a75a38e7cc032f26ff7869f0ef551eabe6b43e8970ed5bb28cfa57c1632478f4",
+        "0014-ntdll-Poll-steady-state-sockets-in-process-for-selec.patch": "bbc0aa0c4afff25f4f1964c5578b1e7f1d0470ceafcb7b2646b011f056b84870",
+        "0015-winewayland-win32u-server-Skip-no-op-legacy-mouse-IP.patch": "b5c104e86834e90c5f0a77e300f5f43c95b7eef15bca70d744acaab0d816ad77",
+        "0016-win32u-Eliminate-queue-mask-ping-pong-zero-timeout-M.patch": "3b8806c8ee9540e492aee386ecf0ad84144567ba9ef3c750667f209e1c123af4",
+        "0017-win32u-winewayland-Fix-clip_fullscreen_window-thread.patch": "1e383adc0aececf7610c4834be5339bdf7bfd7b9c4d65bd49169f4f08fffc3c1",
+        "0018-server-Guard-internal-get_hardware_message-and-cache.patch": "834caa06c482273badd1ea1a395f66477570aa1d8080662b3d826628ed3d2781",
+        "0019-win32u-server-Optimize-keyboard-and-click-hot-paths-.patch": "dafde0846e6be6e20d65d10b72d9bf43541f481fd1d04ba7d1c0b2fbcaedb9d8",
+        "0020-configure-identify-experimental-build.patch": "325cccb50d38492ad9ff52c69410678784a4227d612250bf90e8075b24fd357c"
       }
     },
     {
@@ -524,6 +610,131 @@
         "0001-os_socket-set-CLOEXEC-and-stop-leaking-fds.patch": "b77fc3d6d3021c344c72073af9026aea2325afec745cf50689e8d5b2e380fd83",
         "0002-control-share-one-listening-socket-across-Vulkan-ins.patch": "59cae95222865321175f63eaf4eb5f004f5d99f0cee1c9b3ca62d59843997bf5",
         "0003-identify-experimental-build.patch": "dc3494275a33140a9a019b4d9e665f228720c70b9fa3a11deb790d98489a76e5"
+      }
+    },
+    {
+      "id": "proton-cachyos",
+      "component": "proton/proton-cachyos",
+      "version": "cachyos-11.0-20261207",
+      "patch_set": "proton/proton-cachyos/cachyos-11.0-20261207",
+      "status": "applies",
+      "base": {
+        "repository": "https://github.com/CachyOS/proton-cachyos",
+        "commit": "b3f5084f63c5b3451ad6378a48b82f7ce10900dc"
+      },
+      "tracking": [
+        {
+          "kind": "git",
+          "repository": "https://github.com/CachyOS/proton-cachyos",
+          "ref": "refs/heads/cachyos_11.0_release/dev",
+          "commit": "b3f5084f63c5b3451ad6378a48b82f7ce10900dc"
+        }
+      ],
+      "files": {
+        "proton": "57b4cef90e5d9d0be4ecf5b8a847f3bb0d1684a879f6768d48843190a8a72aa2"
+      },
+      "absent_files": [],
+      "patches": {
+        "0001-proton-Use-physical-core-topology-for-DXVK-compiler-.patch": "65a91c417f5d8117fab73e0b71f226fae305c5c895dfe9bddf9b9288d4ab1b3a",
+        "0002-proton-identify-experimental-build.patch": "0dec27762d735f12591d83a7fe72c554255174a3987703c6a2914e8367d2a55a"
+      }
+    },
+    {
+      "id": "dxvk",
+      "component": "graphics/dxvk",
+      "version": "ac01fcec",
+      "patch_set": "graphics/dxvk/ac01fcec",
+      "status": "applies",
+      "base": {
+        "repository": "https://github.com/doitsujin/dxvk",
+        "commit": "ac01fcec0d7d0ecd526694bcf6bbe1dd51f4e7b6"
+      },
+      "tracking": [
+        {
+          "kind": "git",
+          "repository": "https://github.com/doitsujin/dxvk",
+          "ref": "refs/heads/master",
+          "commit": "ac01fcec0d7d0ecd526694bcf6bbe1dd51f4e7b6"
+        }
+      ],
+      "files": {
+        "meson.build": "0d11b3393d99696ddf48762c4676b273628403dc9a0b3976c1cedd8d1299e9bd",
+        "src/util/util_sleep.cpp": "8507c15297b63af924fa0cf90fdd722638c876b191182d580d7771fb11db95ba",
+        "src/util/util_sleep.h": "6e73b8e23922aef851e31fdf78fdb578840b1b8bcde574d7d29889e6f2e03a3a"
+      },
+      "absent_files": [],
+      "patches": {
+        "0001-util-Use-self-measured-adaptive-sleep-overshoot.patch": "282625e678befd3ffdebed81d71d29ff05b38f292dd159662eb550a385876357",
+        "0002-meson-identify-experimental-build.patch": "83c93ea42b7711bfee5cf22df891e6b4f25fc475d400acbdca26c7a376801153"
+      }
+    },
+    {
+      "id": "dxvk-low-latency",
+      "component": "graphics/dxvk-low-latency",
+      "version": "f1a4d403",
+      "patch_set": "graphics/dxvk-low-latency/f1a4d403",
+      "status": "applies",
+      "base": {
+        "repository": "https://github.com/netborg-afps/dxvk-low-latency",
+        "commit": "f1a4d403e79d2634ede3739cd412cf6f5241a566"
+      },
+      "tracking": [
+        {
+          "kind": "git",
+          "repository": "https://github.com/netborg-afps/dxvk-low-latency",
+          "ref": "refs/heads/master",
+          "commit": "f1a4d403e79d2634ede3739cd412cf6f5241a566"
+        }
+      ],
+      "files": {
+        "meson.build": "dc0c076044cb9fa44ff8a7a79236a611144da6f1d84f84da9409e7b9b4040d37",
+        "src/dxvk/dxvk_presenter.cpp": "8591194e9e4c6f68bc6edfbc729ff643871192bfde749ff2e7d2abdbf79ab790",
+        "src/dxvk/dxvk_presenter.h": "53ceeb74adc729cca06b4e0ac62a829219feec197800c9f6fd86aeecaf0b0d44",
+        "src/dxvk/framepacer/dxvk_framepacer.cpp": "32bbd0554968db9f6368ff2efd70a94587be64e32b85e05dcc71d43d3196d314",
+        "src/dxvk/framepacer/dxvk_framepacer_mode.h": "dcae0f33670c2c4972d0e22259c0dd845384d587a597c86a11b72e6d493f0312",
+        "src/dxvk/framepacer/dxvk_framepacer_mode_low_latency.h": "cba24934bc09f9e07ce38627a8d1f0ec2a9a1a3b6c320b6247681c27c02c9879",
+        "src/dxvk/framepacer/dxvk_latency_stats.h": "dd489ada756881511efca3d0a063d0516fd4492076660f186b0aa355b61b597c",
+        "src/dxvk/framepacer/dxvk_threaded_sleep.h": "a9c2402da3321f74d75115ff281821c42ddb41f22e490aa7b2cfb89abcfbc071",
+        "src/util/util_sleep.cpp": "8507c15297b63af924fa0cf90fdd722638c876b191182d580d7771fb11db95ba",
+        "src/util/util_sleep.h": "6e73b8e23922aef851e31fdf78fdb578840b1b8bcde574d7d29889e6f2e03a3a"
+      },
+      "absent_files": [],
+      "patches": {
+        "0001-util-Use-self-measured-adaptive-sleep-overshoot.patch": "84bd286e828230512f8b15cba6f09a3ef45b5bf48e6f41ea881afc1e0153ce71",
+        "0002-framepacer-Fix-threaded-sleep-and-use-measured-ns-pa.patch": "625322df121bf173136ade789d897fede14393ec555887cd51692288b8525df8",
+        "0003-meson-identify-experimental-build.patch": "5c1a53025813ef06b187e9d9e1cb6c95548408fc9cf017e13f79cab152c62801"
+      }
+    },
+    {
+      "id": "vkd3d-low-latency",
+      "component": "graphics/vkd3d-low-latency",
+      "version": "da999d4e",
+      "patch_set": "graphics/vkd3d-low-latency/da999d4e",
+      "status": "applies",
+      "base": {
+        "repository": "https://github.com/netborg-afps/vkd3d-low-latency",
+        "commit": "da999d4e2cdfbaf7207275cf09eb08850f4cd55f"
+      },
+      "tracking": [
+        {
+          "kind": "git",
+          "repository": "https://github.com/netborg-afps/vkd3d-low-latency",
+          "ref": "refs/heads/master",
+          "commit": "da999d4e2cdfbaf7207275cf09eb08850f4cd55f"
+        }
+      ],
+      "files": {
+        "libs/vkd3d/framepacer/framepacer_mode_low_latency.h": "074f75cc3950f774864d533a761067e4ec784702e7fdbda16ff5188046f45680",
+        "libs/vkd3d/framepacer/sleep_value_filter.h": "9f9c53f7169430fe0af8e7b6476432f0d48135ef23cbe36217736fb51ad85c8f",
+        "libs/vkd3d/framepacer/threaded_sleep.h": "9cd589af3c27e1286e1b0b877bc9d2934335ddfe9f5720b58f5fe30b462d06e8",
+        "libs/vkd3d/framepacer/util/util_sleep.cpp": "988245d17e4f83069a266b4b02ab5bc33027350cda1d89051ec4ac27f542b4d5",
+        "libs/vkd3d/framepacer/util/util_sleep.h": "258c186d4001aa46d120644f3da0f976703a38677e25a03e6172dc89b464f113",
+        "meson.build": "65944ee2fecd43aa40c1cac10d93529a5a86e962c012a5482460cc701e855ea1"
+      },
+      "absent_files": [],
+      "patches": {
+        "0001-framepacer-Fix-SleepValueFilter-and-use-measured-ada.patch": "48f96418837ba098b074f84cdae39fdf2ab544ab4752eb77a31c2ec0170f6105",
+        "0002-meson-identify-experimental-build.patch": "31eb8d093d60e0212098b29f20887bfaf99bbd15fab7dbef01325591adeda02c"
       }
     }
   ]

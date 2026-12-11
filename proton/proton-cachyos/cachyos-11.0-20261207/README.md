@@ -1,9 +1,12 @@
 # proton-cachyos: build with the Wine set
 
-A build recipe, not a patch set. [build.sh](build.sh) builds CachyOS Proton
+A patch set and build recipe. [build.sh](build.sh) builds CachyOS Proton
 from the commit in [base.json](base.json) with the
-[Wine set](../../../wine/cachyos-11.0-20261207/) applied, and packages it for
-Steam. The Wine set's README describes each patch and its evidence.
+[Wine](../../../wine/cachyos-11.0-20261207/),
+[DXVK](../../../graphics/dxvk/ac01fcec/),
+[dxvk-low-latency](../../../graphics/dxvk-low-latency/f1a4d403/),
+[vkd3d-low-latency](../../../graphics/vkd3d-low-latency/da999d4e/), and
+Proton wrapper patches applied, and packages it for Steam.
 
 ## Before you start
 
@@ -27,7 +30,7 @@ Steam. The Wine set's README describes each patch and its evidence.
 
 ```bash
 proton/proton-cachyos/cachyos-11.0-20261207/build.sh --ccache ~/src/proton-exp
-tar -xJf ~/src/proton-exp/proton-cachyos/build/proton-cachyos-exp-11.0-20261207-r5.tar.xz \
+tar -xJf ~/src/proton-exp/proton-cachyos/build/proton-cachyos-exp-11.0-20261207-r8.tar.xz \
     -C ~/.local/share/Steam/compatibilitytools.d/
 ```
 
@@ -36,7 +39,7 @@ For the Flatpak Steam, unpack into
 instead. The script prints both commands when it finishes.
 
 Options: `--build-name NAME` changes the name Steam shows (default
-`proton-cachyos-exp-11.0-20261207-r5`), `--container-engine podman|docker`
+`proton-cachyos-exp-11.0-20261207-r8`), `--container-engine podman|docker`
 selects the container runtime (default `podman`), `--jobs N` sets parallel
 make jobs (default `nproc`), `--ccache` reuses `~/.ccache`, and `--with-tts`
 opts back into text-to-speech libraries. A second run reuses the clone and
@@ -59,17 +62,24 @@ Compatibility.
 - The game must read raw mouse input. World of Warcraft does when
   `rawMouseEnable` is 1.
 - Runtime Wine switches (see the [Wine README](../../../wine/cachyos-11.0-20261207/README.md)):
-  - `WINE_RAWINPUT_RING=0` disables the in-process raw mouse ring for A/B comparison.
-  - `FAUDIO_SHORT_PERIOD=1` opts into the shorter 256-frame XAudio2 period on
-    PipeWire (off by default; avoid on Bluetooth sinks or systems with
-    `clock.min-quantum` above 256 frames).
+  - `WINE_RAWINPUT_RING=0` disables the in-process raw mouse and keyboard ring for A/B comparison.
+  - `FAUDIO_SHORT_PERIOD=0` disables the hardware-detected short XAudio2 period
+    (auto-enabled when PipeWire reports `minPeriod < defaultPeriod`, off on
+    Bluetooth or high `clock.min-quantum`); `FAUDIO_SHORT_PERIOD=<frames>`
+    overrides the period for A/B comparison.
+  - `WINE_AUDIO_SHARED_PERIODS=3` restores the 3-period shared buffer floor
+    (default `2` for event-driven `IAudioClient3` render streams).
+  - `WINE_TIMER_SLACK_NS=0` restores the Linux default `50,000 ns` timer slack
+    (default `1 ns`).
+  - `WINE_AFD_INPROC_POLL=0` disables in-process `ppoll()` for `ws2_32`
+    `select()` and `WSAPoll()` for A/B comparison (default enabled).
 - Battle.net shows a white window under the Wayland driver; add
   `--in-process-gpu` after `%command%` for the launcher.
 
 ## Verify
 
 ```bash
-~/.local/share/Steam/compatibilitytools.d/proton-cachyos-exp-11.0-20261207-r5/files/bin/wine --version
+~/.local/share/Steam/compatibilitytools.d/proton-cachyos-exp-11.0-20261207-r8/files/bin/wine --version
 ```
 
 The result ends in `-exp (CachyOS)`. While a game runs,
@@ -90,12 +100,30 @@ folder under `compatibilitytools.d` and restart Steam.
   `-march=znver5`. It runs only on Zen 5 CPUs and is not for sharing; r5
   (like r4) uses the release flags above.
 
+## Component stack & measured findings (`r6` -> `r7` -> `r8`)
+
+```mermaid
+flowchart TB
+    P["proton-cachyos wrapper (0001 physical-core DXVK thread count, 0002 -exp)"] --> W["wine-cachyos 0001-0020 (raw mouse+kbd ring, zero-IPC queue/wait/cursor/socket, PipeWire/FAudio, clock_nanosleep, no-overlay wineserver)"]
+    P --> D["DXVK + dxvk-low-latency (adaptive sleep overshoot + exact ns refresh + MAD outlier filter)"]
+    P --> V["vkd3d-proton + vkd3d-low-latency (SleepValueFilter fix + adaptive overshoot + MAD outlier filter)"]
+```
+
+| Milestone | Key measured findings (nanosecond resolution) |
+| --- | --- |
+| `r6` (Audio + Timers + Wayland + DXVK/VKD3D) | `NtDelayExecution(500 us)` p50 `52,000` -> `10,800 ns` (`-41,200 ns`); `xaudio2_9.dll` auto-short-period `30,000,000` -> `5,333,200 ns` (`-24,666,800 ns`, 0 underruns); `detect_shader_compiler_threads() == 8` on 8C/16T |
+| `r7` (Socket `ppoll()` + Overlay strip + Wayland mouse) | Live DX12 Warframe `wineserver` `74,350,000 ns/s` (`49,213` vol_cs/s) -> `4,027,012 ns/s` (`2,394` vol_cs/s, `-94.6%`) steady and `15,634,220 ns/s` (`7,014` vol_cs/s, `-79.0%`) active combat; `select(0)`/`WSAPoll(0)` p50 `4,800-5,200` -> `200 ns` (`-96%`) |
+| `r8` (Queue masks + `MsgWait(0)` + Cursor + `RIM_TYPEKEYBOARD` ring) | Isolated zero-contention A/B vs `r7`: `wineserver` total CPU `230,000,000` -> `20,000,000 ns` (`-91.3%`), vol_cs `222,056` -> `18,716` (`-91.6%`), alt `MsgWait`+`Peek` p50 `4,200` -> `300 ns` (`-92.9%`), `GetCursor`/`SetCursor` p50 `3,300` -> `100 ns` (`-97.0%`), `SendInput` kbd pair p50 `23,700` -> `16,900 ns` (`-28.7%`) |
+
 ## Tested on
 
 Newest first.
 
 | Date | Base | How far | Machine | Result |
 | --- | --- | --- | --- | --- |
+| 2026-12-11 | b3f5084f | Built, installed, measured | Ryzen 7 9800X3D, RTX 4090, CachyOS 7.3.8, XFS | Built locally as `proton-cachyos-ritzcustom-11.0-20261207-r8` (`CFLAGS="-O3 -march=znver5"`, `RUSTFLAGS="-Copt-level=3 -Ctarget-cpu=znver3"`, `--ccache`, zero compiler warnings across all patched files, SHA-512 verified) carrying all five patch sets (Wine 0001-0020, DXVK, dxvk-low-latency, vkd3d-low-latency, Proton wrapper). Isolated zero-contention A/B under `kwin_wayland --virtual` (`r8` vs `r7`): `wineserver` total CPU dropped `230,000,000` to `20,000,000 ns` (`-91.3%`) and vol_cs `222,056` to `18,716` (`-91.6%`); alternating `MsgWait(0, QS_ALLINPUT)`+`PeekMessage` p50 `4,200` to `300 ns` (`-92.9%`); `GetCursor`+no-op `SetCursor` p50 `3,300` to `100 ns` (`-97.0%`); zero-timeout `MsgWait` p50 `300` to `100 ns` (`-66.7%`); empty `PeekMessage` p50 `300` to `200 ns` (`-33.3%`); `SendInput` keydown+keyup+`WM_INPUT`+`WM_KEY*` pair p50 `23,700` to `16,900 ns` (`-28.7%`, `18,400 ns` with `WINE_RAWINPUT_RING=0`); all foreground raw mouse/keyboard, 1×1 `ClipCursor` click preservation, and cross-thread DirectInput-style worker raw input assertions (`200/200` kbd, `100/100` mouse) passed |
+| 2026-12-10 | b3f5084f | Built, installed, measured | Ryzen 7 9800X3D, RTX 4090, CachyOS 7.1.4, XFS | Built locally as `proton-cachyos-ritzcustom-11.0-20261207-r7` (`CFLAGS="-O3 -march=znver5"`, `RUSTFLAGS="-Copt-level=3 -Ctarget-cpu=znver3"`, `--ccache`, zero compiler warnings, SHA-512 verified) carrying all five patch sets (Wine 0001-0016, DXVK, dxvk-low-latency, vkd3d-low-latency, Proton wrapper). Live A/B verification: `gameoverlayrenderer.so` stripped from `wineserver` (`False`) while preserved in child Win32 `.exe` (`True`); in-process `ws2_32` `select(0)`/`WSAPoll(0)` p50 dropped from `4,800-5,200 ns` to `200 ns` (`-96%`), UDP `select(50 us)` p99 dropped from `307,000 ns` to `81,200 ns` (`-73.6%`), and `wineserver` CPU across 17,000 polls dropped from `76.97 ms` (`46,292` vol_cs) to `9.35 ms` (`5,786` vol_cs, `-87.9%`); Wayland/win32u input hot-path passed `500/500` key+raw-mouse ordering and `WH_MOUSE_LL` checks under isolated `kwin_wayland --virtual` |
+| 2026-12-10 | b3f5084f | Built, installed, measured | Ryzen 7 9800X3D, RTX 4090, CachyOS 7.1.4, XFS | Built locally as `proton-cachyos-ritzcustom-11.0-20261207-r6` (`CFLAGS="-O3 -march=znver5"`, `RUSTFLAGS="-Copt-level=3 -Ctarget-cpu=znver3"`, `--ccache`) carrying all five patch sets (Wine 0001-0013, DXVK, dxvk-low-latency, vkd3d-low-latency, Proton wrapper). Verified `wine --version` (`wine-11.0-exp (CachyOS)`), `detect_shader_compiler_threads() == 8` on 8C/16T, `NtDelayExecution(500 us)` p50 `52,000` to `10,800 ns` (`-41,200 ns`), `xaudio2_9.dll` auto-short-period `30,000,000` to `5,333,200 ns` (`-24,666,800 ns`) with 0 underruns, and Warframe fullscreen Wayland minimize/restore (`r5`) |
 | 2026-12-07 | b3f5084f | Updated | - | Recipe and `base.json` updated to `proton-cachyos` `b3f5084f` / `wine-cachyos` `c7da0b13` (default build name `proton-cachyos-exp-11.0-20261207-r5`); `bash -n build.sh` passes and all 8 Wine patches apply cleanly to `c7da0b13`; not yet rebuilt into a Proton tarball on this base |
 | 2026-11-17 | 0dc50634 | Built and installed | Ryzen 7 9800X3D, RTX 4090, CachyOS 7.3.4, XFS | Older recipe run from an empty WORKDIR as ritzcustom r3 with the eight Wine patches, `CFLAGS="-O3 -march=znver5"`, `RUSTFLAGS="-Copt-level=3 -Ctarget-cpu=znver3"` (the SDK's rustc 1.68 has no znver5), `--ccache --without-tts --jobs 16` (TTS later became off by default, opt-in via `--with-tts`). Two earlier runs stopped: three `extras` submodules had empty work trees after an interrupted clone, and Piper's download of `onnxruntime-linux-x64-1.14.1.tgz` from GitHub returned 404, which is why text-to-speech is left out. `wine --version` reads `wine-11.0-exp (CachyOS)`; both `xaudio2_9.dll` files hold `FAUDIO_SHORT_PERIOD`. Not yet played |
 | 2026-11-08 | 0dc50634 | Built | Ryzen 7 9800X3D, RTX 4090, CachyOS 7.3.3, XFS | build.sh run end to end from an empty WORKDIR, interrupted and resumed several times, with `--ccache`. Stopped in the i386 Wine fonts until Wine patch 6 was added; then built. `wine --version` reads `wine-11.0-exp (CachyOS)`; the fonts match the hand build. Not yet installed or played |

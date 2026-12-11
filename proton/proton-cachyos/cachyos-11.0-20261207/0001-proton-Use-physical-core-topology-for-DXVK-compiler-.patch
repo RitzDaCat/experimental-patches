@@ -1,0 +1,60 @@
+Subject: [PATCH] proton: Use physical core topology for DXVK compiler threads
+
+Detect physical core vs SMT topology from Linux sysfs instead of
+assigning os.cpu_count() - 2 shader compiler threads (14/16 logical CPUs
+on an 8C/16T SMT CPU). On SMT CPUs assign one compiler thread per physical
+core (leaving SMT capacity uncontended for game, CS, audio, and compositor
+threads), and respect explicit user DXVK_CONFIG overrides.
+---
+ proton | 31 ++++++++++++++++++++++++++++---
+ 1 file changed, 28 insertions(+), 3 deletions(-)
+
+diff --git a/proton b/proton
+index 4778ed7..9b1567c 100644
+--- a/proton
++++ b/proton
+@@ -51,6 +51,29 @@ CURRENT_PREFIX_VERSION="11.0-100"
+ PFX="Proton: "
+ ld_path_var = "LD_LIBRARY_PATH"
+ 
++def detect_shader_compiler_threads():
++    logical = os.cpu_count() or 1
++    physical_cores = set()
++    try:
++        cpu_root = "/sys/devices/system/cpu"
++        for entry in os.listdir(cpu_root):
++            if not entry.startswith("cpu") or not entry[3:].isdigit():
++                continue
++            for topo in ("topology/core_cpus_list", "topology/thread_siblings_list"):
++                path = os.path.join(cpu_root, entry, topo)
++                if os.path.isfile(path):
++                    with open(path, "r") as f:
++                        physical_cores.add(f.read().strip())
++                    break
++    except OSError:
++        physical_cores.clear()
++
++    physical = len(physical_cores) if physical_cores else logical
++    if logical > physical:
++        return max(2, physical)
++    return max(2, physical - 2) if physical > 4 else max(1, physical - 1)
++
++
+ def file_exists(s, *, follow_symlinks):
+     if follow_symlinks:
+         #'exists' returns False on broken symlinks
+@@ -2056,9 +2079,11 @@ class Session:
+             append_to_env_str(self.env, "DXVK_CONFIG", "dxvk.enableAsync=False", ";")
+ 
+         if "dxvkllasync" in self.compat_config:
+-            threads = os.cpu_count() - (2 if os.cpu_count() > 4 else (1 if os.cpu_count() > 2 else 0))
+-            append_to_env_str(self.env, "DXVK_CONFIG", f"dxvk.numCompilerThreads={threads}", ";")
+-            append_to_env_str(self.env, "DXVK_CONFIG", "dxvk.enableGraphicsPipelineLibrary=Auto", ";")
++            if "dxvk.numCompilerThreads" not in self.env.get("DXVK_CONFIG", ""):
++                threads = detect_shader_compiler_threads()
++                append_to_env_str(self.env, "DXVK_CONFIG", f"dxvk.numCompilerThreads={threads}", ";")
++            if "dxvk.enableGraphicsPipelineLibrary" not in self.env.get("DXVK_CONFIG", ""):
++                append_to_env_str(self.env, "DXVK_CONFIG", "dxvk.enableGraphicsPipelineLibrary=Auto", ";")
+ 
+         if "nvidialibs" in self.compat_config:
+             self.compat_config.add("nvcuda")

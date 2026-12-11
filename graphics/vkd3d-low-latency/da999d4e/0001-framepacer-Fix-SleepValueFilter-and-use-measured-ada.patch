@@ -1,0 +1,416 @@
+Subject: [PATCH] framepacer: Fix SleepValueFilter and use self-measured adaptive sleep
+
+Fix the missing return inside SleepValueFilter::push() for us == 0 and
+scale the zero-glitch debounce window to 2 active frame intervals.
+
+Replace the hardcoded 125 us Wine sleep threshold with self-calibrated
+runtime overshoot measurement, avoid spawning an unused ThreadedSleep
+worker thread, switch outlier rejection to median + 3*MAD, preserve
+nanosecond refresh intervals, and allow signed VKD3D_LOW_LATENCY_OFFSET.
+---
+ .../vkd3d/framepacer/framepacer_mode_low_latency.h |  44 ++++----
+ libs/vkd3d/framepacer/sleep_value_filter.h         |   9 +-
+ libs/vkd3d/framepacer/threaded_sleep.h             |  67 +----------
+ libs/vkd3d/framepacer/util/util_sleep.cpp          | 122 ++++++++++++++++-----
+ libs/vkd3d/framepacer/util/util_sleep.h            |  12 +-
+ 5 files changed, 139 insertions(+), 115 deletions(-)
+
+diff --git a/libs/vkd3d/framepacer/framepacer_mode_low_latency.h b/libs/vkd3d/framepacer/framepacer_mode_low_latency.h
+index 6808120..bef431b 100644
+--- a/libs/vkd3d/framepacer/framepacer_mode_low_latency.h
++++ b/libs/vkd3d/framepacer/framepacer_mode_low_latency.h
+@@ -56,14 +56,14 @@ namespace pacer {
+ 
+     public:
+ 
+-        LowLatencyMode(Mode mode, LatencyMarkersStorage* storage, FrameSync* frameSync, uint64_t firstFrameId, Device* device, int refreshRate = 0)
++        LowLatencyMode(Mode mode, LatencyMarkersStorage* storage, FrameSync* frameSync, uint64_t firstFrameId, Device* device, double refreshRate = 0.0)
+         : FramePacerMode(mode, mode == LOW_LATENCY ? "low-latency" : "low-latency-vrr", storage, frameSync, firstFrameId),
+             m_lowLatencyOffset(getLowLatencyOffset()), m_device(device) {
+             INFO( "lowLatencyOffset: %" PRIi32 "\n", m_lowLatencyOffset );
+ 
+-            if (refreshRate > 0) {
+-                m_vrrRefreshInterval = 1'000'000 / refreshRate;
+-                // Logger::info( str::format("  vrr refresh rate: ", refreshRate) );
++            if (refreshRate > 0.0) {
++                m_vrrRefreshIntervalNs = static_cast<int64_t>(1'000'000'000.0 / refreshRate + 0.5);
++                m_vrrRefreshInterval = static_cast<int32_t>((m_vrrRefreshIntervalNs + 500) / 1000);
+             }
+ 
+         }
+@@ -355,19 +355,23 @@ namespace pacer {
+ 
+         bool isOutlier( uint64_t frameId ) const {
+ 
+-            constexpr int32_t numLoop = 7;
+-            int32_t totalCpuTime = 0;
+-            for (int32_t i=1; i<numLoop; ++i) {
+-                const SyncProps& props = m_props[ (frameId-i) % m_props.size() ];
+-                totalCpuTime += props.cpuUntilGpuStart;
+-            }
++            constexpr size_t kSamples = 6;
++            std::array<int32_t, kSamples> vals;
++            for (size_t i = 0; i < kSamples; ++i)
++                vals[i] = m_props[(frameId - 1 - i) % m_props.size()].cpuUntilGpuStart;
++
++            std::sort(vals.begin(), vals.end());
++            int32_t median = (vals[kSamples / 2 - 1] + vals[kSamples / 2]) / 2;
+ 
+-            int32_t avgCpuTime = totalCpuTime / (numLoop-1);
+-            const SyncProps& props = m_props[ frameId % m_props.size() ];
+-            if (props.cpuUntilGpuStart > 1.3*avgCpuTime)
+-                return true;
++            std::array<int32_t, kSamples> dev;
++            for (size_t i = 0; i < kSamples; ++i)
++                dev[i] = std::abs(vals[i] - median);
++            std::sort(dev.begin(), dev.end());
++            int32_t mad = (dev[kSamples / 2 - 1] + dev[kSamples / 2]) / 2;
+ 
+-            return false;
++            int32_t margin = std::max(3 * mad, median / 8);
++            const SyncProps& props = m_props[frameId % m_props.size()];
++            return props.cpuUntilGpuStart > median + margin;
+ 
+         }
+ 
+@@ -474,11 +478,12 @@ namespace pacer {
+ 
+ 
+         static int32_t getLowLatencyOffset() {
+-            char env[8];
++            char env[16];
+             if (vkd3d_get_env_var("VKD3D_LOW_LATENCY_OFFSET", env, sizeof(env))) {
+-                unsigned long offset = strtoul(env, NULL, 0);
+-                offset = std::min( offset, 500UL );
+-                return offset;
++                long offset = strtol(env, NULL, 0);
++                if (offset < -10000L) offset = -10000L;
++                if (offset >  10000L) offset =  10000L;
++                return static_cast<int32_t>(offset);
+             }
+             // let us actually default to an offset of 100 microseconds
+             // since we are currently still missing to measure the blit
+@@ -488,6 +493,7 @@ namespace pacer {
+         const int32_t m_lowLatencyOffset;
+         Device* m_device;
+ 
++        int64_t m_vrrRefreshIntervalNs = { 0 };
+         int32_t m_vrrRefreshInterval = { 0 };
+         std::atomic<int32_t> m_vrrVSyncBuffer = { 0 };
+ 
+diff --git a/libs/vkd3d/framepacer/sleep_value_filter.h b/libs/vkd3d/framepacer/sleep_value_filter.h
+index 3d22a3c..9805112 100644
+--- a/libs/vkd3d/framepacer/sleep_value_filter.h
++++ b/libs/vkd3d/framepacer/sleep_value_filter.h
+@@ -18,11 +18,16 @@ namespace pacer {
+         void push( uint32_t us ) {
+ 
+             if (us == 0) {
++                uint32_t prev = m_minInterval.load(std::memory_order_acquire);
++                if (prev == 0)
++                    return;
+                 auto t = m_lastNonNull.load(std::memory_order_acquire);
+-                int64_t dur = std::chrono::duration_cast<std::chrono::milliseconds>(
++                int64_t durNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                     dxvk::high_resolution_clock::now() - t).count();
+-                if (dur > 20)
++                int64_t debounceNs = static_cast<int64_t>(prev) * 2000LL;
++                if (durNs >= debounceNs)
+                     m_minInterval.store( 0, std::memory_order_release );
++                return;
+             }
+ 
+             us = std::min( us, (uint32_t) 33333 );
+diff --git a/libs/vkd3d/framepacer/threaded_sleep.h b/libs/vkd3d/framepacer/threaded_sleep.h
+index 5447dca..6ff3493 100644
+--- a/libs/vkd3d/framepacer/threaded_sleep.h
++++ b/libs/vkd3d/framepacer/threaded_sleep.h
+@@ -15,77 +15,16 @@ namespace pacer {
+ 
+         using TimePoint = dxvk::Sleep::TimePoint;
+ 
+-        ThreadedSleep()
+-        : m_thread([this] { threadFunc(); })
+-        { }
++        ThreadedSleep() { }
+ 
+ 
+-        ~ThreadedSleep() {
+-
+-            m_stopped.store(true);
+-            m_start.signal_one();
+-            m_thread.join();
+-
+-        }
++        ~ThreadedSleep() { }
+ 
+ 
+         void sleepUntil( const TimePoint& t ) {
+-
+-            constexpr bool threadedSleep = false;
+-            if constexpr (!threadedSleep) {
+-                dxvk::Sleep::sleepUntil(dxvk::high_resolution_clock::now(), t);
+-                return;
+-            }
+-
+-            // don't sleep threaded if the sleep duration is too short
+-            // setup the wake up early enough so the scheduler "cannot" fail to miss "t"
+-
+-            TimePoint t2 = t - std::chrono::microseconds(150);
+-            if (dxvk::high_resolution_clock::now() - std::chrono::microseconds(100) < t2) {
+-
+-                m_t.store(t2);
+-                m_start.signal_one();
+-                m_finish.wait();
+-
+-            }
+-
+-            // spin-wait the remaining microseconds
+-
+-            TimePoint now;
+-            do {
+-                now = dxvk::high_resolution_clock::now();
+-            } while (now < t);
+-
+-        }
+-
+-    private:
+-
+-        void threadFunc() {
+-
+-            while (!m_stopped.load( std::memory_order_acquire)) {
+-
+-                m_start.wait();
+-                TimePoint t = m_t.load();
+-                dxvk::Sleep::sleepUntil( dxvk::high_resolution_clock::now(), t );
+-                m_finish.signal_one();
+-
+-            }
+-
+-            m_finish.signal_one();
+-
++            dxvk::Sleep::sleepUntil(dxvk::high_resolution_clock::now(), t);
+         }
+ 
+-        std::atomic<bool> m_stopped = { false };
+-
+-        sync::AtomicSignal m_start  = { "m_start", false };
+-        sync::AtomicSignal m_finish = { "m_finish", false };
+-
+-        std::atomic<TimePoint> m_t = { dxvk::high_resolution_clock::now() };
+-
+-        dxvk::thread m_thread;
+-
+-        static_assert( std::atomic<TimePoint>::is_always_lock_free );
+-
+     };
+ 
+ 
+diff --git a/libs/vkd3d/framepacer/util/util_sleep.cpp b/libs/vkd3d/framepacer/util/util_sleep.cpp
+index 059461e..f5d8772 100644
+--- a/libs/vkd3d/framepacer/util/util_sleep.cpp
++++ b/libs/vkd3d/framepacer/util/util_sleep.cpp
+@@ -20,16 +20,79 @@ namespace dxvk {
+   void Sleep::initialize() {
+     std::lock_guard lock(m_mutex);
+ 
+-    if (m_initialized.load())
++    if (m_initialized.load(std::memory_order_acquire))
+       return;
+ 
+     initializePlatformSpecifics();
+-    m_sleepThreshold = m_onWine ? m_sleepGranularity : 4 * m_sleepGranularity;
++    m_minThresholdTicks = std::chrono::duration_cast<TimerDuration>(10us).count();
++    m_maxThresholdTicks = std::chrono::duration_cast<TimerDuration>(4ms).count();
++    calibrateSleepOvershoot();
+ 
+     m_initialized.store(true, std::memory_order_release);
+   }
+ 
+ 
++  void Sleep::calibrateSleepOvershoot() {
++    constexpr int kProbeCount = 4;
++    const TimerDuration probe = std::chrono::duration_cast<TimerDuration>(50us);
++    int64_t peak = m_minThresholdTicks;
++
++    for (int i = 0; i < kProbeCount; ++i) {
++      TimePoint t0 = high_resolution_clock::now();
++      systemSleep(probe);
++      TimePoint t1 = high_resolution_clock::now();
++      int64_t actual = std::chrono::duration_cast<TimerDuration>(t1 - t0).count();
++      int64_t overshoot = actual - probe.count();
++      if (overshoot > peak)
++        peak = overshoot;
++    }
++
++    int64_t initial = peak + peak / 4;
++    if (initial < m_minThresholdTicks)
++      initial = m_minThresholdTicks;
++    if (initial > m_maxThresholdTicks)
++      initial = m_maxThresholdTicks;
++
++    m_sleepThresholdTicks.store(initial, std::memory_order_release);
++  }
++
++
++  void Sleep::recordOvershoot(int64_t overshootTicks) {
++    if (overshootTicks < 0)
++      overshootTicks = 0;
++    if (overshootTicks > m_maxThresholdTicks)
++      return;
++
++    int64_t desired = overshootTicks + overshootTicks / 4;
++    if (desired > m_maxThresholdTicks)
++      desired = m_maxThresholdTicks;
++
++    int64_t cur = m_sleepThresholdTicks.load(std::memory_order_relaxed);
++    while (desired > cur &&
++           !m_sleepThresholdTicks.compare_exchange_weak(cur, desired, std::memory_order_relaxed)) {
++    }
++
++    int64_t winPeak = m_windowPeakTicks.load(std::memory_order_relaxed);
++    while (desired > winPeak &&
++           !m_windowPeakTicks.compare_exchange_weak(winPeak, desired, std::memory_order_relaxed)) {
++    }
++
++    constexpr uint32_t kDecayWindow = 64;
++    if (m_windowSamples.fetch_add(1, std::memory_order_relaxed) + 1 >= kDecayWindow) {
++      m_windowSamples.store(0, std::memory_order_relaxed);
++      int64_t peak = m_windowPeakTicks.exchange(0, std::memory_order_relaxed);
++      int64_t target = peak > m_minThresholdTicks ? peak : m_minThresholdTicks;
++      int64_t curVal = m_sleepThresholdTicks.load(std::memory_order_relaxed);
++      if (target < curVal) {
++        int64_t next = curVal - (curVal - target) / 2;
++        if (next < target)
++          next = target;
++        m_sleepThresholdTicks.store(next, std::memory_order_relaxed);
++      }
++    }
++  }
++
++
+   void Sleep::initializePlatformSpecifics() {
+ #ifdef _WIN32
+     HMODULE ntdll = ::GetModuleHandleW(L"ntdll.dll");
+@@ -85,31 +148,30 @@ namespace dxvk {
+     if (duration <= TimerDuration::zero())
+       return t0;
+ 
+-    // If necessary, initialize function pointers and some values
+     if (!m_initialized.load(std::memory_order_acquire))
+       initialize();
+ 
+-    // Busy-wait for the last couple of milliseconds since sleeping
+-    // on Windows is highly inaccurate and inconsistent.
+-    // on Wine we get Linux timer precision, handle it differently
+-    TimerDuration sleepThreshold = m_sleepThreshold;
+-
+-    if (!m_onWine && m_sleepGranularity != TimerDuration::zero())
+-      sleepThreshold += duration / 6;
+-
+-    using std::chrono::microseconds;
+     TimePoint target = t0 + duration;
+-    TimePoint coarseTarget = target - sleepThreshold;
+-
+     TimePoint now = high_resolution_clock::now();
+ 
+-    while (now < coarseTarget) {
++    while (true) {
++      TimerDuration threshold(m_sleepThresholdTicks.load(std::memory_order_relaxed));
++      TimePoint coarseTarget = target - threshold;
++      if (now >= coarseTarget)
++        break;
++
+       TimerDuration sleepDuration = std::chrono::duration_cast<TimerDuration>(coarseTarget - now);
++      if (sleepDuration <= TimerDuration::zero())
++        break;
++
+       systemSleep(sleepDuration);
+-      now = high_resolution_clock::now();
++
++      TimePoint after = high_resolution_clock::now();
++      int64_t actual = std::chrono::duration_cast<TimerDuration>(after - now).count();
++      recordOvershoot(actual - sleepDuration.count());
++      now = after;
+     }
+ 
+-    // Busy-wait until we have slept long enough
+     while (now < target) {
+       pause();
+       now = high_resolution_clock::now();
+@@ -120,30 +182,34 @@ namespace dxvk {
+ 
+ 
+   Sleep::TimePoint Sleep::sleepCoarse(TimePoint t0, TimerDuration duration) {
+-    // this coarse sleep doesn't do the spin wait for minimum cpu usage
+     if (duration <= TimerDuration::zero())
+       return t0;
+ 
+-    // If necessary, initialize function pointers and some values
+     if (!m_initialized.load(std::memory_order_acquire))
+       initialize();
+ 
+-    TimerDuration sleepThreshold = m_sleepThreshold;
++    TimePoint target = t0 + duration;
++    TimePoint now = t0;
+ 
+-    TimerDuration remaining = duration;
+-    TimePoint t1 = t0;
++    while (true) {
++      TimerDuration threshold(m_sleepThresholdTicks.load(std::memory_order_relaxed));
++      TimePoint coarseTarget = target - threshold;
++      if (now >= coarseTarget)
++        break;
+ 
+-    while (remaining > sleepThreshold) {
+-      TimerDuration sleepDuration = remaining - sleepThreshold;
++      TimerDuration sleepDuration = std::chrono::duration_cast<TimerDuration>(coarseTarget - now);
++      if (sleepDuration <= TimerDuration::zero())
++        break;
+ 
+       systemSleep(sleepDuration);
+ 
+-      t1 = high_resolution_clock::now();
+-      remaining -= std::chrono::duration_cast<TimerDuration>(t1 - t0);
+-      t0 = t1;
++      TimePoint after = high_resolution_clock::now();
++      int64_t actual = std::chrono::duration_cast<TimerDuration>(after - now).count();
++      recordOvershoot(actual - sleepDuration.count());
++      now = after;
+     }
+ 
+-    return t1;
++    return now;
+   }
+ 
+ 
+diff --git a/libs/vkd3d/framepacer/util/util_sleep.h b/libs/vkd3d/framepacer/util/util_sleep.h
+index d9ad143..83aa56e 100644
+--- a/libs/vkd3d/framepacer/util/util_sleep.h
++++ b/libs/vkd3d/framepacer/util/util_sleep.h
+@@ -66,8 +66,12 @@ namespace dxvk {
+     using TimerDuration = std::chrono::nanoseconds;
+ #endif
+ 
+-    TimerDuration m_sleepGranularity = TimerDuration::zero();
+-    TimerDuration m_sleepThreshold   = TimerDuration::zero();
++    TimerDuration        m_sleepGranularity    = TimerDuration::zero();
++    std::atomic<int64_t> m_sleepThresholdTicks = { 0 };
++    std::atomic<int64_t> m_windowPeakTicks     = { 0 };
++    std::atomic<uint32_t> m_windowSamples      = { 0 };
++    int64_t              m_minThresholdTicks   = 0;
++    int64_t              m_maxThresholdTicks   = 0;
+ 
+     Sleep();
+ 
+@@ -75,6 +79,10 @@ namespace dxvk {
+ 
+     void initializePlatformSpecifics();
+ 
++    void calibrateSleepOvershoot();
++
++    void recordOvershoot(int64_t overshootTicks);
++
+     TimePoint sleep(TimePoint t0, TimerDuration duration);
+     TimePoint sleepCoarse(TimePoint t0, TimerDuration duration);
+ 

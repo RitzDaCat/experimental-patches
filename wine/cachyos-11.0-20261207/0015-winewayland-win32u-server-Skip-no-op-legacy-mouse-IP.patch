@@ -1,0 +1,441 @@
+From c530b50b6334882b1e106ff21b797f971664adc9 Mon Sep 17 00:00:00 2001
+From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 23:37:40 -0600
+Subject: [PATCH 15/15] winewayland, win32u, server: Skip no-op legacy mouse 
+ IPC and trim input overhead
+
+Eliminate four steady-state round-trips and per-packet locks on the Wine
+Wayland and win32u input hot path:
+
+1. Publish active desktop WH_MOUSE_LL hook count (mouse_ll_hooks) and
+   desktop->cursor_win in desktop_shm_t (protocol version 933).
+2. In win32u send_hardware_message(), short-circuit pure legacy
+   SEND_HWMSG_NO_RAW mouse moves when no WH_MOUSE_LL hook is active,
+   cursor_win matches hwnd, and clamping to desktop_shm->cursor.clip leaves
+   (cursor.x, cursor.y) unchanged (the steady-state 1x1 pointer-lock case).
+3. In win32u peek_message(), immediately refresh rawinput_ring ordered_seen
+   from queue_shm->wake_bits after PM_REMOVE dequeues a key or mouse-button
+   hardware message, preventing the raw mouse ring from stalling behind
+   wineserver during WASD + clicking.
+4. In winewayland.drv, gate update_mod_state() in keyboard_handle_key() on
+   an atomic mods_dirty flag updated only on keyboard enter or mods_locked
+   changes, and cache focused window scale on wayland_pointer to avoid
+   locking the global win_data table on every relative mouse packet.
+---
+ dlls/win32u/message.c                   | 72 +++++++++++++++++++++++++
+ dlls/winewayland.drv/wayland_keyboard.c | 10 +++-
+ dlls/winewayland.drv/wayland_pointer.c  | 44 ++++++++-------
+ dlls/winewayland.drv/wayland_surface.c  |  1 +
+ dlls/winewayland.drv/waylanddrv.h       |  4 ++
+ include/wine/server_protocol.h          |  4 +-
+ server/hook.c                           | 39 ++++++++++++--
+ server/protocol.def                     |  2 +
+ server/queue.c                          |  9 ++++
+ 9 files changed, 162 insertions(+), 23 deletions(-)
+
+diff --git a/dlls/win32u/message.c b/dlls/win32u/message.c
+index f29fdaebdd1..abce9982d4c 100644
+--- a/dlls/win32u/message.c
++++ b/dlls/win32u/message.c
+@@ -3264,6 +3264,19 @@ static int peek_message( MSG *msg, const struct peek_message_filter *filter )
+                 thread_info->client_info.message_pos   = MAKELONG( info.msg.pt.x, info.msg.pt.y );
+                 thread_info->client_info.message_time  = info.msg.time;
+                 thread_info->client_info.message_extra = msg_data->hardware.info;
++                if ((flags & PM_REMOVE) &&
++                    ((info.msg.message >= WM_KEYFIRST && info.msg.message <= WM_KEYLAST) ||
++                     (info.msg.message >= WM_LBUTTONDOWN && info.msg.message <= WM_XBUTTONDBLCLK)))
++                {
++                    LONG ordered_sent = rawinput_ring_ordered_sent();
++                    struct object_lock q_lock = OBJECT_LOCK_INIT;
++                    const queue_shm_t *queue_shm;
++                    UINT q_status, q_bits = 0;
++
++                    while ((q_status = get_shared_queue( &q_lock, &queue_shm )) == STATUS_PENDING)
++                        q_bits = queue_shm->wake_bits;
++                    if (!q_status) rawinput_ring_note_queue_bits( ordered_sent, q_bits );
++                }
+                 if (buffer != buffer_init) free( buffer );
+                 call_hooks( WH_GETMESSAGE, HC_ACTION, flags & PM_REMOVE, (LPARAM)msg, sizeof(*msg) );
+                 return 1;
+@@ -4072,6 +4085,65 @@ NTSTATUS send_hardware_message( HWND hwnd, UINT flags, const INPUT *input, LPARA
+     else if (input->type != INPUT_MOUSE && !(flags & SEND_HWMSG_NO_RAW))
+         rawinput_ring_note_server_input();
+ 
++    /* Skip wineserver IPC for pure legacy mouse moves that clamp to the
++     * unchanged cursor position and cursor window with no WH_MOUSE_LL hook
++     * active (the steady-state case under 1x1 pointer lock / ClipCursor). */
++    if (input->type == INPUT_MOUSE && (server_flags & SEND_HWMSG_NO_RAW) &&
++        !(server_flags & SEND_HWMSG_INJECTED) && hwnd &&
++        (input->mi.dwFlags & MOUSEEVENTF_MOVE) && !(input->mi.dwFlags & ~MOUSE_MOVE_FLAGS))
++    {
++        struct object_lock desktop_lock = OBJECT_LOCK_INIT;
++        const desktop_shm_t *desktop_shm;
++        UINT status, ll_hooks = 1;
++        HWND cursor_win = 0;
++        int cur_x = 0, cur_y = 0;
++        RECT clip = {0};
++
++        while ((status = get_shared_desktop( &desktop_lock, &desktop_shm )) == STATUS_PENDING)
++        {
++            ll_hooks   = desktop_shm->mouse_ll_hooks;
++            cur_x      = desktop_shm->cursor.x;
++            cur_y      = desktop_shm->cursor.y;
++            clip.left  = desktop_shm->cursor.clip.left;
++            clip.top   = desktop_shm->cursor.clip.top;
++            clip.right = desktop_shm->cursor.clip.right;
++            clip.bottom = desktop_shm->cursor.clip.bottom;
++            cursor_win = wine_server_ptr_handle( desktop_shm->cursor_win );
++        }
++        if (!status && !ll_hooks && cursor_win == hwnd &&
++            clip.left < clip.right && clip.top < clip.bottom)
++        {
++            int tx, ty;
++            if (input->mi.dwFlags & MOUSEEVENTF_ABSOLUTE)
++            {
++                if (flags & SEND_HWMSG_NO_RAW)
++                {
++                    RECT r = { input->mi.dx, input->mi.dy, input->mi.dx, input->mi.dy };
++                    UINT dpi = get_thread_dpi();
++                    r = map_rect_raw_to_virt( r, dpi );
++                    r = map_rect_virt_to_raw( r, dpi );
++                    tx = r.left;
++                    ty = r.top;
++                }
++                else
++                {
++                    tx = input->mi.dx;
++                    ty = input->mi.dy;
++                }
++            }
++            else
++            {
++                tx = cur_x + input->mi.dx;
++                ty = cur_y + input->mi.dy;
++            }
++            if (tx > clip.right - 1) tx = clip.right - 1;
++            if (tx < clip.left) tx = clip.left;
++            if (ty > clip.bottom - 1) ty = clip.bottom - 1;
++            if (ty < clip.top) ty = clip.top;
++            if (tx == cur_x && ty == cur_y) return STATUS_SUCCESS;
++        }
++    }
++
+     SERVER_START_REQ( send_hardware_message )
+     {
+         req->win        = wine_server_user_handle( hwnd );
+diff --git a/dlls/winewayland.drv/wayland_keyboard.c b/dlls/winewayland.drv/wayland_keyboard.c
+index 9de31bfdee8..c1a296bb773 100644
+--- a/dlls/winewayland.drv/wayland_keyboard.c
++++ b/dlls/winewayland.drv/wayland_keyboard.c
+@@ -932,6 +932,7 @@ static void keyboard_handle_enter(void *private, struct wl_keyboard *wl_keyboard
+     pthread_mutex_lock(&keyboard->mutex);
+     keyboard->focused_hwnd = hwnd;
+     pthread_mutex_unlock(&keyboard->mutex);
++    InterlockedExchange(&keyboard->mods_dirty, 1);
+ 
+     NtUserPostMessage(hwnd, WM_INPUTLANGCHANGEREQUEST, 0 /*FIXME*/, (LPARAM)keyboard_hkl);
+     NtUserPostMessage(hwnd, WM_WINE_WINDOW_STATE_CHANGED, 0, 0);
+@@ -1071,7 +1072,9 @@ static void keyboard_handle_key(void *data, struct wl_keyboard *wl_keyboard,
+     input.ki.dwFlags = KEYEVENTF_SCANCODE;
+     if (scan & ~0xff) input.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
+ 
+-    if (key != KEY_CAPSLOCK && key != KEY_SCROLLLOCK && key != KEY_NUMLOCK)
++    if (key != KEY_CAPSLOCK && key != KEY_SCROLLLOCK && key != KEY_NUMLOCK &&
++        __atomic_load_n(&process_wayland.keyboard.mods_dirty, __ATOMIC_ACQUIRE) &&
++        InterlockedExchange(&process_wayland.keyboard.mods_dirty, 0))
+         update_mod_state(hwnd);
+ 
+     if (state == WL_KEYBOARD_KEY_STATE_RELEASED) input.ki.dwFlags |= KEYEVENTF_KEYUP;
+@@ -1098,6 +1101,11 @@ static void keyboard_handle_modifiers(void *data, struct wl_keyboard *wl_keyboar
+     pthread_mutex_lock(&keyboard->mutex);
+     xkb_state_update_mask(keyboard->xkb_state, mods_depressed, mods_latched,
+                           mods_locked, 0, 0, xkb_group);
++    if (keyboard->mods_locked != mods_locked)
++    {
++        keyboard->mods_locked = mods_locked;
++        InterlockedExchange(&keyboard->mods_dirty, 1);
++    }
+     pthread_mutex_unlock(&keyboard->mutex);
+ 
+     set_current_xkb_group(xkb_group);
+diff --git a/dlls/winewayland.drv/wayland_pointer.c b/dlls/winewayland.drv/wayland_pointer.c
+index 86b959d9f3b..5d2e21e6664 100644
+--- a/dlls/winewayland.drv/wayland_pointer.c
++++ b/dlls/winewayland.drv/wayland_pointer.c
+@@ -197,6 +197,8 @@ static void pointer_handle_enter(void *data, struct wl_pointer *wl_pointer,
+                                  wl_fixed_t sx, wl_fixed_t sy)
+ {
+     struct wayland_pointer *pointer = &process_wayland.pointer;
++    struct wayland_win_data *win_data;
++    double scale = 1.0;
+     HWND hwnd;
+ 
+     InterlockedExchange(&process_wayland.input_serial, serial);
+@@ -208,8 +210,15 @@ static void pointer_handle_enter(void *data, struct wl_pointer *wl_pointer,
+ 
+     TRACE("hwnd=%p\n", hwnd);
+ 
++    if ((win_data = wayland_win_data_get(hwnd)))
++    {
++        if (win_data->wayland_surface) scale = win_data->wayland_surface->window.scale;
++        wayland_win_data_release(win_data);
++    }
++
+     pthread_mutex_lock(&pointer->mutex);
+     pointer->focused_hwnd = hwnd;
++    pointer->focused_scale = scale;
+     pointer->enter_serial = serial;
+     pthread_mutex_unlock(&pointer->mutex);
+ 
+@@ -239,6 +248,7 @@ static void pointer_handle_leave(void *data, struct wl_pointer *wl_pointer,
+ 
+     pthread_mutex_lock(&pointer->mutex);
+     pointer->focused_hwnd = NULL;
++    pointer->focused_scale = 1.0;
+     pointer->enter_serial = 0;
+     pthread_mutex_unlock(&pointer->mutex);
+ }
+@@ -484,17 +494,14 @@ static const struct wl_pointer_listener pointer_listener =
+ #endif
+ };
+ 
+-/**********************************************************************
+- *          wayland_motion_delta_to_window
+- *
+- * Converts the surface-local delta to window (logical) coordinate delta.
+- */
+-static void wayland_motion_delta_to_window(struct wayland_surface *surface,
+-                                           double surface_x, double surface_y,
+-                                           double *window_x, double *window_y)
++void wayland_pointer_update_focused_scale(HWND hwnd, double scale)
+ {
+-    *window_x = surface_x * surface->window.scale;
+-    *window_y = surface_y * surface->window.scale;
++    struct wayland_pointer *pointer = &process_wayland.pointer;
++
++    pthread_mutex_lock(&pointer->mutex);
++    if (pointer->focused_hwnd == hwnd)
++        pointer->focused_scale = scale;
++    pthread_mutex_unlock(&pointer->mutex);
+ }
+ 
+ /* Some compositors seem to have broken rawinput so allow users to disable/adjust sensitivity */
+@@ -523,21 +530,21 @@ static void relative_pointer_v1_relative_motion(void *private,
+                                                 wl_fixed_t dx_unaccel, wl_fixed_t dy_unaccel)
+ {
+     HWND hwnd;
+-    struct wayland_win_data *data;
++    double win_scale = 1.0;
+     double screen_x = 0.0, screen_y = 0.0;
+     double raw_x = 0.0, raw_y = 0.0;
+     double scale = get_rawinput_scale();
+     struct wayland_pointer *pointer = &process_wayland.pointer;
+     struct wayland_pointer_frame *frame = &pointer->frame;
+ 
+-    if (!(hwnd = wayland_pointer_get_focused_hwnd())) return;
+-    if (!(data = wayland_win_data_get(hwnd))) return;
++    pthread_mutex_lock(&pointer->mutex);
++    hwnd = pointer->focused_hwnd;
++    win_scale = pointer->focused_scale;
++    pthread_mutex_unlock(&pointer->mutex);
++    if (!hwnd) return;
+ 
+-    wayland_motion_delta_to_window(data->wayland_surface,
+-                                   wl_fixed_to_double(dx),
+-                                   wl_fixed_to_double(dy),
+-                                   &screen_x, &screen_y);
+-    wayland_win_data_release(data);
++    screen_x = wl_fixed_to_double(dx) * win_scale;
++    screen_y = wl_fixed_to_double(dy) * win_scale;
+ 
+     if (scale > 0.0)
+     {
+@@ -572,6 +579,7 @@ void wayland_pointer_init(struct wl_pointer *wl_pointer)
+     pthread_mutex_lock(&pointer->mutex);
+     pointer->wl_pointer = wl_pointer;
+     pointer->focused_hwnd = NULL;
++    pointer->focused_scale = 1.0;
+     pointer->enter_serial = 0;
+     if (process_wayland.zwp_relative_pointer_manager_v1)
+     {
+diff --git a/dlls/winewayland.drv/wayland_surface.c b/dlls/winewayland.drv/wayland_surface.c
+index a9eba6c9dde..38055dcbb8c 100644
+--- a/dlls/winewayland.drv/wayland_surface.c
++++ b/dlls/winewayland.drv/wayland_surface.c
+@@ -298,6 +298,7 @@ void wp_fractional_scale_handle_scale(void* user_data,
+     surface->window.scale = scale;
+ 
+     wayland_win_data_release(data);
++    wayland_pointer_update_focused_scale(hwnd, scale);
+ 
+     NtUserExposeWindowSurface(hwnd, 0, NULL, 0);
+     NtUserPostMessage(hwnd, WM_WINE_UPDATEWINDOWSTATE, 0, 0);
+diff --git a/dlls/winewayland.drv/waylanddrv.h b/dlls/winewayland.drv/waylanddrv.h
+index 5a03363224a..863be459ce0 100644
+--- a/dlls/winewayland.drv/waylanddrv.h
++++ b/dlls/winewayland.drv/waylanddrv.h
+@@ -113,6 +113,8 @@ struct wayland_keyboard
+     struct xkb_context *xkb_context;
+     struct xkb_state *xkb_state;
+     HWND focused_hwnd;
++    uint32_t mods_locked;
++    LONG mods_dirty;
+     pthread_mutex_t mutex;
+     /* scancode -> keystate mapping. The keyboard state is the same across every instance of a seat.
+      * We bind to the first seat each time, and this first bind seat should be the same every time. */
+@@ -168,6 +170,7 @@ struct wayland_pointer
+     struct zwp_relative_pointer_v1 *zwp_relative_pointer_v1;
+     struct wp_cursor_shape_device_v1 *wp_cursor_shape_device_v1;
+     HWND focused_hwnd;
++    double focused_scale;
+     HWND constraint_hwnd;
+     BOOL pending_warp;
+     POINT warp;
+@@ -569,6 +572,7 @@ void WAYLAND_ReleaseKbdTables(const KBDTABLES *);
+ void wayland_pointer_init(struct wl_pointer *wl_pointer);
+ void wayland_pointer_deinit(void);
+ void wayland_pointer_clear_constraint(void);
++void wayland_pointer_update_focused_scale(HWND hwnd, double scale);
+ 
+ 
+ /**********************************************************************
+diff --git a/include/wine/server_protocol.h b/include/wine/server_protocol.h
+index 45aea8abfca..e4c96d0b321 100644
+--- a/include/wine/server_protocol.h
++++ b/include/wine/server_protocol.h
+@@ -1005,6 +1005,8 @@ typedef volatile struct
+     unsigned __int64     monitor_serial;
+     unsigned __int64     keystate_serial;
+     unsigned int         rawinput_mouse_sinks;
++    unsigned int         mouse_ll_hooks;
++    user_handle_t        cursor_win;
+ } desktop_shm_t;
+ 
+ 
+@@ -7254,6 +7256,6 @@ union generic_reply
+     struct fsync_free_shm_idx_reply fsync_free_shm_idx_reply;
+ };
+ 
+-#define SERVER_PROTOCOL_VERSION 932
++#define SERVER_PROTOCOL_VERSION 933
+ 
+ #endif /* __WINE_WINE_SERVER_PROTOCOL_H */
+diff --git a/server/hook.c b/server/hook.c
+index fe3c0459651..934dc78158e 100644
+--- a/server/hook.c
++++ b/server/hook.c
+@@ -32,6 +32,7 @@
+ #include "winuser.h"
+ #include "winternl.h"
+ 
++#include "file.h"
+ #include "object.h"
+ #include "process.h"
+ #include "request.h"
+@@ -133,6 +134,26 @@ static int run_hook_in_thread( struct hook *hook, struct thread *thread )
+     return 1;
+ }
+ 
++/* publish the count of active WH_MOUSE_LL global hooks into desktop shared memory */
++static void update_desktop_mouse_ll_hooks( struct desktop *desktop )
++{
++    unsigned int count = 0;
++    struct hook *hook;
++
++    if (!desktop || !desktop->shared) return;
++    if (desktop->global_hooks)
++    {
++        LIST_FOR_EACH_ENTRY( hook, &desktop->global_hooks->hooks[WH_MOUSE_LL - WH_MINHOOK],
++                             struct hook, chain )
++            if (hook->proc) count++;
++    }
++    SHARED_WRITE_BEGIN( desktop->shared, desktop_shm_t )
++    {
++        shared->mouse_ll_hooks = count;
++    }
++    SHARED_WRITE_END;
++}
++
+ /* create a new hook and add it to the specified table */
+ static struct hook *add_hook( struct desktop *desktop, struct process *process, struct thread *thread, int index, int global,
+                               int event_min, int event_max, int flags, client_ptr_t proc, int unicode,
+@@ -172,10 +193,14 @@ static struct hook *add_hook( struct desktop *desktop, struct process *process,
+ 
+     if (!global)
+         add_queue_hook_count( hook->thread, index, 1 );
+-    else LIST_FOR_EACH_ENTRY( thread, &desktop->threads, struct thread, desktop_entry )
++    else
+     {
+-        if (!run_hook_in_thread( hook, thread )) continue;
+-        add_queue_hook_count( thread, index, 1 );
++        LIST_FOR_EACH_ENTRY( thread, &desktop->threads, struct thread, desktop_entry )
++        {
++            if (!run_hook_in_thread( hook, thread )) continue;
++            add_queue_hook_count( thread, index, 1 );
++        }
++        if (index == WH_MOUSE_LL - WH_MINHOOK) update_desktop_mouse_ll_hooks( desktop );
+     }
+ 
+     return hook;
+@@ -309,6 +334,7 @@ static void remove_hook( struct hook *hook )
+ {
+     struct desktop *desktop = hook->desktop;
+     int global = hook->table == desktop->global_hooks;
++    int is_mouse_ll = global && hook->index == WH_MOUSE_LL - WH_MINHOOK;
+     struct thread *thread;
+ 
+     if (!global)
+@@ -319,10 +345,17 @@ static void remove_hook( struct hook *hook )
+         add_queue_hook_count( thread, hook->index, -1 );
+     }
+ 
++    if (is_mouse_ll) grab_object( desktop );
+     if (hook->table->counts[hook->index])
+         hook->proc = 0; /* chain is in use, just mark it and return */
+     else
+         free_hook( hook );
++
++    if (is_mouse_ll)
++    {
++        update_desktop_mouse_ll_hooks( desktop );
++        release_object( desktop );
++    }
+ }
+ 
+ /* update the thread message queue hooks counters from the desktop global hooks */
+diff --git a/server/protocol.def b/server/protocol.def
+index 40eee6bc1dc..309b3ff4d9b 100644
+--- a/server/protocol.def
++++ b/server/protocol.def
+@@ -1021,6 +1021,8 @@ typedef volatile struct
+     unsigned __int64     monitor_serial;   /* winstation monitor update counter */
+     unsigned __int64     keystate_serial;  /* keystate update counter */
+     unsigned int         rawinput_mouse_sinks; /* processes with a RIDEV_INPUTSINK mouse registration */
++    unsigned int         mouse_ll_hooks;   /* active desktop WH_MOUSE_LL hooks */
++    user_handle_t        cursor_win;       /* window currently under the cursor */
+ } desktop_shm_t;
+ 
+ /* rawinput_mouse_sinks of a desktop that is not its winstation input desktop */
+diff --git a/server/queue.c b/server/queue.c
+index 48149d99787..5a384394aaa 100644
+--- a/server/queue.c
++++ b/server/queue.c
+@@ -563,6 +563,15 @@ static int update_desktop_cursor_window( struct desktop *desktop, user_handle_t
+     struct thread_input *input;
+     desktop->cursor_win = win;
+ 
++    if (updated && desktop->shared)
++    {
++        SHARED_WRITE_BEGIN( desktop->shared, desktop_shm_t )
++        {
++            shared->cursor_win = win;
++        }
++        SHARED_WRITE_END;
++    }
++
+     if (updated && (input = get_desktop_cursor_thread_input( desktop )))
+     {
+         input_shm_t *input_shm = input->shared;
+-- 
+2.56.1
+

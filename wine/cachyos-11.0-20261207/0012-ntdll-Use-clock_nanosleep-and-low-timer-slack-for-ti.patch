@@ -1,0 +1,200 @@
+Subject: [PATCH] ntdll: Use clock_nanosleep and low timer slack for timed waits
+
+Set PR_SET_TIMERSLACK to 1 ns once at Wine and wineserver startup
+(overridable via WINE_TIMER_SLACK_NS, 0 keeps the kernel default),
+eliminating Linux's 50,000 ns default coalescing slack on sleeps, futex
+waits, ppoll, and wineserver epoll_pwait2 waitable timers.
+
+Replace select() and the redundant 3-syscall NtYieldExecution() on
+non-zero NtDelayExecution() waits with clock_nanosleep(TIMER_ABSTIME)
+at 100 ns resolution, and report 5000 (0.5 ms) from NtQueryTimerResolution
+and NtSetTimerResolution to match Windows 10/11.
+---
+ dlls/ntdll/unix/loader.c | 24 +++++++++++++++++
+ dlls/ntdll/unix/sync.c   | 70 +++++++++++++++++++++++++++++++++++++++---------
+ server/main.c            | 16 +++++++++++
+ 3 files changed, 98 insertions(+), 12 deletions(-)
+
+diff --git a/dlls/ntdll/unix/loader.c b/dlls/ntdll/unix/loader.c
+index 6cf894f..f5a1120 100644
+--- a/dlls/ntdll/unix/loader.c
++++ b/dlls/ntdll/unix/loader.c
+@@ -55,6 +55,9 @@
+ #ifdef HAVE_SYS_RESOURCE_H
+ # include <sys/resource.h>
+ #endif
++#ifdef HAVE_SYS_PRCTL_H
++# include <sys/prctl.h>
++#endif
+ #include <limits.h>
+ #ifdef HAVE_SYS_SYSCTL_H
+ # include <sys/sysctl.h>
+@@ -2412,10 +2415,31 @@ static void hacks_init(void)
+ /***********************************************************************
+  *           start_main_thread
+  */
++static void init_timer_slack(void)
++{
++#if defined(__linux__) && defined(HAVE_PRCTL) && defined(PR_SET_TIMERSLACK)
++    const char *env = getenv( "WINE_TIMER_SLACK_NS" );
++    unsigned long slack = 1;
++
++    if (env && *env)
++    {
++        char *end;
++        errno = 0;
++        slack = strtoul( env, &end, 10 );
++        if (errno || end == env || *end)
++            slack = 1;
++    }
++    if (slack > 0)
++        prctl( PR_SET_TIMERSLACK, slack, 0, 0, 0 );
++#endif
++}
++
+ static void start_main_thread(void)
+ {
+     TEB *teb = virtual_alloc_first_teb();
+ 
++    init_timer_slack();
++
+     signal_init_threading();
+     dbg_init();
+     startup_info_size = server_init_process();
+diff --git a/dlls/ntdll/unix/sync.c b/dlls/ntdll/unix/sync.c
+index 88fb244..f0e7b38 100644
+--- a/dlls/ntdll/unix/sync.c
++++ b/dlls/ntdll/unix/sync.c
+@@ -2474,6 +2474,35 @@ NTSTATUS WINAPI NtDelayExecution( BOOLEAN alertable, const LARGE_INTEGER *timeou
+     }
+     else if (timeout->QuadPart < 0)
+     {
++#if defined(__linux__) && defined(HAVE_CLOCK_GETTIME)
++        struct timespec ts;
++        ULONGLONG ticks = -(ULONGLONG)timeout->QuadPart;
++        ULONGLONG sec = ticks / TICKSPERSEC;
++        long nsec = (long)((ticks % TICKSPERSEC) * 100);
++        ULONGLONG max_sec = (sizeof(time_t) == 4) ? (ULONGLONG)INT32_MAX : (ULONGLONG)LONG_MAX;
++
++        if (!clock_gettime( CLOCK_MONOTONIC, &ts ))
++        {
++            long sum_nsec = ts.tv_nsec + nsec;
++            if (sum_nsec >= 1000000000L)
++            {
++                sum_nsec -= 1000000000L;
++                sec++;
++            }
++            if ((ULONGLONG)ts.tv_sec >= max_sec || sec >= max_sec - (ULONGLONG)ts.tv_sec)
++            {
++                ts.tv_sec = (time_t)max_sec;
++                ts.tv_nsec = 999999999L;
++            }
++            else
++            {
++                ts.tv_sec += (time_t)sec;
++                ts.tv_nsec = sum_nsec;
++            }
++            while (clock_nanosleep( CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL ) == EINTR) {}
++            return STATUS_SUCCESS;
++        }
++#endif
+         timeout_t when = -timeout->QuadPart, diff;
+         LARGE_INTEGER now;
+ 
+@@ -2498,11 +2527,34 @@ NTSTATUS WINAPI NtDelayExecution( BOOLEAN alertable, const LARGE_INTEGER *timeou
+         timeout_t when = timeout->QuadPart, diff;
+         LARGE_INTEGER now;
+ 
+-        /* Note that we yield after establishing the desired timeout, but
+-           we only care about the result of the yield for zero timeouts */
+-        status = NtYieldExecution();
+-        if (!when) return status;
++        if (!when) return NtYieldExecution();
+ 
++#if defined(__linux__) && defined(HAVE_CLOCK_GETTIME)
++        {
++            ULONGLONG epoch = (ULONGLONG)SECS_1601_TO_1970 * TICKSPERSEC;
++            ULONGLONG max_sec = (sizeof(time_t) == 4) ? (ULONGLONG)INT32_MAX : (ULONGLONG)LONG_MAX;
++            struct timespec ts;
++
++            if ((ULONGLONG)when <= epoch) return STATUS_SUCCESS;
++            {
++                ULONGLONG ticks = (ULONGLONG)when - epoch;
++                ULONGLONG sec = ticks / TICKSPERSEC;
++                long nsec = (long)((ticks % TICKSPERSEC) * 100);
++                if (sec >= max_sec)
++                {
++                    ts.tv_sec = (time_t)max_sec;
++                    ts.tv_nsec = 999999999L;
++                }
++                else
++                {
++                    ts.tv_sec = (time_t)sec;
++                    ts.tv_nsec = nsec;
++                }
++                while (clock_nanosleep( CLOCK_REALTIME, TIMER_ABSTIME, &ts, NULL ) == EINTR) {}
++                return STATUS_SUCCESS;
++            }
++        }
++#endif
+         for (;;)
+         {
+             struct timeval tv;
+@@ -2577,7 +2629,7 @@ NTSTATUS WINAPI NtSetSystemTime( const LARGE_INTEGER *new, LARGE_INTEGER *old )
+ NTSTATUS WINAPI NtQueryTimerResolution( ULONG *min_res, ULONG *max_res, ULONG *current_res )
+ {
+     TRACE( "(%p,%p,%p)\n", min_res, max_res, current_res );
+-    *max_res = *current_res = 10000; /* See NtSetTimerResolution() */
++    *max_res = *current_res = 5000; /* 0.5 ms, matching Windows 10/11 hrtimer resolution */
+     *min_res = 156250;
+     return STATUS_SUCCESS;
+ }
+@@ -2592,13 +2644,7 @@ NTSTATUS WINAPI NtSetTimerResolution( ULONG res, BOOLEAN set, ULONG *current_res
+ 
+     TRACE( "(%u,%u,%p), semi-stub!\n", res, set, current_res );
+ 
+-    /* Wine has no support for anything other that 1 ms and does not keep of
+-     * track resolution requests anyway.
+-     * Fortunately NtSetTimerResolution() should ignore requests to lower the
+-     * timer resolution. So by claiming that 'some other process' requested the
+-     * max resolution already, there no need to actually change it.
+-     */
+-    *current_res = 10000;
++    *current_res = 5000;
+ 
+     /* Just keep track of whether this process requested a specific timer
+      * resolution.
+diff --git a/server/main.c b/server/main.c
+index 7f6912b..0e6843d 100644
+--- a/server/main.c
++++ b/server/main.c
+@@ -34,6 +34,9 @@
+ #ifdef HAVE_SYS_SYSCTL_H
+ # include <sys/sysctl.h>
+ #endif
++#ifdef HAVE_SYS_PRCTL_H
++# include <sys/prctl.h>
++#endif
+ 
+ #include "object.h"
+ #include "file.h"
+@@ -258,6 +261,19 @@ int main( int argc, char *argv[] )
+     signal( SIGTERM, sigterm_handler );
+     signal( SIGABRT, sigterm_handler );
+     init_limits();
++#if defined(__linux__) && defined(HAVE_PRCTL) && defined(PR_SET_TIMERSLACK)
++    {
++        const char *env = getenv( "WINE_TIMER_SLACK_NS" );
++        unsigned long slack = 1;
++        if (env && *env)
++        {
++            char *end;
++            slack = strtoul( env, &end, 10 );
++            if (end == env || *end) slack = 1;
++        }
++        if (slack > 0) prctl( PR_SET_TIMERSLACK, slack, 0, 0, 0 );
++    }
++#endif
+ 
+     sock_init();
+     open_master_socket();

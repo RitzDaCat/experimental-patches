@@ -4,6 +4,7 @@
 | --- | --- | --- | --- |
 | [CachyOS 7.3 (`sched_ext`)](sched-ext/cachyos-7.3/) | `cachyos-7.3.8-1`, `6cbeb8c5e34e` | `series.all` | 2026-12-06: strict apply; all 12 linked `.o` units (13 touched `.c` files) compile (Clang 23.1.5, LLVM=1, ThinLTO, 0 warnings). 2026-10-22 on 7.3.0-3: also the scalar-bitops BPF object and skeleton |
 | [CachyOS 7.3 (`usb-hid-poll`)](usb-hid-poll/cachyos-7.3/) | `cachyos-7.3.8-1`, `6cbeb8c5e34e` | `series` | 2026-12-06: strict apply (all 3 patches); all 3 touched objects compile (Clang 23.1.5, LLVM=1, ThinLTO, 0 warnings); standalone QEMU VM harness included |
+| [CachyOS 7.3 (`usb-xhci-imod`)](usb-xhci-imod/cachyos-7.3/) | `cachyos-7.3.8-1`, `6cbeb8c5e34e` | `series` | 2026-12-11: strict apply (2 patches); `xhci.o`, `xhci-mem.o`, `xhci-pci.o`, and `xhci-pci-prom21.o` compile with `-Werror` (Clang 23.1.5, LLVM=1, ThinLTO, 0 warnings) |
 | [TJ for 7.4](sched-ext-tj/for-7.4/) | `for-7.4`, `1f5dde349ac2` | `series.all` | 2026-10-22: same checks as CachyOS 7.3.0-3; 12 linked `.o` units checked with proxy execution off and on |
 | [TJ integration](sched-ext-tj/for-next/) | `for-next`, `05fb9c3599fa` | `series.all` | 2026-12-03: strict apply; all 13 touched `.c` files compile (12 linked `.o` units, Clang 23.1.5, 0 warnings; proxy execution last explicitly checked on `f7008fb94ee0`) |
 
@@ -16,7 +17,8 @@ onto their exact source. The CachyOS 7.2 sets are in git history; their
 evidence is in the 7.3 set's test history. The standalone
 [upstream proposals](sched-ext/upstream/) remain separate (archival 7.2.9-1
 snapshot), and [USB HID minimum-interval polling](usb-hid-poll/cachyos-7.3/)
-is a disjoint driver track on CachyOS 7.3.8-1.
+and [xHCI configurable interrupter moderation](usb-xhci-imod/cachyos-7.3/)
+are disjoint driver tracks on CachyOS 7.3.8-1.
 
 ## Features and series (`sched_ext`)
 

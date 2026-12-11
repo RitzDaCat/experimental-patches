@@ -1,0 +1,227 @@
+Subject: [PATCH] winepipewire.drv: Detect per-device audio periods from PipeWire node metadata
+
+Remove the hardcoded 3 ms min_period ceiling and 128-frame global clamp in
+build_device_cache(), which previously hid clock.min-quantum > 3 ms and
+prevented sub-128-frame endpoints from advertising their real floor.
+
+Probe per-node hardware latency properties (SPA_PARAM_Latency min_rate,
+api.alsa.period-size, and node.latency), keep Bluetooth endpoints at or
+above the default period, and mirror the resolved default sink's actual
+periods onto the synthetic default endpoint.
+---
+ dlls/winepipewire.drv/pipewire.c | 117 ++++++++++++++++++++++++++++++++++-----
+ 1 file changed, 103 insertions(+), 14 deletions(-)
+
+diff --git a/dlls/winepipewire.drv/pipewire.c b/dlls/winepipewire.drv/pipewire.c
+index 7641cf8..c2e6b52 100644
+--- a/dlls/winepipewire.drv/pipewire.c
++++ b/dlls/winepipewire.drv/pipewire.c
+@@ -67,6 +67,7 @@
+ #include <pipewire/extensions/metadata.h>
+ #include <spa/param/param.h>
+ #include <spa/param/props.h>
++#include <spa/param/latency-utils.h>
+ #include <spa/param/audio/format-utils.h>
+ #include <spa/utils/json.h>
+ 
+@@ -1463,6 +1464,10 @@ struct probe_node
+     enum pw_device_bus bus;
+     enum probe_form form;
+     enum probe_profile profile;
++    uint32_t alsa_period_size;
++    uint32_t latency_min_rate;
++    uint32_t node_latency_num;
++    uint32_t node_latency_denom;
+ };
+ 
+ /* Vendor/product ids live on the Device object, not the node.  Registry
+@@ -1518,7 +1523,19 @@ static void on_probe_node_param(void *data, int seq, uint32_t id, uint32_t index
+     struct probe_node *pn = data;
+     struct spa_audio_info_raw info;
+ 
+-    if (!param || id != SPA_PARAM_EnumFormat)
++    if (!param)
++        return;
++    if (id == SPA_PARAM_Latency)
++    {
++        struct spa_latency_info lat;
++        enum spa_direction want = (pn->flow == eRender) ? SPA_DIRECTION_INPUT : SPA_DIRECTION_OUTPUT;
++
++        if (spa_latency_parse(param, &lat) == 0 && lat.direction == want && lat.min_rate > 0 &&
++            (uint32_t)lat.min_rate <= PW_MAX_QUANTUM && (uint32_t)lat.min_rate > pn->latency_min_rate)
++            pn->latency_min_rate = (uint32_t)lat.min_rate;
++        return;
++    }
++    if (id != SPA_PARAM_EnumFormat)
+         return;
+     spa_zero(info);
+     if (spa_format_audio_raw_parse(param, &info) < 0)
+@@ -1563,15 +1580,43 @@ static enum probe_profile parse_profile(const struct spa_dict *props)
+     return PROBE_PROFILE_OTHER;
+ }
+ 
++static BOOL parse_u32(const char *value, int base, uint32_t lo, uint32_t hi, uint32_t *out);
++
++static void parse_node_latency_prop(const char *val, uint32_t *num, uint32_t *denom)
++{
++    unsigned long a, b;
++    char *end;
++
++    if (!val)
++        return;
++    errno = 0;
++    a = strtoul(val, &end, 10);
++    if (errno || end == val || *end != '/' || a < 1 || a > PW_MAX_QUANTUM)
++        return;
++    errno = 0;
++    b = strtoul(end + 1, &end, 10);
++    if (errno || *end || b < PW_MIN_CLOCK_RATE || b > PW_MAX_RATE)
++        return;
++    *num = (uint32_t)a;
++    *denom = (uint32_t)b;
++}
++
+ /* Registry globals carry neither the profile nor the form factor. */
+ static void on_probe_node_info(void *data, const struct pw_node_info *info)
+ {
+     struct probe_node *pn = data;
++    const char *v;
++    uint32_t period;
+ 
+     if (!info || !info->props)
+         return;
+     pn->form = parse_form_factor(spa_dict_lookup(info->props, PW_KEY_DEVICE_FORM_FACTOR));
+     pn->profile = parse_profile(info->props);
++    if ((v = spa_dict_lookup(info->props, "api.alsa.period-size")) &&
++        parse_u32(v, 10, 1, PW_MAX_QUANTUM, &period))
++        pn->alsa_period_size = period;
++    parse_node_latency_prop(spa_dict_lookup(info->props, PW_KEY_NODE_LATENCY),
++                            &pn->node_latency_num, &pn->node_latency_denom);
+ }
+ 
+ static const struct pw_node_events probe_node_events = {
+@@ -1776,6 +1821,7 @@ static void on_probe_registry_global(void *data, uint32_t id, uint32_t permissio
+         {
+             pw_node_add_listener(pn->proxy, &pn->listener, &probe_node_events, pn);
+             pw_node_enum_params(pn->proxy, 0, SPA_PARAM_EnumFormat, 0, UINT32_MAX, NULL);
++            pw_node_enum_params(pn->proxy, 0, SPA_PARAM_Latency, 0, UINT32_MAX, NULL);
+         }
+     }
+     else if (!strcmp(type, PW_TYPE_INTERFACE_Device))
+@@ -1959,6 +2005,8 @@ static void add_default_device(struct list *list, EndpointFormFactor form, const
+         def->fmt = def_src->fmt;
+         def->channel_mask = def_src->channel_mask;
+         def->form = def_src->form;
++        def->def_period = def_src->def_period;
++        def->min_period = def_src->min_period;
+     }
+     else
+     {
+@@ -2137,6 +2185,48 @@ static EndpointFormFactor endpoint_form(struct probe *p, const struct probe_node
+     return render ? Speakers : Microphone;
+ }
+ 
++static void compute_node_periods(const struct probe *p, const struct probe_node *pn,
++                                 uint32_t rate, REFERENCE_TIME base_def,
++                                 REFERENCE_TIME base_min, REFERENCE_TIME *out_def,
++                                 REFERENCE_TIME *out_min)
++{
++    REFERENCE_TIME def_period = base_def;
++    REFERENCE_TIME min_period = base_min;
++
++    if (!p->force_quantum)
++    {
++        uint32_t hw_frames = pn->alsa_period_size > pn->latency_min_rate
++                             ? pn->alsa_period_size : pn->latency_min_rate;
++
++        if (pn->node_latency_num && pn->node_latency_denom)
++        {
++            UINT64 scaled = ((UINT64)pn->node_latency_num * rate + pn->node_latency_denom - 1) /
++                            pn->node_latency_denom;
++            if (scaled > hw_frames && scaled <= PW_MAX_QUANTUM)
++                hw_frames = (uint32_t)scaled;
++        }
++        if (hw_frames)
++        {
++            REFERENCE_TIME hw_rt = (REFERENCE_TIME)hw_frames * 10000000 / rate;
++            if (hw_rt > min_period)
++                min_period = hw_rt;
++        }
++        if (pn->profile == PROBE_PROFILE_BT_HEADSET || pn->profile == PROBE_PROFILE_BT_OTHER)
++        {
++            if (min_period < def_period)
++                min_period = def_period;
++        }
++        if (min_period > def_period)
++            def_period = min_period;
++    }
++
++    TRACE("node %s profile=%d alsa_period=%u lat_min_rate=%u -> def=%d min=%d hns\n",
++          debugstr_a(pn->node_name), pn->profile, pn->alsa_period_size, pn->latency_min_rate,
++          (int)def_period, (int)min_period);
++    *out_def = def_period;
++    *out_min = min_period;
++}
++
+ static void build_device_cache(struct probe *p)
+ {
+     struct probe_node *pn;
+@@ -2145,26 +2235,23 @@ static void build_device_cache(struct probe *p)
+     UINT index = 0;
+ 
+     /* clock.force-quantum pins the graph cycle, so it is both floor and
+-     * ceiling: advertising less makes clients size buffers the graph cannot
+-     * fill in one cycle.  clock.min-quantum is only a hint, clamped between
+-     * 128 frames (the typical Windows engine floor) and winepulse's 3 ms.
+-     * Both conversions floor because mmdevapi converts back with a ceiling. */
++     * ceiling.  Otherwise clock.min-quantum is the graph floor without the
++     * artificial 3 ms ceiling or 128-frame clamp, and each endpoint raises
++     * its own min_period from hardware properties (api.alsa.period-size,
++     * SPA_PARAM_Latency min_rate, node.latency, or Bluetooth profile).
++     * Conversions floor because mmdevapi converts back with a ceiling. */
+     if (p->force_quantum)
+     {
+         min_period = (REFERENCE_TIME)p->force_quantum * 10000000 / rate;
+         TRACE("force_quantum=%u rate=%u -> min_period=%d hns\n",
+               p->force_quantum, rate, (int)min_period);
+-        /* A 10 ms default on a longer pinned cycle wakes clients twice per
+-         * cycle.  mmdevapi raises defaults below 10 ms back to 10 ms. */
+         def_period = min_period;
+     }
+     else if (p->min_quantum)
+     {
+-        REFERENCE_TIME q = (REFERENCE_TIME)p->min_quantum * 10000000 / rate;
+-        REFERENCE_TIME floor_rt = (REFERENCE_TIME)128 * 10000000 / rate;
+-        min_period = q > floor_rt ? q : floor_rt;
+-        if (min_period > 30000)
+-            min_period = 30000;
++        min_period = (REFERENCE_TIME)p->min_quantum * 10000000 / rate;
++        if (min_period > def_period)
++            def_period = min_period;
+         TRACE("min_quantum=%u rate=%u -> min_period=%d hns\n",
+               p->min_quantum, rate, (int)min_period);
+     }
+@@ -2179,11 +2266,13 @@ static void build_device_cache(struct probe *p)
+         uint32_t channels = pn->have_format ? pn->channels : 2;
+         UINT mask = pn->have_format ? positions_to_mask(pn->position, pn->channels)
+                                     : (SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT);
++        REFERENCE_TIME node_def, node_min;
+         struct pw_phys_device *dev;
+         WCHAR *name = utf8_to_wstr_capped(pn->display, pn->nick, pn->node_name);
+ 
++        compute_node_periods(p, pn, rate, def_period, min_period, &node_def, &node_min);
+         dev = add_device(list, pn->node_name, name, form, rate, channels, mask,
+-                         def_period, min_period);
++                         node_def, node_min);
+         fill_device_path_info(dev, p, pn, index++);
+ 
+         /* PipeWire has no monitor nodes: add a LineLevel capture endpoint per
+@@ -2196,7 +2285,7 @@ static void build_device_cache(struct probe *p)
+             {
+                 struct pw_phys_device *md = add_device(&g_capture_devices, pn->node_name, mon,
+                                                        LineLevel, rate, channels, mask,
+-                                                       def_period, min_period);
++                                                       node_def, node_min);
+                 fill_device_path_info(md, p, pn, index++);
+             }
+         }

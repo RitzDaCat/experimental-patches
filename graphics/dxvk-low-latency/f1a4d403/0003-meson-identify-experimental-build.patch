@@ -1,0 +1,17 @@
+Subject: [PATCH] meson: Identify experimental dxvk-low-latency build
+
+Append -exp to the Meson project version fallback.
+---
+ meson.build | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/meson.build b/meson.build
+index 3795653..39dc9ca 100644
+--- a/meson.build
++++ b/meson.build
+@@ -1,4 +1,4 @@
+-project('dxvk', ['c', 'cpp'], version : '3.1.1', meson_version : '>= 0.58', default_options : [ 'cpp_std=c++17', 'b_vscrt=static_from_buildtype', 'warning_level=2' ])
++project('dxvk', ['c', 'cpp'], version : '3.1.1-exp', meson_version : '>= 0.58', default_options : [ 'cpp_std=c++17', 'b_vscrt=static_from_buildtype', 'warning_level=2' ])
+ 
+ pkg = import('pkgconfig')
+ cpu_family = target_machine.cpu_family()

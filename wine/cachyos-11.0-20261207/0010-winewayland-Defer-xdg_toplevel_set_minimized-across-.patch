@@ -1,0 +1,220 @@
+Subject: [PATCH] winewayland: Defer xdg_toplevel_set_minimized across transient minimize/restore sequences
+
+Some fullscreen Windows games (such as Warframe) execute a transient
+ShowWindow(SW_MINIMIZE) immediately followed by ShowWindow(SW_RESTORE)
+before calling IDXGISwapChain::SetFullscreenState(TRUE). Because xdg-shell
+has no unset_minimized request, synchronously flushing
+xdg_toplevel_set_minimized() inside WAYLAND_WindowPosChanged causes KWin
+to minimize the window asynchronously and revoke focus, trapping the game
+in a focus-lost minimize loop.
+
+Defer xdg_toplevel_set_minimized() via a posted WM_WAYLAND_SET_MINIMIZED
+driver message after releasing win_data_mutex, cancel the pending minimize
+if WS_MINIMIZE clears before message dispatch, and request xdg_activation
+when programmatically restoring from a compositor-committed minimized state.
+---
+ dlls/winewayland.drv/wayland_surface.c |  1 +
+ dlls/winewayland.drv/waylanddrv.h      |  2 +
+ dlls/winewayland.drv/window.c          | 80 +++++++++++++++++++++++++++++++---
+ 3 files changed, 77 insertions(+), 6 deletions(-)
+
+diff --git a/dlls/winewayland.drv/wayland_surface.c b/dlls/winewayland.drv/wayland_surface.c
+index 489ddc7de67..eb9e36cc1ad 100644
+--- a/dlls/winewayland.drv/wayland_surface.c
++++ b/dlls/winewayland.drv/wayland_surface.c
+@@ -769,6 +769,7 @@ void wayland_surface_clear_role(struct wayland_surface *surface)
+ 
+     memset(&surface->comitted, 0, sizeof(surface->comitted));
+     surface->comitted.scale = 0.0;
++    surface->pending_minimize = FALSE;
+ 
+     /* Ensure no buffer is attached, otherwise future role assignments may fail. */
+     wl_surface_attach(surface->wl_surface, NULL, 0, 0);
+diff --git a/dlls/winewayland.drv/waylanddrv.h b/dlls/winewayland.drv/waylanddrv.h
+index 3ed9be2818d..30f517cdd4a 100644
+--- a/dlls/winewayland.drv/waylanddrv.h
++++ b/dlls/winewayland.drv/waylanddrv.h
+@@ -82,6 +82,7 @@ enum wayland_window_message
+ {
+     WM_WAYLAND_INIT_DISPLAY_DEVICES = WM_WINE_FIRST_DRIVER_MSG,
+     WM_WAYLAND_CONFIGURE,
++    WM_WAYLAND_SET_MINIMIZED,
+ };
+ 
+ enum wayland_surface_config_state
+@@ -429,6 +430,7 @@ struct wayland_surface
+     struct wl_list output_list;
+     struct wayland_surface_config pending, requested, processing, current;
+     BOOL resizing;
++    BOOL pending_minimize;
+     /* TODO: We can remove this once FSHack is implemented in opengl and vulkan upstream for all drivers.
+      * The opengl implementation is already merged. Then we would only need to ensure contents via expose. */
+     enum wayland_surface_ensure_type ensured_contents;
+diff --git a/dlls/winewayland.drv/window.c b/dlls/winewayland.drv/window.c
+index 1949dcb3e11..396057f58e6 100644
+--- a/dlls/winewayland.drv/window.c
++++ b/dlls/winewayland.drv/window.c
+@@ -286,14 +286,16 @@ static BOOL wayland_win_data_create_wayland_surface(struct wayland_win_data *dat
+     return TRUE;
+ }
+ 
+-static void wayland_surface_update_state_toplevel(struct wayland_surface *surface)
++static BOOL wayland_surface_update_state_toplevel(struct wayland_surface *surface, BOOL defer_minimize)
+ {
+     const RECT *rect = &surface->window.rect;
+     BOOL processing_config = surface->processing.serial &&
+                              !surface->processing.processed;
++    BOOL post_minimize = FALSE;
+ 
+-    TRACE("hwnd=%p window_state=%#x %s->state=%#x\n",
+-          surface->hwnd, surface->window.state,
++    TRACE("hwnd=%p window_state=%#x minimized=%u comitted_minimized=%u %s->state=%#x\n",
++          surface->hwnd, surface->window.state, surface->window.minimized,
++          surface->comitted.minimized,
+           processing_config ? "processing" : "current",
+           processing_config ? surface->processing.state : surface->current.state);
+ 
+@@ -301,10 +303,28 @@ static void wayland_surface_update_state_toplevel(struct wayland_surface *surfac
+      * with no new contents comitted or state change */
+     wayland_surface_update_toplevel_parent(surface);
+ 
++    if (!surface->window.minimized)
++        surface->pending_minimize = FALSE;
++
+     /* If we are not processing a compositor requested config, use the
+      * window state to determine and update the Wayland state. */
+     if (!processing_config)
+     {
++        /* Defer xdg_toplevel_set_minimized() until the window thread returns to
++         * its message queue. Wayland has no unset_minimized request, so sending
++         * set_minimized synchronously inside ShowWindow(SW_MINIMIZE) breaks
++         * applications that bounce SW_MINIMIZE immediately followed by
++         * SW_RESTORE before entering fullscreen. */
++        if (defer_minimize && surface->window.minimized && !surface->comitted.minimized)
++        {
++            if (!surface->pending_minimize)
++            {
++                surface->pending_minimize = TRUE;
++                post_minimize = TRUE;
++            }
++            return post_minimize;
++        }
++
+          /* First do all state unsettings, before setting new state. Some
+           * Wayland compositors misbehave if the order is reversed. */
+         if (!(surface->window.state & WAYLAND_SURFACE_CONFIG_STATE_MAXIMIZED) &&
+@@ -354,6 +374,17 @@ static void wayland_surface_update_state_toplevel(struct wayland_surface *surfac
+         {
+             xdg_toplevel_set_minimized(surface->xdg_toplevel);
+         }
++        else if (!surface->window.minimized && surface->comitted.minimized)
++        {
++            HWND focused_hwnd;
++
++            pthread_mutex_lock(&process_wayland.keyboard.mutex);
++            focused_hwnd = process_wayland.keyboard.focused_hwnd;
++            pthread_mutex_unlock(&process_wayland.keyboard.mutex);
++
++            if (focused_hwnd != surface->hwnd)
++                wayland_surface_activate(surface);
++        }
+ 
+         /* reset the size hint since we don't want to poison the next configure event with it */
+         if (surface->comitted.state != surface->window.state)
+@@ -370,11 +401,14 @@ static void wayland_surface_update_state_toplevel(struct wayland_surface *surfac
+     {
+         surface->processing.processed = TRUE;
+     }
++
++    return post_minimize;
+ }
+ 
+-static void wayland_win_data_update_wayland_state(struct wayland_win_data *data)
++static BOOL wayland_win_data_update_wayland_state(struct wayland_win_data *data)
+ {
+     struct wayland_surface *surface = data->wayland_surface;
++    BOOL post_minimize = FALSE;
+ 
+     switch (surface->role)
+     {
+@@ -384,11 +418,12 @@ static void wayland_win_data_update_wayland_state(struct wayland_win_data *data)
+         break;
+     case WAYLAND_SURFACE_ROLE_TOPLEVEL:
+         if (!surface->xdg_surface) break; /* surface role has been cleared */
+-        wayland_surface_update_state_toplevel(surface);
++        post_minimize = wayland_surface_update_state_toplevel(surface, TRUE);
+         break;
+     }
+ 
+     wl_display_flush(process_wayland.wl_display);
++    return post_minimize;
+ }
+ 
+ static BOOL is_managed(HWND hwnd)
+@@ -516,6 +551,7 @@ void WAYLAND_WindowPosChanged(HWND hwnd, HWND insert_after, HWND owner_hint, UIN
+     struct wayland_surface *owner_surface;
+     struct wayland_win_data *data, *owner_data;
+     BOOL managed, fullscreen = swp_flags & WINE_SWP_FULLSCREEN;
++    BOOL post_minimize = FALSE;
+ 
+     /* Get the managed state with win_data unlocked, as is_window_managed
+      * may need to query win_data information about other HWNDs and thus
+@@ -553,11 +589,13 @@ void WAYLAND_WindowPosChanged(HWND hwnd, HWND insert_after, HWND owner_hint, UIN
+     }
+     else if (wayland_win_data_create_wayland_surface(data, owner_surface))
+     {
+-        wayland_win_data_update_wayland_state(data);
++        post_minimize = wayland_win_data_update_wayland_state(data);
+     }
+ 
+     if (owner_data) wayland_win_data_release(owner_data);
+     wayland_win_data_release(data);
++
++    if (post_minimize) NtUserPostMessage(hwnd, WM_WAYLAND_SET_MINIMIZED, 0, 0);
+ }
+ 
+ static void wayland_configure_window(HWND hwnd)
+@@ -683,6 +721,33 @@ static void wayland_configure_window(HWND hwnd)
+     NtUserSetRawWindowPos(hwnd, rect, flags, FALSE);
+ }
+ 
++static void wayland_commit_minimize(HWND hwnd)
++{
++    struct wayland_win_data *data;
++    struct wayland_surface *surface;
++
++    if (!(data = wayland_win_data_get(hwnd))) return;
++    if (!(surface = data->wayland_surface) ||
++        !wayland_surface_is_toplevel(surface) ||
++        !surface->xdg_surface || !surface->xdg_toplevel)
++    {
++        wayland_win_data_release(data);
++        return;
++    }
++
++    if (surface->pending_minimize && surface->window.minimized && !surface->comitted.minimized)
++    {
++        surface->pending_minimize = FALSE;
++        if (NtUserGetWindowLongW(hwnd, GWL_STYLE) & WS_MINIMIZE)
++        {
++            wayland_surface_update_state_toplevel(surface, FALSE);
++            wl_display_flush(process_wayland.wl_display);
++        }
++    }
++
++    wayland_win_data_release(data);
++}
++
+ /**********************************************************************
+  *           WAYLAND_WindowMessage
+  */
+@@ -696,6 +761,9 @@ LRESULT WAYLAND_WindowMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+     case WM_WAYLAND_CONFIGURE:
+         wayland_configure_window(hwnd);
+         return 0;
++    case WM_WAYLAND_SET_MINIMIZED:
++        wayland_commit_minimize(hwnd);
++        return 0;
+     default:
+         FIXME("got window msg %x hwnd %p wp %lx lp %lx\n", msg, hwnd, (long)wp, lp);
+         return 0;

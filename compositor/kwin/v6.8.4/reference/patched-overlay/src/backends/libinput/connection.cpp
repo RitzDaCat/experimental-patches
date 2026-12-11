@@ -32,12 +32,15 @@
 
 #include <QDBusConnection>
 #include <QMutexLocker>
+#include <QScopeGuard>
 #include <QSocketNotifier>
 
 #include <algorithm>
 #include <cmath>
 #include <libinput.h>
 #include <ranges>
+#include <sys/eventfd.h>
+#include <unistd.h>
 
 namespace KWin
 {
@@ -196,6 +199,7 @@ Connection *Connection::create(Session *session)
 
 Connection::Connection(std::unique_ptr<Context> &&input)
     : m_notifier(nullptr)
+    , m_wakeFd(eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC))
     , m_connectionAdaptor(std::make_unique<ConnectionAdaptor>(this))
     , m_input(std::move(input))
     , m_inputTelemetryEnabled(inputTelemetryEnabled())
@@ -203,6 +207,9 @@ Connection::Connection(std::unique_ptr<Context> &&input)
     , m_inputTelemetryInterval(inputTelemetryInterval())
 {
     Q_ASSERT(m_input);
+    m_eventQueue.reserve(64);
+    m_producerBatch.reserve(64);
+    m_consumerQueue.reserve(64);
     if (m_inputTelemetryEnabled) {
         m_inputTelemetryWindowStart = std::chrono::steady_clock::now().time_since_epoch();
     }
@@ -214,8 +221,34 @@ Connection::Connection(std::unique_ptr<Context> &&input)
 Connection::~Connection()
 {
     m_eventQueue.clear();
+    m_producerBatch.clear();
+    m_consumerQueue.clear();
+    if (m_wakeFd >= 0) {
+        close(m_wakeFd);
+        m_wakeFd = -1;
+    }
     qDeleteAll(m_devices);
     qDeleteAll(m_tools);
+}
+
+void Connection::notifyWakeFd()
+{
+    if (m_wakeFd < 0) {
+        return;
+    }
+    const uint64_t one = 1;
+    while (write(m_wakeFd, &one, sizeof(one)) == -1 && errno == EINTR) {
+    }
+}
+
+void Connection::drainWakeFd()
+{
+    if (m_wakeFd < 0) {
+        return;
+    }
+    uint64_t value = 0;
+    while (read(m_wakeFd, &value, sizeof(value)) == -1 && errno == EINTR) {
+    }
 }
 
 void Connection::setup()
@@ -273,17 +306,15 @@ void Connection::handleEvent()
         m_inputTelemetryProducerSampleCountdown = m_inputTelemetrySampleDivisor;
     }
 
-    // Drain evdev/libinput into a local batch without holding m_mutex so the
-    // main thread never stalls on kernel read() syscalls and vice versa.
-    std::deque<std::unique_ptr<Event>> localBatch;
+    // Drain evdev/libinput into a reusable local batch without holding m_mutex
+    // so the main thread never stalls on kernel read() syscalls and vice versa.
+    // Call dispatch() once up front rather than once per popped event so a burst
+    // of N packets incurs 1 epoll_wait instead of N+1.
+    m_producerBatch.clear();
     uint64_t localQueuedSamples = 0;
     uint64_t localMotionsQueued = 0;
-    do {
-        m_input->dispatch();
-        std::unique_ptr<Event> event = m_input->event();
-        if (!event) {
-            break;
-        }
+    m_input->dispatch();
+    while (std::unique_ptr<Event> event = m_input->event()) {
         if (m_inputTelemetryEnabled) {
             const bool periodicSample = --m_inputTelemetryEventSampleCountdown == 0;
             if (periodicSample) {
@@ -297,23 +328,24 @@ void Connection::handleEvent()
                 localMotionsQueued++;
             }
         }
-        localBatch.push_back(std::move(event));
-    } while (true);
+        m_producerBatch.push_back(std::move(event));
+    }
 
-    const uint64_t eventsQueued = localBatch.size();
+    const uint64_t eventsQueued = m_producerBatch.size();
     bool emitEventsRead = false;
     {
         const auto waitStart = sampleProducerTiming ? std::chrono::steady_clock::now().time_since_epoch() : std::chrono::nanoseconds::zero();
         QMutexLocker locker(&m_mutex);
         const auto lockAcquired = sampleProducerTiming ? std::chrono::steady_clock::now().time_since_epoch() : std::chrono::nanoseconds::zero();
         const bool wasEmpty = m_eventQueue.empty();
-        if (!localBatch.empty()) {
+        if (!m_producerBatch.empty()) {
             if (wasEmpty) {
-                m_eventQueue.swap(localBatch);
+                m_eventQueue.swap(m_producerBatch);
             } else {
-                for (auto &event : localBatch) {
+                for (auto &event : m_producerBatch) {
                     m_eventQueue.push_back(std::move(event));
                 }
+                m_producerBatch.clear();
             }
             emitEventsRead = wasEmpty;
         }
@@ -331,7 +363,11 @@ void Connection::handleEvent()
         }
     }
     if (emitEventsRead) {
-        Q_EMIT eventsRead();
+        if (m_wakeFd >= 0) {
+            notifyWakeFd();
+        } else {
+            Q_EMIT eventsRead();
+        }
     }
 }
 
@@ -410,23 +446,37 @@ TabletTool *Connection::getOrCreateTool(libinput_tablet_tool *handle)
 
 void Connection::processEvents()
 {
+    // Drain the eventfd BEFORE locking m_mutex so any empty->non-empty push
+    // after our swap writes a fresh wakeup strictly after this read.
+    drainWakeFd();
+
     const bool sampleConsumerTiming = m_inputTelemetryEnabled && --m_inputTelemetryConsumerSampleCountdown == 0;
     if (sampleConsumerTiming) {
         m_inputTelemetryConsumerSampleCountdown = m_inputTelemetrySampleDivisor;
     }
     const auto waitStart = sampleConsumerTiming ? std::chrono::steady_clock::now().time_since_epoch() : std::chrono::nanoseconds::zero();
 
-    // Swap out the shared queue under m_mutex in O(1) and release the lock
-    // immediately so the libinput reader thread never blocks behind Wayland or
-    // cursor signal dispatch.
-    std::deque<std::unique_ptr<Event>> localQueue;
+    // Swap out the shared queue under m_mutex in O(1) using a reusable buffer
+    // (while staying re-entrancy safe for nested event loops) and release the
+    // lock immediately so the libinput reader thread never blocks behind Wayland
+    // or cursor signal dispatch.
+    std::vector<std::unique_ptr<Event>> localQueue;
+    if (m_consumerQueue.empty()) {
+        localQueue.swap(m_consumerQueue);
+    }
+    const auto restoreConsumerQueue = qScopeGuard([this, &localQueue]() {
+        localQueue.clear();
+        if (m_consumerQueue.empty() && m_consumerQueue.capacity() < localQueue.capacity()) {
+            m_consumerQueue.swap(localQueue);
+        }
+    });
     std::chrono::nanoseconds lockAcquired = std::chrono::nanoseconds::zero();
     std::chrono::nanoseconds lockReleased = std::chrono::nanoseconds::zero();
     {
         QMutexLocker locker(&m_mutex);
         lockAcquired = sampleConsumerTiming ? std::chrono::steady_clock::now().time_since_epoch() : std::chrono::nanoseconds::zero();
         localQueue.swap(m_eventQueue);
-        if (m_inputTelemetryEnabled) {
+        if (m_inputTelemetryEnabled && !localQueue.empty()) {
             m_inputTelemetryWindow.consumerBatches++;
             m_inputTelemetryWindow.eventsProcessed += localQueue.size();
             m_inputTelemetryWindow.maxQueueDepth = std::max<uint64_t>(m_inputTelemetryWindow.maxQueueDepth, localQueue.size());
@@ -444,12 +494,14 @@ void Connection::processEvents()
             }
         }
     }
+    if (localQueue.empty()) {
+        return;
+    }
 
     uint64_t motionsCoalesced = 0;
     bool dispatchedClientInput = false;
-    while (!localQueue.empty()) {
-        std::unique_ptr<Event> event = std::move(localQueue.front());
-        localQueue.pop_front();
+    for (std::size_t i = 0; i < localQueue.size(); ++i) {
+        std::unique_ptr<Event> event = std::move(localQueue[i]);
         const auto eventType = event->type();
         if (eventType != LIBINPUT_EVENT_DEVICE_ADDED && eventType != LIBINPUT_EVENT_DEVICE_REMOVED) {
             dispatchedClientInput = true;
@@ -547,15 +599,16 @@ void Connection::processEvents()
             auto delta = pe->delta();
             auto deltaNonAccel = pe->deltaUnaccelerated();
             auto latestTime = pe->time();
-            while (!localQueue.empty() && localQueue.front()->type() == LIBINPUT_EVENT_POINTER_MOTION) {
+            while (i + 1 < localQueue.size()
+                   && localQueue[i + 1]->type() == LIBINPUT_EVENT_POINTER_MOTION
+                   && localQueue[i + 1]->device() == pe->device()) {
                 if (m_inputTelemetryEnabled) {
                     motionsCoalesced++;
                 }
-                std::unique_ptr<PointerEvent> p{static_cast<PointerEvent *>(localQueue.front().release())};
+                std::unique_ptr<PointerEvent> p{static_cast<PointerEvent *>(localQueue[++i].release())};
                 delta += p->delta();
                 deltaNonAccel += p->deltaUnaccelerated();
                 latestTime = p->time();
-                localQueue.pop_front();
             }
             Q_EMIT pe->device()->pointerMotion(delta, deltaNonAccel, latestTime, pe->device());
             Q_EMIT pe->device()->pointerFrame(pe->device());

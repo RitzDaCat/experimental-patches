@@ -1,0 +1,121 @@
+From 097ad31b0867162c257c1ddc9ced99cdf7ed3d1f Mon Sep 17 00:00:00 2001
+From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 00:43:38 -0600
+Subject: [PATCH 18/19] server: Guard internal get_hardware_message and cache
+ internal inproc_sync signaled state
+
+- Guard DECL_HANDLER(get_message)'s internal driver hardware message scan on
+  (queue_shm->internal_bits & QS_HARDWARE) to avoid walking input->msg_list
+  and clearing queue bits unnecessarily when no driver messages are queued.
+- Skip the SHARED_WRITE_BEGIN seqlock write in clear_queue_bits() when none
+  of the target bits are set.
+- Cache the signaled boolean on server-exclusive manual-reset internal syncs
+  (create_inproc_internal_sync with manual != 0, including msg_queue->sync),
+  eliminating up to 4 redundant kernel ioctl(NTSYNC_IOC_EVENT_RESET/SET) calls
+  per get_message / set_queue_mask.
+---
+ server/inproc_sync.c | 16 ++++++++++++++++
+ server/queue.c       | 23 ++++++++++++++++-------
+ 2 files changed, 32 insertions(+), 7 deletions(-)
+
+diff --git a/server/inproc_sync.c b/server/inproc_sync.c
+index a7020ef8fcd..62ff49b7951 100644
+--- a/server/inproc_sync.c
++++ b/server/inproc_sync.c
+@@ -70,6 +70,8 @@ struct inproc_sync
+     struct object          obj;  /* object header */
+     enum inproc_sync_type  type;
+     int                    fd;
++    unsigned char          cache_state; /* 1 for server-exclusive manual-reset internal sync */
++    unsigned char          signaled;
+     struct list            entry;
+ };
+ 
+@@ -126,6 +128,8 @@ struct inproc_sync *create_inproc_internal_sync( int manual, int signaled )
+         event->type = INPROC_SYNC_INTERNAL;
+         event->fd   = ioctl( get_inproc_device_fd(), NTSYNC_IOC_CREATE_EVENT, &args );
+     }
++    event->cache_state = !!manual;
++    event->signaled = !!signaled;
+     list_init( &event->entry );
+ 
+     if (event->fd == -1)
+@@ -153,6 +157,8 @@ struct inproc_sync *create_inproc_event_sync( int manual, int signaled )
+         event->type = INPROC_SYNC_EVENT;
+         event->fd   = ioctl( get_inproc_device_fd(), NTSYNC_IOC_CREATE_EVENT, &args );
+     }
++    event->cache_state = 0;
++    event->signaled = 0;
+     list_init( &event->entry );
+ 
+     if (event->fd == -1)
+@@ -229,6 +235,11 @@ static void inproc_sync_dump( struct object *obj, int verbose )
+ void signal_inproc_sync( struct inproc_sync *sync )
+ {
+     __u32 count;
++    if (sync->cache_state)
++    {
++        if (sync->signaled) return;
++        sync->signaled = 1;
++    }
+     if (debug_level) fprintf( stderr, "set_inproc_event %d\n", sync->fd );
+     if (do_fsync()) fsync_set_event( sync->fd );
+     else            ioctl( sync->fd, NTSYNC_IOC_EVENT_SET, &count );
+@@ -237,6 +248,11 @@ void signal_inproc_sync( struct inproc_sync *sync )
+ void reset_inproc_sync( struct inproc_sync *sync )
+ {
+     __u32 count;
++    if (sync->cache_state)
++    {
++        if (!sync->signaled) return;
++        sync->signaled = 0;
++    }
+     if (debug_level) fprintf( stderr, "reset_inproc_event %d\n", sync->fd );
+     if (do_fsync()) fsync_reset_event( sync->fd );
+     else            ioctl( sync->fd, NTSYNC_IOC_EVENT_RESET, &count );
+diff --git a/server/queue.c b/server/queue.c
+index 5a384394aaa..72ea2d2c1e0 100644
+--- a/server/queue.c
++++ b/server/queue.c
+@@ -802,14 +802,22 @@ static inline void clear_queue_bits( struct msg_queue *queue, unsigned int bits
+     unsigned int internal = bits & QS_INTERNAL;
+     bits &= ~QS_INTERNAL;
+ 
+-    SHARED_WRITE_BEGIN( queue_shm, queue_shm_t )
++    if ((queue_shm->wake_bits & bits) || (queue_shm->changed_bits & bits) ||
++        (queue_shm->internal_bits & internal))
++    {
++        SHARED_WRITE_BEGIN( queue_shm, queue_shm_t )
++        {
++            shared->wake_bits &= ~bits;
++            shared->changed_bits &= ~bits;
++            shared->internal_bits &= ~internal;
++            bits = shared->wake_bits;
++        }
++        SHARED_WRITE_END;
++    }
++    else
+     {
+-        shared->wake_bits &= ~bits;
+-        shared->changed_bits &= ~bits;
+-        shared->internal_bits &= ~internal;
+-        bits = shared->wake_bits;
++        bits = queue_shm->wake_bits;
+     }
+-    SHARED_WRITE_END;
+ 
+     /* release the keystate lock when last key message has been processed */
+     if (!internal && !(bits & (QS_KEY | QS_MOUSEBUTTON)))
+@@ -3467,7 +3475,8 @@ DECL_HANDLER(get_message)
+     queue_shm = queue->shared;
+ 
+     /* check for any hardware internal message */
+-    if (get_hardware_message( current, req->hw_id, get_win, WM_WINE_FIRST_DRIVER_MSG,
++    if ((queue_shm->internal_bits & QS_HARDWARE) &&
++        get_hardware_message( current, req->hw_id, get_win, WM_WINE_FIRST_DRIVER_MSG,
+                               WM_WINE_LAST_DRIVER_MSG, req->flags, reply ))
+         return;
+ 
+-- 
+2.56.1
+

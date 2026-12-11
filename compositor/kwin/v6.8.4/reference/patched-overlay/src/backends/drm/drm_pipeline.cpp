@@ -86,6 +86,7 @@ std::expected<void, OutputError> DrmPipeline::testPresent(const std::shared_ptr<
     }
     if (!directScanoutFirst) {
         m_validatedPresentState.reset();
+        m_validatedAsyncCursorFbId = 0;
     }
 
     const bool tearingCommit = tearsWithOtherPlanes() && isTearingPending() && !needsModeset() && !m_pending.needsModesetProperties && !isCrtcColorChanged() && !isPrimaryColorChanged();
@@ -100,6 +101,7 @@ std::expected<void, OutputError> DrmPipeline::testPresent(const std::shared_ptr<
         if (!ret) {
             m_testedFullState.reset();
             m_validatedPresentState.reset();
+            m_validatedAsyncCursorFbId = 0;
             return ret;
         }
         if (!tearingCommit) {
@@ -108,8 +110,10 @@ std::expected<void, OutputError> DrmPipeline::testPresent(const std::shared_ptr<
                 m_validatedPresentState = validatedState;
                 m_validatedFailedEpoch = failedEpoch;
                 m_validatedModesetEpoch = modesetEpoch;
+                m_validatedAsyncCursorFbId = validatedCursorFbId();
             } else {
                 m_validatedPresentState.reset();
+                m_validatedAsyncCursorFbId = 0;
             }
             return ret;
         }
@@ -123,6 +127,7 @@ std::expected<void, OutputError> DrmPipeline::testPresent(const std::shared_ptr<
     if (!ret) {
         m_testedFullState.reset();
         m_validatedPresentState.reset();
+        m_validatedAsyncCursorFbId = 0;
         return ret;
     }
     for (DrmPipelineLayer *layer : m_pending.layers) {
@@ -131,6 +136,7 @@ std::expected<void, OutputError> DrmPipeline::testPresent(const std::shared_ptr<
             if (!ret) {
                 m_testedFullState.reset();
                 m_validatedPresentState.reset();
+                m_validatedAsyncCursorFbId = 0;
                 return ret;
             }
         }
@@ -139,12 +145,15 @@ std::expected<void, OutputError> DrmPipeline::testPresent(const std::shared_ptr<
     if (!ret) {
         m_testedFullState.reset();
         m_validatedPresentState.reset();
+        m_validatedAsyncCursorFbId = 0;
     } else if (validatedState) {
         m_validatedPresentState = validatedState;
         m_validatedFailedEpoch = failedEpoch;
         m_validatedModesetEpoch = modesetEpoch;
+        m_validatedAsyncCursorFbId = validatedCursorFbId();
     } else {
         m_validatedPresentState.reset();
+        m_validatedAsyncCursorFbId = 0;
     }
     return ret;
 }
@@ -196,6 +205,75 @@ std::optional<DrmPipeline::TestedFullState> DrmPipeline::currentFullState(bool m
         state.layers.push_back(std::move(entry));
     }
     return state;
+}
+
+uint32_t DrmPipeline::validatedCursorFbId() const
+{
+    for (DrmPipelineLayer *layer : m_pending.layers) {
+        if (layer->plane() && layer->plane()->type.enumValue() == DrmPlane::TypeIndex::Cursor && layer->isEnabled()) {
+            if (const auto fb = layer->currentBuffer()) {
+                return fb->framebufferId();
+            }
+        }
+    }
+    return 0;
+}
+
+bool DrmPipeline::canSkipAsyncCursorTest(DrmPipelineLayer *drmLayer, uint64_t failedEpoch, uint64_t modesetEpoch, const TestedFullState &candidate) const
+{
+    if (!LatencyExperiment::directScanoutFirst()
+        || !activePending()
+        || needsModeset()
+        || m_pending.needsModesetProperties
+        || isCrtcColorChanged()
+        || isPrimaryColorChanged()
+        || !m_validatedPresentState.has_value()
+        || m_validatedFailedEpoch != failedEpoch
+        || m_validatedModesetEpoch != modesetEpoch
+        || !drmLayer->plane()
+        || drmLayer->plane()->type.enumValue() != DrmPlane::TypeIndex::Cursor
+        || !drmLayer->isEnabled()) {
+        return false;
+    }
+    const auto fb = drmLayer->currentBuffer();
+    if (!fb || m_validatedAsyncCursorFbId == 0 || fb->framebufferId() != m_validatedAsyncCursorFbId) {
+        return false;
+    }
+    const TestedFullState &validated = *m_validatedPresentState;
+    if (candidate.crtc != validated.crtc
+        || candidate.mode != validated.mode
+        || candidate.presentationMode != validated.presentationMode
+        || candidate.contentType != validated.contentType
+        || candidate.crtcColorPipelineId != validated.crtcColorPipelineId
+        || candidate.layers.size() != validated.layers.size()) {
+        return false;
+    }
+    const Rect modeBounds(QPoint(0, 0), m_pending.mode->size());
+    bool matchedCursor = false;
+    for (qsizetype i = 0; i < candidate.layers.size(); ++i) {
+        const TestedLayerState &candLayer = candidate.layers[i];
+        const TestedLayerState &valLayer = validated.layers[i];
+        if (candLayer.plane == drmLayer->plane()) {
+            if (valLayer.plane != drmLayer->plane()
+                || !candLayer.enabled
+                || !valLayer.enabled
+                || candLayer.type != valLayer.type
+                || candLayer.plane->type.enumValue() != DrmPlane::TypeIndex::Cursor
+                || candLayer.targetRect.size() != valLayer.targetRect.size()
+                || !modeBounds.contains(candLayer.targetRect)) {
+                return false;
+            }
+            TestedLayerState normalized = candLayer;
+            normalized.targetRect = valLayer.targetRect;
+            if (normalized != valLayer) {
+                return false;
+            }
+            matchedCursor = true;
+        } else if (candLayer != valLayer) {
+            return false;
+        }
+    }
+    return matchedCursor;
 }
 
 DrmPipeline::CommittedLayerDeltaState DrmPipeline::buildLayerDeltaState(DrmPipelineLayer *layer)
@@ -364,6 +442,7 @@ std::expected<void, OutputError> DrmPipeline::present(const QList<OutputLayer *>
         if (!ret) {
             m_testedFullState.reset();
             m_validatedPresentState.reset();
+            m_validatedAsyncCursorFbId = 0;
             m_committedDeltaState.reset();
             return ret;
         }
@@ -384,6 +463,7 @@ std::expected<void, OutputError> DrmPipeline::present(const QList<OutputLayer *>
             if (!ret) {
                 m_testedFullState.reset();
                 m_validatedPresentState.reset();
+                m_validatedAsyncCursorFbId = 0;
                 m_committedDeltaState.reset();
                 return ret;
             }
@@ -401,6 +481,7 @@ std::expected<void, OutputError> DrmPipeline::present(const QList<OutputLayer *>
             if (!ret) {
                 m_testedFullState.reset();
                 m_validatedPresentState.reset();
+                m_validatedAsyncCursorFbId = 0;
                 m_committedDeltaState.reset();
                 return ret;
             }
@@ -410,6 +491,7 @@ std::expected<void, OutputError> DrmPipeline::present(const QList<OutputLayer *>
             if (!ret) {
                 m_testedFullState.reset();
                 m_validatedPresentState.reset();
+                m_validatedAsyncCursorFbId = 0;
                 m_committedDeltaState.reset();
                 return ret;
             }
@@ -516,6 +598,7 @@ std::expected<void, OutputError> DrmPipeline::commitPipelinesAtomic(const QList<
             pipeline->m_next.needsModesetProperties = pipeline->m_pending.needsModesetProperties = false;
             pipeline->m_testedFullState.reset();
             pipeline->m_validatedPresentState.reset();
+            pipeline->m_validatedAsyncCursorFbId = 0;
             pipeline->m_committedDeltaState.reset();
             if (pipeline->activePending()) {
                 pipeline->m_presentedCrtcColorCrtc = pipeline->m_pending.crtc;
@@ -912,21 +995,57 @@ std::expected<void, OutputError> DrmPipeline::presentAsync(OutputLayer *layer, s
     }
     const auto drmLayer = static_cast<DrmPipelineLayer *>(layer);
     if (drmLayer->plane()) {
-        // test the full state, to take pending commits into account
-        auto err = DrmPipeline::commitPipelinesAtomic({this}, gpu(), CommitMode::Test, nullptr, {});
-        if (!err.has_value()) {
-            m_testedFullState.reset();
-            m_validatedPresentState.reset();
-            m_committedDeltaState.reset();
-            return err;
+        const bool directScanoutFirst = LatencyExperiment::directScanoutFirst();
+        const uint64_t failedEpoch = m_commitThread ? m_commitThread->failedCommitEpoch() : 0;
+        const uint64_t modesetEpoch = gpu()->modesetEpoch();
+        const auto candidateState = (directScanoutFirst && activePending() && !needsModeset() && !m_pending.needsModesetProperties)
+            ? currentFullState(/*matchNonPrimaryByFormat=*/true)
+            : std::nullopt;
+        const bool skipTest = candidateState.has_value()
+            && canSkipAsyncCursorTest(drmLayer, failedEpoch, modesetEpoch, *candidateState);
+        if (!skipTest) {
+            // test the full state, to take pending commits into account
+            auto err = DrmPipeline::commitPipelinesAtomic({this}, gpu(), CommitMode::Test, nullptr, {});
+            if (!err.has_value()) {
+                m_testedFullState.reset();
+                m_validatedPresentState.reset();
+                m_validatedAsyncCursorFbId = 0;
+                m_committedDeltaState.reset();
+                return err;
+            }
+            if (candidateState && !isCrtcColorChanged() && !isPrimaryColorChanged()) {
+                m_validatedPresentState = candidateState;
+                m_validatedFailedEpoch = failedEpoch;
+                m_validatedModesetEpoch = modesetEpoch;
+                m_validatedAsyncCursorFbId = validatedCursorFbId();
+            } else if (!directScanoutFirst) {
+                m_validatedPresentState.reset();
+                m_validatedAsyncCursorFbId = 0;
+            }
+        } else {
+            for (auto &entry : m_validatedPresentState->layers) {
+                if (entry.plane == drmLayer->plane()) {
+                    entry.targetRect = drmLayer->targetRect();
+                    break;
+                }
+            }
+            if (m_testedFullState) {
+                for (auto &entry : m_testedFullState->layers) {
+                    if (entry.plane == drmLayer->plane()) {
+                        entry.targetRect = drmLayer->targetRect();
+                        break;
+                    }
+                }
+            }
         }
         // only give the actual state update to the commit thread, so that it can potentially reorder the commits
         auto partialUpdate = std::make_unique<DrmAtomicCommit>(gpu(), this);
         partialUpdate->requestPageflipEvent(m_pending.crtc->id());
-        err = prepareAtomicPlane(partialUpdate.get(), drmLayer->plane(), drmLayer, nullptr);
+        auto err = prepareAtomicPlane(partialUpdate.get(), drmLayer->plane(), drmLayer, nullptr);
         if (!err.has_value()) {
             m_testedFullState.reset();
             m_validatedPresentState.reset();
+            m_validatedAsyncCursorFbId = 0;
             m_committedDeltaState.reset();
             return err;
         }
@@ -1007,6 +1126,7 @@ void DrmPipeline::revertPendingChanges()
     m_pending = m_next;
     m_testedFullState.reset();
     m_validatedPresentState.reset();
+    m_validatedAsyncCursorFbId = 0;
     m_committedDeltaState.reset();
 }
 

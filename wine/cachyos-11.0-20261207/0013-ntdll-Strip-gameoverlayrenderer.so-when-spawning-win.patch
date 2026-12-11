@@ -1,0 +1,123 @@
+From bed6c605e427fab337d234745dec172a4784bd21 Mon Sep 17 00:00:00 2001
+From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 23:21:46 -0600
+Subject: [PATCH 13/15] ntdll: Strip gameoverlayrenderer.so when spawning
+ wineserver
+
+Steam injects gameoverlayrenderer.so via LD_PRELOAD across the entire
+Proton process tree, including the headless wineserver daemon where
+overlay hooks on read()/close() burn measurable CPU without ever
+touching graphics APIs.
+
+Build a filtered envp copy in build_path_and_exec() that drops
+gameoverlayrenderer.so entries from LD_PRELOAD for wineserver only,
+leaving the game process's LD_PRELOAD and Steam Overlay untouched.
+---
+ dlls/ntdll/unix/loader.c | 85 +++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 84 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/ntdll/unix/loader.c b/dlls/ntdll/unix/loader.c
+index f5a11204e72..a78c9c5df03 100644
+--- a/dlls/ntdll/unix/loader.c
++++ b/dlls/ntdll/unix/loader.c
+@@ -251,13 +251,96 @@ static char *build_relative_path( const char *base, const char *from, const char
+     return ret;
+ }
+ 
++/* build an envp copy for wineserver with Steam's gameoverlayrenderer.so stripped
++ * from LD_PRELOAD, leaving the game process's own LD_PRELOAD untouched */
++static char **build_wineserver_envp( char **filtered_preload )
++{
++    static const char gorso[] = "gameoverlayrenderer.so";
++    static const size_t gorso_len = sizeof(gorso) - 1;
++    const char *ld_preload = getenv( "LD_PRELOAD" );
++    size_t i, count = 0, out = 0, preload_len;
++    char **envp, *buf, *dst;
++    const char *p;
++    BOOL stripped = FALSE, added = FALSE;
++
++    *filtered_preload = NULL;
++    if (!ld_preload || !strstr( ld_preload, gorso )) return environ;
++
++    preload_len = strlen( ld_preload );
++    if (!(buf = malloc( sizeof("LD_PRELOAD=") + preload_len ))) return environ;
++    memcpy( buf, "LD_PRELOAD=", 11 );
++    dst = buf + 11;
++
++    p = ld_preload;
++    while (*p)
++    {
++        const char *start, *end;
++        size_t len;
++
++        while (*p == ':' || *p == ' ') p++;
++        if (!*p) break;
++        start = p;
++        while (*p && *p != ':' && *p != ' ') p++;
++        end = p;
++        len = end - start;
++
++        if (len >= gorso_len && !memcmp( end - gorso_len, gorso, gorso_len ) &&
++            (len == gorso_len || end[-gorso_len - 1] == '/'))
++        {
++            stripped = TRUE;
++            continue;
++        }
++        if (dst != buf + 11) *dst++ = ':';
++        memcpy( dst, start, len );
++        dst += len;
++    }
++    *dst = 0;
++
++    if (!stripped)
++    {
++        free( buf );
++        return environ;
++    }
++
++    while (environ[count]) count++;
++    if (!(envp = malloc( (count + 1) * sizeof(*envp) )))
++    {
++        free( buf );
++        return environ;
++    }
++
++    for (i = 0; i < count; i++)
++    {
++        if (!strncmp( environ[i], "LD_PRELOAD=", 11 ))
++        {
++            if (dst != buf + 11 && !added)
++            {
++                envp[out++] = buf;
++                added = TRUE;
++            }
++            continue;
++        }
++        envp[out++] = environ[i];
++    }
++    envp[out] = NULL;
++
++    if (dst != buf + 11) *filtered_preload = buf;
++    else free( buf );
++    return envp;
++}
++
+ /* build a path to a binary and exec it */
+ static int build_path_and_exec( pid_t *pid, const char *dir, const char *name, char **argv )
+ {
++    char *filtered_preload = NULL;
++    char **envp;
+     int ret;
+ 
+     argv[0] = build_path( dir, name );
+-    ret = posix_spawn( pid, argv[0], NULL, NULL, argv, environ );
++    envp = build_wineserver_envp( &filtered_preload );
++    ret = posix_spawn( pid, argv[0], NULL, NULL, argv, envp );
++    if (envp != environ) free( envp );
++    free( filtered_preload );
+     free( argv[0] );
+     return ret;
+ }
+-- 
+2.56.1
+

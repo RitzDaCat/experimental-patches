@@ -1,0 +1,183 @@
+Subject: [PATCH] faudio: Auto-select hardware-detected short shared audio period
+
+Query IAudioClient3::GetSharedModeEnginePeriod() and automatically select
+the smallest power-of-two period at or above max(minPeriod, rate/1000)
+when the backend reports minPeriod < defaultPeriod. Bluetooth sinks and
+high clock.min-quantum graphs report minPeriod >= defaultPeriod and fall
+back cleanly to the standard 10 ms shared stream.
+
+FAUDIO_SHORT_PERIOD=0 disables short periods; FAUDIO_SHORT_PERIOD=<frames>
+overrides the frame count for A/B testing.
+---
+ libs/faudio/src/FAudio_platform_win32.c | 134 +++++++++++++++++++++++++++++---
+ 1 file changed, 122 insertions(+), 12 deletions(-)
+
+diff --git a/libs/faudio/src/FAudio_platform_win32.c b/libs/faudio/src/FAudio_platform_win32.c
+index ea2f9ef..2b062f9 100644
+--- a/libs/faudio/src/FAudio_platform_win32.c
++++ b/libs/faudio/src/FAudio_platform_win32.c
+@@ -388,6 +388,102 @@ static HRESULT FAudio_OpenDevice(uint32_t deviceIndex, const uint16_t *deviceId,
+ 	return hr;
+ }
+ 
++static UINT32 FAudio_ParseUIntEnv(const char *env)
++{
++	UINT32 v = 0;
++	if (!env || !*env) return 0;
++	while (*env)
++	{
++		if (*env < '0' || *env > '9') return 0;
++		if (v > (0xFFFFFFFFu - (UINT32)(*env - '0')) / 10u) return 0;
++		v = v * 10u + (UINT32)(*env - '0');
++		env++;
++	}
++	return v;
++}
++
++/* Start a shared stream with a hardware-detected short device period.
++ *
++ * Queries IAudioClient3::GetSharedModeEnginePeriod() so the audio backend's
++ * real per-device floor (PipeWire clock.min-quantum, ALSA hardware period,
++ * and Bluetooth fallback) governs the chosen period automatically.  Picks
++ * the smallest power of two at or above max(minPeriod, rate/1000) and below
++ * defaultPeriod so the period aligns 1:1 with PipeWire's power-of-two graph
++ * cycle while staying safe for a non-RT mixer thread.
++ *
++ * FAUDIO_SHORT_PERIOD=0 disables short periods; FAUDIO_SHORT_PERIOD=<frames>
++ * requests an explicit frame count clamped to [minPeriod, defaultPeriod).
++ *
++ * Returns the period in frames, or 0 if the stream was not initialized.
++ */
++static UINT FAudio_InitializeShortPeriod(
++	IAudioClient *client,
++	DWORD streamFlags,
++	const WAVEFORMATEX *format
++) {
++	UINT32 defaultPeriod, unitPeriod, minPeriod, maxPeriod, target, period;
++	IAudioClient3 *client3;
++	const char *env;
++	HRESULT hr;
++
++	env = FAudio_getenv("FAUDIO_SHORT_PERIOD");
++	if (env && env[0] == '0' && env[1] == '\0') return 0;
++
++	hr = IAudioClient_QueryInterface(
++		client,
++		&IID_IAudioClient3,
++		(void **)&client3
++	);
++	if (FAILED(hr)) return 0;
++
++	hr = IAudioClient3_GetSharedModeEnginePeriod(
++		client3,
++		format,
++		&defaultPeriod,
++		&unitPeriod,
++		&minPeriod,
++		&maxPeriod
++	);
++	if (SUCCEEDED(hr) && minPeriod > 0 && minPeriod < defaultPeriod)
++	{
++		UINT32 schedFloor = format->nSamplesPerSec / 1000;
++		UINT32 overrideFrames = 0;
++
++		if (env && env[0] && !(env[0] == '1' && env[1] == '\0'))
++			overrideFrames = FAudio_ParseUIntEnv(env);
++
++		if (overrideFrames >= minPeriod && overrideFrames < defaultPeriod)
++		{
++			period = overrideFrames;
++		}
++		else
++		{
++			target = minPeriod > schedFloor ? minPeriod : schedFloor;
++			for (period = 1; period < target && period <= defaultPeriod / 2; period *= 2);
++			if (period < minPeriod || period >= defaultPeriod)
++				hr = E_FAIL;
++		}
++
++		if (SUCCEEDED(hr))
++		{
++			hr = IAudioClient3_InitializeSharedAudioStream(
++				client3,
++				streamFlags,
++				period,
++				format,
++				&GUID_NULL
++			);
++		}
++	}
++	else
++	{
++		hr = E_FAIL;
++	}
++	IAudioClient3_Release(client3);
++
++	return SUCCEEDED(hr) ? period : 0;
++}
++
+ void FAudio_PlatformInit(
+ 	FAudio *audio,
+ 	uint32_t flags,
+@@ -399,7 +495,9 @@ void FAudio_PlatformInit(
+ ) {
+ 	struct FAudioAudioClientThreadArgs *args;
+ 	struct FAudioWin32PlatformData *data;
++	const DWORD streamFlags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM;
+ 	REFERENCE_TIME duration;
++	UINT shortPeriod = 0;
+ 	IMMDevice *device = NULL;
+ 	HRESULT hr;
+ 	HANDLE audioEvent = NULL;
+@@ -479,20 +577,31 @@ void FAudio_PlatformInit(
+ 	}
+ 
+ 	if (flags & FAUDIO_1024_QUANTUM) duration = 213333;
+-	else duration = 100000;
++	else
++	{
++		duration = 100000;
++		shortPeriod = FAudio_InitializeShortPeriod(
++			data->client,
++			streamFlags,
++			&args->format.Format
++		);
++	}
+ 
+-	hr = IAudioClient_Initialize(
+-		data->client,
+-		AUDCLNT_SHAREMODE_SHARED,
+-		AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
+-		duration * 3,
+-		0,
+-		&args->format.Format,
+-		&GUID_NULL
+-	);
+-	if (FAILED(hr))
++	if (!shortPeriod)
+ 	{
+-		goto fail;
++		hr = IAudioClient_Initialize(
++			data->client,
++			AUDCLNT_SHAREMODE_SHARED,
++			streamFlags,
++			duration * 3,
++			0,
++			&args->format.Format,
++			&GUID_NULL
++		);
++		if (FAILED(hr))
++		{
++			goto fail;
++		}
+ 	}
+ 
+ 	hr = IAudioClient_SetEventHandle(data->client, audioEvent);
+@@ -529,6 +638,7 @@ void FAudio_PlatformInit(
+ 	args->events[1] = data->stopEvent;
+ 	args->audio = audio;
+ 	if (flags & FAUDIO_1024_QUANTUM) args->updateSize = (UINT)(args->format.Format.nSamplesPerSec / (1000.0 / (64.0 / 3.0)));
++	else if (shortPeriod) args->updateSize = shortPeriod;
+ 	else args->updateSize = args->format.Format.nSamplesPerSec / 100;
+ 
+ 	data->audioThread = CreateThread(NULL, 0, &FAudio_AudioClientThread, args, 0, NULL);

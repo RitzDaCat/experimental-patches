@@ -11,19 +11,20 @@ is the current one.
 
 | Component | Version | Source read |
 | --- | --- | --- |
-| KWin | 6.8.4 plus this repository's series, revision 42 | upstream `v6.8.4` (`0cfbdfe0`, incorporating `19404161`, `47f03822`, `4881e5cd`, `d645dc2d`) + consolidated patches `0001`–`0009` |
+| KWin | 6.8.4 plus this repository's series, revision 44 | upstream `v6.8.4` (`0cfbdfe0`, incorporating `19404161`, `47f03822`, `4881e5cd`, `d645dc2d`) + consolidated patches `0001`–`0011` |
 | NVIDIA | open kernel modules 620.73.04 | `/usr/src/nvidia-620.73.04` (`kernel-open/nvidia-drm`, `src/nvidia-modeset`) |
 | Kernel | 7.3.5-2-cachyos (capture baseline) | |
 | GPU | GeForce RTX 4090 | |
 | Hardware dumps | `tools/drm_color_pipeline_probe.cpp` | `docs/data/nvidia-620.73.04/` |
 
 KWin `path:line` anchors below were recorded against the revision 30 tree (before
-the 27-patch to 9-patch consolidation); patch identifiers (`0001`–`0009`) and
-behavioral descriptions reflect revisions 35–39 (see
+the 27-patch to 9-patch consolidation); patch identifiers (`0001`–`0011`) and
+behavioral descriptions reflect revisions 35–44 (see
 [REV38_39_MAGIC_NUMBER_AUDIT.md](REV38_39_MAGIC_NUMBER_AUDIT.md) for the rev
-38–39 timing-constant replacements). Each KWin row says whether the code
-is upstream (U) or from a patch in this series (`0001`–`0009`). NVIDIA locations
-are relative to `/usr/src/nvidia-620.73.04`.
+38–39 timing-constant replacements, and §2.15 below for rev 43–44 direct-scanout
+delta commits and 8 kHz input / cursor fast paths). Each KWin row says whether
+the code is upstream (U) or from a patch in this series (`0001`–`0011`). NVIDIA
+locations are relative to `/usr/src/nvidia-620.73.04`.
 
 Short names: `nvidia-drm/` is `kernel-open/nvidia-drm/nvidia-drm-*.c`,
 `nvkms/` is `src/nvidia-modeset/src/nvkms-*.c`, `kapi` is
@@ -699,6 +700,45 @@ capture yet; this is read from the code and the measured period. On DP-2 the
 same band needs more than six minutes of idle. The mode asks DP-3 for
 140250 kHz and the measured frame matches 140000 kHz, so the GPU likely
 programs a rounder pixel clock than the mode; not confirmed.
+
+### 2.15 Direct-scanout delta commits & 8 kHz input fast paths (revisions 43–44)
+
+Revisions 43 (`0010`) and 44 (`0011`) target the remaining per-frame DRM ioctl
+overhead and per-event RT main-thread input cost:
+
+```mermaid
+flowchart TD
+    subgraph Input["8 kHz Input Path (0011)"]
+        E["evdev packets"] --> D["LibInput RT thread: single dispatch() + reusable vector"]
+        D --> W["eventfd write - 0 Qt QMetaCallEvent allocs"]
+        W --> C["Main thread O(1) vector swap + device-checked coalesce"]
+        C --> ID["IdleDetector: steady_clock stamp only, lazy timerEvent"]
+        C --> PL{"Pointer locked?"}
+        PL -- "yes" --> WL["Wayland send via resourceMap().equal_range()"]
+        PL -- "no" --> CU["presentAsync: cached in-bounds cursor skips TEST_ONLY"]
+        CU --> WL
+    end
+    subgraph Present["Direct-Scanout Present Path (0008, 0010, 0011)"]
+        BAT["Client buffer commit"] --> IMM["ImmediateDispatchScope (0010): no compositeTimer hop"]
+        IMM --> TP["testPresent cache (0008 + 0011 cursor sync): 0 TEST_ONLY"]
+        TP --> DEL["Steady-state delta commit (0010): 1 object, 1 prop (FB_ID)"]
+        DEL --> CT["DrmCommitThread ppoll() or opt-in NVIDIA IN_FENCE_FD"]
+    end
+```
+
+- **Cursor `TEST_ONLY` elimination (`0011`):** On steady-state in-bounds hardware
+  cursor moves (`DrmPlane::TypeIndex::Cursor`, matching validated pipeline +
+  cursor framebuffer ID under `DirectScanoutFirst`), `DrmPipeline::presentAsync()`
+  skips synchronous `CommitMode::Test` (avoiding main-thread `nvkms_lock`
+  contention) and updates `m_validatedPresentState`'s cursor `targetRect` in
+  place so the next primary `testPresent()` also hits cache. Off-screen
+  clipping, cursor FB changes, modeset epochs, failed commits, or
+  `DirectScanoutFirst=false` fail closed to full `CommitMode::Test`
+  (verified by `DrmTest::testAsyncCursorMoveSkipsRedundantAtomicTest`).
+- **FB-only delta commits (`0010`):** Steady-state direct-scanout flips emit a
+  1-object, 1-property (`FB_ID`) atomic commit instead of re-serializing 30–50
+  unchanged plane/CRTC properties (verified by
+  `DrmTest::testSteadyStateDeltaCommit`).
 
 ## Part 3: Open items
 

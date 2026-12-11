@@ -21,9 +21,9 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
-#include <deque>
 #include <fstream>
 #include <optional>
+#include <vector>
 
 class QSocketNotifier;
 class QThread;
@@ -62,6 +62,10 @@ public:
     void updateScreens();
     void deactivate();
     void processEvents();
+    int wakeFd() const
+    {
+        return m_wakeFd;
+    }
 
     QList<Device *> devices() const;
     QStringList devicesSysNames() const;
@@ -117,6 +121,8 @@ private:
 
     Connection(std::unique_ptr<Context> &&input);
     void handleEvent();
+    void notifyWakeFd();
+    void drainWakeFd();
     void recordInputTelemetryDuration(InputTelemetryDistribution &distribution, std::chrono::nanoseconds duration);
     void recordInputTelemetryEvent(const Event *event, std::chrono::nanoseconds drainStart);
     void writeInputTelemetry(const InputTelemetryWindow &window, std::chrono::nanoseconds intervalEnd, std::chrono::nanoseconds intervalDuration);
@@ -127,8 +133,11 @@ private:
     void addDevice(libinput_device *nativeDevice);
 
     std::unique_ptr<QSocketNotifier> m_notifier;
+    int m_wakeFd = -1;
     QRecursiveMutex m_mutex;
-    std::deque<std::unique_ptr<Event>> m_eventQueue;
+    std::vector<std::unique_ptr<Event>> m_eventQueue;
+    std::vector<std::unique_ptr<Event>> m_producerBatch;
+    std::vector<std::unique_ptr<Event>> m_consumerQueue;
     QList<Device *> m_devices;
     QList<TabletTool *> m_tools;
     KSharedConfigPtr m_config;

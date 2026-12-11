@@ -1,0 +1,198 @@
+Subject: [PATCH] util: Use self-measured adaptive sleep overshoot in dxvk-low-latency
+
+Replace the static 4 * m_sleepGranularity + duration/6 spin threshold
+with a lock-free self-calibrated overshoot estimator and x86 PAUSE tail.
+---
+ src/util/util_sleep.cpp | 122 ++++++++++++++++++++++++++++++++++++++----------
+ src/util/util_sleep.h   |  12 ++++-
+ 2 files changed, 109 insertions(+), 25 deletions(-)
+
+diff --git a/src/util/util_sleep.cpp b/src/util/util_sleep.cpp
+index bf28980..afaa0f1 100644
+--- a/src/util/util_sleep.cpp
++++ b/src/util/util_sleep.cpp
+@@ -23,13 +23,87 @@ namespace dxvk {
+   void Sleep::initialize() {
+     std::lock_guard lock(m_mutex);
+ 
+-    if (m_initialized.load())
++    if (m_initialized.load(std::memory_order_acquire))
+       return;
+ 
+     initializePlatformSpecifics();
+-    m_sleepThreshold = 4 * m_sleepGranularity;
++    m_minThresholdTicks = std::chrono::duration_cast<TimerDuration>(10us).count();
++    m_maxThresholdTicks = std::chrono::duration_cast<TimerDuration>(4ms).count();
++    calibrateSleepOvershoot();
+ 
+-    m_initialized.store(true);
++    m_initialized.store(true, std::memory_order_release);
++  }
++
++
++  void Sleep::calibrateSleepOvershoot() {
++    constexpr int kProbeCount = 4;
++    const TimerDuration probe = std::chrono::duration_cast<TimerDuration>(50us);
++    int64_t peak = m_minThresholdTicks;
++
++    for (int i = 0; i < kProbeCount; ++i) {
++      TimePoint t0 = dxvk::high_resolution_clock::now();
++      systemSleep(probe);
++      TimePoint t1 = dxvk::high_resolution_clock::now();
++      int64_t actual = std::chrono::duration_cast<TimerDuration>(t1 - t0).count();
++      int64_t overshoot = actual - probe.count();
++      if (overshoot > peak)
++        peak = overshoot;
++    }
++
++    int64_t initial = peak + peak / 4;
++    if (initial < m_minThresholdTicks)
++      initial = m_minThresholdTicks;
++    if (initial > m_maxThresholdTicks)
++      initial = m_maxThresholdTicks;
++
++    m_sleepThresholdTicks.store(initial, std::memory_order_release);
++    Logger::info(str::format("Sleep: calibrated overshoot threshold = ",
++      (double(std::chrono::duration_cast<std::chrono::nanoseconds>(TimerDuration(initial)).count()) / 1000.0), " us"));
++  }
++
++
++  void Sleep::recordOvershoot(int64_t overshootTicks) {
++    if (overshootTicks < 0)
++      overshootTicks = 0;
++    if (overshootTicks > m_maxThresholdTicks)
++      return;
++
++    int64_t desired = overshootTicks + overshootTicks / 4;
++    if (desired > m_maxThresholdTicks)
++      desired = m_maxThresholdTicks;
++
++    int64_t cur = m_sleepThresholdTicks.load(std::memory_order_relaxed);
++    while (desired > cur &&
++           !m_sleepThresholdTicks.compare_exchange_weak(cur, desired, std::memory_order_relaxed)) {
++    }
++
++    int64_t winPeak = m_windowPeakTicks.load(std::memory_order_relaxed);
++    while (desired > winPeak &&
++           !m_windowPeakTicks.compare_exchange_weak(winPeak, desired, std::memory_order_relaxed)) {
++    }
++
++    constexpr uint32_t kDecayWindow = 64;
++    if (m_windowSamples.fetch_add(1, std::memory_order_relaxed) + 1 >= kDecayWindow) {
++      m_windowSamples.store(0, std::memory_order_relaxed);
++      int64_t peak = m_windowPeakTicks.exchange(0, std::memory_order_relaxed);
++      int64_t target = peak > m_minThresholdTicks ? peak : m_minThresholdTicks;
++      int64_t curVal = m_sleepThresholdTicks.load(std::memory_order_relaxed);
++      if (target < curVal) {
++        int64_t next = curVal - (curVal - target) / 2;
++        if (next < target)
++          next = target;
++        m_sleepThresholdTicks.store(next, std::memory_order_relaxed);
++      }
++    }
++  }
++
++
++  void Sleep::pause() {
++#if defined(__x86_64__) || defined(__i386__)
++    __builtin_ia32_pause();
++#elif defined(__aarch64__)
++    __asm__ __volatile__("yield");
++#endif
+   }
+ 
+ 
+@@ -72,38 +146,38 @@ namespace dxvk {
+     if (duration <= TimerDuration::zero())
+       return t0;
+ 
+-    // If necessary, initialize function pointers and some values
+-    if (!m_initialized.load())
++    // If necessary, initialize function pointers and self-measure overshoot
++    if (!m_initialized.load(std::memory_order_acquire))
+       initialize();
+ 
+-    // Busy-wait for the last couple of milliseconds since sleeping
+-    // on Windows is highly inaccurate and inconsistent.
+-    TimerDuration sleepThreshold = m_sleepThreshold;
+-
+-    if (m_sleepGranularity != TimerDuration::zero())
+-      sleepThreshold += duration / 6;
++    TimePoint target = t0 + duration;
++    TimePoint now = t0;
+ 
+-    TimerDuration remaining = duration;
+-    TimePoint t1 = t0;
++    while (true) {
++      TimerDuration threshold(m_sleepThresholdTicks.load(std::memory_order_relaxed));
++      TimePoint coarseTarget = target - threshold;
++      if (now >= coarseTarget)
++        break;
+ 
+-    while (remaining > sleepThreshold) {
+-      TimerDuration sleepDuration = remaining - sleepThreshold;
++      TimerDuration sleepDuration = std::chrono::duration_cast<TimerDuration>(coarseTarget - now);
++      if (sleepDuration <= TimerDuration::zero())
++        break;
+ 
+       systemSleep(sleepDuration);
+ 
+-      t1 = dxvk::high_resolution_clock::now();
+-      remaining -= std::chrono::duration_cast<TimerDuration>(t1 - t0);
+-      t0 = t1;
++      TimePoint after = dxvk::high_resolution_clock::now();
++      int64_t actual = std::chrono::duration_cast<TimerDuration>(after - now).count();
++      recordOvershoot(actual - sleepDuration.count());
++      now = after;
+     }
+ 
+-    // Busy-wait until we have slept long enough
+-    while (remaining > TimerDuration::zero()) {
+-      t1 = dxvk::high_resolution_clock::now();
+-      remaining -= std::chrono::duration_cast<TimerDuration>(t1 - t0);
+-      t0 = t1;
++    // Spin-wait the measured residual overshoot margin
++    while (now < target) {
++      pause();
++      now = dxvk::high_resolution_clock::now();
+     }
+ 
+-    return t1;
++    return now;
+   }
+ 
+ 
+diff --git a/src/util/util_sleep.h b/src/util/util_sleep.h
+index 59d4d00..3166cd3 100644
+--- a/src/util/util_sleep.h
++++ b/src/util/util_sleep.h
+@@ -61,7 +61,11 @@ namespace dxvk {
+ #endif
+ 
+     TimerDuration m_sleepGranularity = TimerDuration::zero();
+-    TimerDuration m_sleepThreshold   = TimerDuration::zero();
++    std::atomic<int64_t> m_sleepThresholdTicks = { 0 };
++    std::atomic<int64_t> m_windowPeakTicks     = { 0 };
++    std::atomic<uint32_t> m_windowSamples      = { 0 };
++    int64_t              m_minThresholdTicks   = 0;
++    int64_t              m_maxThresholdTicks   = 0;
+ 
+     Sleep();
+ 
+@@ -69,10 +73,16 @@ namespace dxvk {
+ 
+     void initializePlatformSpecifics();
+ 
++    void calibrateSleepOvershoot();
++
++    void recordOvershoot(int64_t overshootTicks);
++
+     TimePoint sleep(TimePoint t0, TimerDuration duration);
+ 
+     void systemSleep(TimerDuration duration);
+ 
++    static void pause();
++
+   };
+ 
+ }

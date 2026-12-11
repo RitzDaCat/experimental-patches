@@ -1,0 +1,537 @@
+From 2ff80667ec9da06e5838ef7190a736a4956c0996 Mon Sep 17 00:00:00 2001
+From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 00:42:39 -0600
+Subject: [PATCH 17/19] win32u/winewayland: Fix clip_fullscreen_window thread
+ check, skip redundant motion IPC, and use atomic focus
+
+- Fix clip_fullscreen_window() when invoked from the Wayland dispatcher thread
+  (where thread_info->clipping_cursor is always FALSE): inspect desktop_shm
+  cursor.clip so LMB/RMB clicks never clobber an active in-monitor ClipCursor
+  (e.g. 1x1 lock) or trigger redundant req_set_cursor + wl_surface_commit.
+- Skip no-op SEND_HWMSG_NO_MSG mouse requests when the foreground process has
+  no raw mouse registration and desktop_shm->rawinput_mouse_sinks == 0.
+- Skip redundant SEND_HWMSG_NO_RAW legacy move IPC when RIDEV_NOLEGACY is active,
+  the cursor is hidden, WH_MOUSE_LL is absent, and cursor_win matches hwnd.
+- Update zwp_locked_pointer_v1 cursor_position_hint directly in
+  WAYLAND_SetCursorPos() when already locked instead of forcing
+  reapply_cursor_clipping() -> NtUserClipCursor() -> 2x wl_surface_commit().
+- Use atomic loads/stores for pointer/keyboard focused_hwnd, focused_scale_bits,
+  and zwp_locked_pointer_v1 to eliminate per-packet mutex locks on the Wayland
+  dispatcher thread.
+---
+ dlls/win32u/input.c                     |  26 +++++-
+ dlls/win32u/message.c                   | 115 +++++++++++++++++-------
+ dlls/win32u/rawinput.c                  |  14 +++
+ dlls/win32u/win32u_private.h            |   2 +
+ dlls/winewayland.drv/wayland_keyboard.c |  13 +--
+ dlls/winewayland.drv/wayland_pointer.c  | 101 +++++++++++++++------
+ dlls/winewayland.drv/wayland_surface.c  |   4 +-
+ dlls/winewayland.drv/waylanddrv.h       |   2 +-
+ 8 files changed, 207 insertions(+), 70 deletions(-)
+
+diff --git a/dlls/win32u/input.c b/dlls/win32u/input.c
+index 27bb2fe3a88..713aebc86b9 100644
+--- a/dlls/win32u/input.c
++++ b/dlls/win32u/input.c
+@@ -2793,7 +2793,31 @@ BOOL clip_fullscreen_window( HWND hwnd, BOOL reset )
+     if (!ret || !is_fullscreen( &monitor_info, &window_rect )) return FALSE;
+     if (is_captured_by_system()) return FALSE;
+     if (NtGetTickCount() - thread_info->clipping_reset < 1000) return FALSE;
+-    if (!reset && clipping_cursor && thread_info->clipping_cursor) return FALSE;  /* already clipping */
++    if (!reset && ReadNoFence( &clipping_cursor ))
++    {
++        if (thread_info->clipping_cursor) return FALSE;  /* already clipping */
++        /* clip_fullscreen_window() is also invoked from the Wayland dispatcher thread,
++         * where thread_info->clipping_cursor is always FALSE; avoid clobbering an
++         * existing in-monitor clip rect (such as a 1x1 ClipCursor lock) on clicks. */
++        {
++            struct object_lock desktop_lock = OBJECT_LOCK_INIT;
++            const desktop_shm_t *desktop_shm;
++            RECT cur_clip = {0};
++            UINT status;
++
++            while ((status = get_shared_desktop( &desktop_lock, &desktop_shm )) == STATUS_PENDING)
++            {
++                cur_clip.left   = desktop_shm->cursor.clip.left;
++                cur_clip.top    = desktop_shm->cursor.clip.top;
++                cur_clip.right  = desktop_shm->cursor.clip.right;
++                cur_clip.bottom = desktop_shm->cursor.clip.bottom;
++            }
++            if (!status && cur_clip.left < cur_clip.right && cur_clip.top < cur_clip.bottom &&
++                cur_clip.left >= monitor_rect.left && cur_clip.top >= monitor_rect.top &&
++                cur_clip.right <= monitor_rect.right && cur_clip.bottom <= monitor_rect.bottom)
++                return FALSE;
++        }
++    }
+ 
+     if (!grab_fullscreen)
+     {
+diff --git a/dlls/win32u/message.c b/dlls/win32u/message.c
+index da237c4e794..804ea66f7da 100644
+--- a/dlls/win32u/message.c
++++ b/dlls/win32u/message.c
+@@ -4182,18 +4182,48 @@ NTSTATUS send_hardware_message( HWND hwnd, UINT flags, const INPUT *input, LPARA
+     if (input->type == INPUT_MOUSE && (input->mi.dwFlags & (MOUSEEVENTF_LEFTDOWN | MOUSEEVENTF_RIGHTDOWN)))
+         clip_fullscreen_window( hwnd, FALSE );
+ 
+-    if (input->type == INPUT_MOUSE && !(flags & SEND_HWMSG_NO_RAW) &&
+-        rawinput_ring_send_mouse( input, flags ))
++    if (input->type == INPUT_MOUSE && !(flags & SEND_HWMSG_NO_RAW))
+     {
+-        if (flags & SEND_HWMSG_NO_MSG) return STATUS_SUCCESS;
+-        server_flags |= SEND_HWMSG_NO_RAW;
++        if (rawinput_ring_send_mouse( input, flags ))
++        {
++            if (flags & SEND_HWMSG_NO_MSG) return STATUS_SUCCESS;
++            server_flags |= SEND_HWMSG_NO_RAW;
++        }
++        else if ((flags & SEND_HWMSG_NO_MSG) && !rawinput_mouse_is_registered())
++        {
++            /* No raw mouse listener in this process: skip no-op SEND_HWMSG_NO_MSG
++             * wineserver round-trips when no other process has RIDEV_INPUTSINK and
++             * the foreground window belongs to this process. */
++            struct object_lock desktop_lock = OBJECT_LOCK_INIT, input_lock = OBJECT_LOCK_INIT;
++            const desktop_shm_t *desktop_shm;
++            const input_shm_t *input_shm;
++            UINT status, sinks = RAWINPUT_NOT_INPUT_DESKTOP;
++            HWND focus = 0, active = 0, foreground;
++            DWORD pid = 0;
++
++            while ((status = get_shared_desktop( &desktop_lock, &desktop_shm )) == STATUS_PENDING)
++                sinks = desktop_shm->rawinput_mouse_sinks;
++            if (!status && sinks == 0)
++            {
++                while ((status = get_shared_input( 0, &input_lock, &input_shm )) == STATUS_PENDING)
++                {
++                    focus = wine_server_ptr_handle( input_shm->focus );
++                    active = wine_server_ptr_handle( input_shm->active );
++                }
++                foreground = focus ? focus : active;
++                if (!status && foreground && get_window_thread( foreground, &pid ) &&
++                    pid == GetCurrentProcessId())
++                    return STATUS_SUCCESS;
++            }
++        }
+     }
+     else if (input->type != INPUT_MOUSE && !(flags & SEND_HWMSG_NO_RAW))
+         rawinput_ring_note_server_input();
+ 
+-    /* Skip wineserver IPC for pure legacy mouse moves that clamp to the
+-     * unchanged cursor position and cursor window with no WH_MOUSE_LL hook
+-     * active (the steady-state case under 1x1 pointer lock / ClipCursor). */
++    /* Skip wineserver IPC for pure legacy mouse moves that either:
++     * (a) are suppressed by RIDEV_NOLEGACY while the cursor is hidden, or
++     * (b) clamp to the unchanged cursor position and cursor window with no
++     * WH_MOUSE_LL hook active (steady-state under 1x1 ClipCursor). */
+     if (input->type == INPUT_MOUSE && (server_flags & SEND_HWMSG_NO_RAW) &&
+         !(server_flags & SEND_HWMSG_INJECTED) && hwnd &&
+         (input->mi.dwFlags & MOUSEEVENTF_MOVE) && !(input->mi.dwFlags & ~MOUSE_MOVE_FLAGS))
+@@ -4216,37 +4246,62 @@ NTSTATUS send_hardware_message( HWND hwnd, UINT flags, const INPUT *input, LPARA
+             clip.bottom = desktop_shm->cursor.clip.bottom;
+             cursor_win = wine_server_ptr_handle( desktop_shm->cursor_win );
+         }
+-        if (!status && !ll_hooks && cursor_win == hwnd &&
+-            clip.left < clip.right && clip.top < clip.bottom)
++        if (!status && !ll_hooks && cursor_win == hwnd)
+         {
+-            int tx, ty;
+-            if (input->mi.dwFlags & MOUSEEVENTF_ABSOLUTE)
++            if (rawinput_mouse_is_nolegacy())
+             {
+-                if (flags & SEND_HWMSG_NO_RAW)
++                struct object_lock input_lock = OBJECT_LOCK_INIT;
++                const input_shm_t *input_shm;
++                user_handle_t in_cursor = 0;
++                int in_cursor_count = 0;
++                HWND focus = 0, active = 0, foreground;
++                UINT in_status;
++                DWORD pid = 0;
++
++                while ((in_status = get_shared_input( 0, &input_lock, &input_shm )) == STATUS_PENDING)
+                 {
+-                    RECT r = { input->mi.dx, input->mi.dy, input->mi.dx, input->mi.dy };
+-                    UINT dpi = get_thread_dpi();
+-                    r = map_rect_raw_to_virt( r, dpi );
+-                    r = map_rect_virt_to_raw( r, dpi );
+-                    tx = r.left;
+-                    ty = r.top;
++                    focus = wine_server_ptr_handle( input_shm->focus );
++                    active = wine_server_ptr_handle( input_shm->active );
++                    in_cursor = input_shm->cursor;
++                    in_cursor_count = input_shm->cursor_count;
++                }
++                foreground = focus ? focus : active;
++                if (!in_status && (!in_cursor || in_cursor_count < 0) &&
++                    foreground && get_window_thread( foreground, &pid ) &&
++                    pid == GetCurrentProcessId())
++                    return STATUS_SUCCESS;
++            }
++            if (clip.left < clip.right && clip.top < clip.bottom)
++            {
++                int tx, ty;
++                if (input->mi.dwFlags & MOUSEEVENTF_ABSOLUTE)
++                {
++                    if (flags & SEND_HWMSG_NO_RAW)
++                    {
++                        RECT r = { input->mi.dx, input->mi.dy, input->mi.dx, input->mi.dy };
++                        UINT dpi = get_thread_dpi();
++                        r = map_rect_raw_to_virt( r, dpi );
++                        r = map_rect_virt_to_raw( r, dpi );
++                        tx = r.left;
++                        ty = r.top;
++                    }
++                    else
++                    {
++                        tx = input->mi.dx;
++                        ty = input->mi.dy;
++                    }
+                 }
+                 else
+                 {
+-                    tx = input->mi.dx;
+-                    ty = input->mi.dy;
++                    tx = cur_x + input->mi.dx;
++                    ty = cur_y + input->mi.dy;
+                 }
++                if (tx > clip.right - 1) tx = clip.right - 1;
++                if (tx < clip.left) tx = clip.left;
++                if (ty > clip.bottom - 1) ty = clip.bottom - 1;
++                if (ty < clip.top) ty = clip.top;
++                if (tx == cur_x && ty == cur_y) return STATUS_SUCCESS;
+             }
+-            else
+-            {
+-                tx = cur_x + input->mi.dx;
+-                ty = cur_y + input->mi.dy;
+-            }
+-            if (tx > clip.right - 1) tx = clip.right - 1;
+-            if (tx < clip.left) tx = clip.left;
+-            if (ty > clip.bottom - 1) ty = clip.bottom - 1;
+-            if (ty < clip.top) ty = clip.top;
+-            if (tx == cur_x && ty == cur_y) return STATUS_SUCCESS;
+         }
+     }
+ 
+diff --git a/dlls/win32u/rawinput.c b/dlls/win32u/rawinput.c
+index 2b4875b5835..c337566cdb5 100644
+--- a/dlls/win32u/rawinput.c
++++ b/dlls/win32u/rawinput.c
+@@ -825,6 +825,18 @@ struct rawinput_ring
+ };
+ 
+ static struct rawinput_ring *rawinput_ring;  /* allocated at the first mouse registration */
++static LONG rawinput_mouse_registered;
++static LONG rawinput_mouse_nolegacy;
++
++BOOL rawinput_mouse_is_registered(void)
++{
++    return !!ReadAcquire( &rawinput_mouse_registered );
++}
++
++BOOL rawinput_mouse_is_nolegacy(void)
++{
++    return !!ReadAcquire( &rawinput_mouse_nolegacy );
++}
+ 
+ static struct rawinput_ring *get_owned_rawinput_ring(void)
+ {
+@@ -1325,6 +1337,8 @@ static void update_rawinput_ring(void)
+         mouse = registered_devices + i;
+         break;
+     }
++    WriteRelease( &rawinput_mouse_registered, mouse != NULL );
++    WriteRelease( &rawinput_mouse_nolegacy, mouse && (mouse->dwFlags & RIDEV_NOLEGACY) ? 1 : 0 );
+     if (!mouse && !ring) return;
+ 
+ #ifndef _WIN64
+diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
+index c1284bff6ba..e0211f98f66 100644
+--- a/dlls/win32u/win32u_private.h
++++ b/dlls/win32u/win32u_private.h
+@@ -161,6 +161,8 @@ enum rawinput_ring_wait
+ };
+ 
+ extern BOOL rawinput_ring_send_mouse( const INPUT *input, UINT send_flags );
++extern BOOL rawinput_mouse_is_registered(void);
++extern BOOL rawinput_mouse_is_nolegacy(void);
+ extern void rawinput_ring_note_server_input(void);
+ extern void rawinput_ring_note_ordered_input(void);
+ extern LONG rawinput_ring_ordered_sent(void);
+diff --git a/dlls/winewayland.drv/wayland_keyboard.c b/dlls/winewayland.drv/wayland_keyboard.c
+index c1a296bb773..f2b8646852b 100644
+--- a/dlls/winewayland.drv/wayland_keyboard.c
++++ b/dlls/winewayland.drv/wayland_keyboard.c
+@@ -817,14 +817,7 @@ static void release_all_keys(HWND hwnd)
+ 
+ static HWND wayland_keyboard_get_focused_hwnd(void)
+ {
+-    struct wayland_keyboard *keyboard = &process_wayland.keyboard;
+-    HWND hwnd;
+-
+-    pthread_mutex_lock(&keyboard->mutex);
+-    hwnd = keyboard->focused_hwnd;
+-    pthread_mutex_unlock(&keyboard->mutex);
+-
+-    return hwnd;
++    return __atomic_load_n(&process_wayland.keyboard.focused_hwnd, __ATOMIC_ACQUIRE);
+ }
+ 
+ static void keyboard_handle_keymap(void *data, struct wl_keyboard *wl_keyboard,
+@@ -930,7 +923,7 @@ static void keyboard_handle_enter(void *private, struct wl_keyboard *wl_keyboard
+     TRACE("serial=%u hwnd=%p\n", serial, hwnd);
+ 
+     pthread_mutex_lock(&keyboard->mutex);
+-    keyboard->focused_hwnd = hwnd;
++    __atomic_store_n(&keyboard->focused_hwnd, hwnd, __ATOMIC_RELEASE);
+     pthread_mutex_unlock(&keyboard->mutex);
+     InterlockedExchange(&keyboard->mods_dirty, 1);
+ 
+@@ -956,7 +949,7 @@ static void keyboard_handle_leave(void *private, struct wl_keyboard *wl_keyboard
+ 
+     pthread_mutex_lock(&keyboard->mutex);
+     if (keyboard->focused_hwnd == hwnd)
+-        keyboard->focused_hwnd = NULL;
++        __atomic_store_n(&keyboard->focused_hwnd, NULL, __ATOMIC_RELEASE);
+     pthread_mutex_unlock(&keyboard->mutex);
+ 
+     /* The spec for the leave event tells us to treat all keys as released,
+diff --git a/dlls/winewayland.drv/wayland_pointer.c b/dlls/winewayland.drv/wayland_pointer.c
+index 5d2e21e6664..63e16f9f9ae 100644
+--- a/dlls/winewayland.drv/wayland_pointer.c
++++ b/dlls/winewayland.drv/wayland_pointer.c
+@@ -110,16 +110,24 @@ static const struct
+     {riched20_cursors, {'r','i','c','h','e','d','2','0','.','d','l','l',0}}
+ };
+ 
+-static HWND wayland_pointer_get_focused_hwnd(void)
++static inline uint64_t double_to_u64(double val)
+ {
+-    struct wayland_pointer *pointer = &process_wayland.pointer;
+-    HWND hwnd;
++    uint64_t bits;
++    memcpy(&bits, &val, sizeof(bits));
++    return bits;
++}
+ 
+-    pthread_mutex_lock(&pointer->mutex);
+-    hwnd = pointer->focused_hwnd;
+-    pthread_mutex_unlock(&pointer->mutex);
++static inline double u64_to_double(uint64_t bits)
++{
++    double val;
++    if (!bits) return 1.0;
++    memcpy(&val, &bits, sizeof(val));
++    return val;
++}
+ 
+-    return hwnd;
++static HWND wayland_pointer_get_focused_hwnd(void)
++{
++    return __atomic_load_n(&process_wayland.pointer.focused_hwnd, __ATOMIC_ACQUIRE);
+ }
+ 
+ static void wayland_pointer_reset_frame(void)
+@@ -184,7 +192,7 @@ static void pointer_handle_motion(void *data, struct wl_pointer *wl_pointer,
+     struct wayland_pointer *pointer = &process_wayland.pointer;
+ 
+     /* If the pointer is locked then it may not respect the win32u position */
+-    if (pointer->zwp_locked_pointer_v1) return;
++    if (__atomic_load_n(&pointer->zwp_locked_pointer_v1, __ATOMIC_ACQUIRE)) return;
+ 
+     pointer_handle_motion_internal(sx, sy);
+ }
+@@ -217,8 +225,8 @@ static void pointer_handle_enter(void *data, struct wl_pointer *wl_pointer,
+     }
+ 
+     pthread_mutex_lock(&pointer->mutex);
+-    pointer->focused_hwnd = hwnd;
+-    pointer->focused_scale = scale;
++    __atomic_store_n(&pointer->focused_scale_bits, double_to_u64(scale), __ATOMIC_RELEASE);
++    __atomic_store_n(&pointer->focused_hwnd, hwnd, __ATOMIC_RELEASE);
+     pointer->enter_serial = serial;
+     pthread_mutex_unlock(&pointer->mutex);
+ 
+@@ -247,8 +255,8 @@ static void pointer_handle_leave(void *data, struct wl_pointer *wl_pointer,
+     TRACE("hwnd=%p\n", wl_surface_get_user_data(wl_surface));
+ 
+     pthread_mutex_lock(&pointer->mutex);
+-    pointer->focused_hwnd = NULL;
+-    pointer->focused_scale = 1.0;
++    __atomic_store_n(&pointer->focused_hwnd, NULL, __ATOMIC_RELEASE);
++    __atomic_store_n(&pointer->focused_scale_bits, double_to_u64(1.0), __ATOMIC_RELEASE);
+     pointer->enter_serial = 0;
+     pthread_mutex_unlock(&pointer->mutex);
+ }
+@@ -500,7 +508,7 @@ void wayland_pointer_update_focused_scale(HWND hwnd, double scale)
+ 
+     pthread_mutex_lock(&pointer->mutex);
+     if (pointer->focused_hwnd == hwnd)
+-        pointer->focused_scale = scale;
++        __atomic_store_n(&pointer->focused_scale_bits, double_to_u64(scale), __ATOMIC_RELEASE);
+     pthread_mutex_unlock(&pointer->mutex);
+ }
+ 
+@@ -537,11 +545,9 @@ static void relative_pointer_v1_relative_motion(void *private,
+     struct wayland_pointer *pointer = &process_wayland.pointer;
+     struct wayland_pointer_frame *frame = &pointer->frame;
+ 
+-    pthread_mutex_lock(&pointer->mutex);
+-    hwnd = pointer->focused_hwnd;
+-    win_scale = pointer->focused_scale;
+-    pthread_mutex_unlock(&pointer->mutex);
++    hwnd = wayland_pointer_get_focused_hwnd();
+     if (!hwnd) return;
++    win_scale = u64_to_double(__atomic_load_n(&pointer->focused_scale_bits, __ATOMIC_ACQUIRE));
+ 
+     screen_x = wl_fixed_to_double(dx) * win_scale;
+     screen_y = wl_fixed_to_double(dy) * win_scale;
+@@ -578,8 +584,8 @@ void wayland_pointer_init(struct wl_pointer *wl_pointer)
+ 
+     pthread_mutex_lock(&pointer->mutex);
+     pointer->wl_pointer = wl_pointer;
+-    pointer->focused_hwnd = NULL;
+-    pointer->focused_scale = 1.0;
++    __atomic_store_n(&pointer->focused_hwnd, NULL, __ATOMIC_RELEASE);
++    __atomic_store_n(&pointer->focused_scale_bits, double_to_u64(1.0), __ATOMIC_RELEASE);
+     pointer->enter_serial = 0;
+     if (process_wayland.zwp_relative_pointer_manager_v1)
+     {
+@@ -612,7 +618,7 @@ void wayland_pointer_deinit(void)
+     if (pointer->zwp_locked_pointer_v1)
+     {
+         zwp_locked_pointer_v1_destroy(pointer->zwp_locked_pointer_v1);
+-        pointer->zwp_locked_pointer_v1 = NULL;
++        __atomic_store_n(&pointer->zwp_locked_pointer_v1, NULL, __ATOMIC_RELEASE);
+     }
+     if (pointer->zwp_relative_pointer_v1)
+     {
+@@ -626,7 +632,8 @@ void wayland_pointer_deinit(void)
+     }
+     wl_pointer_release(pointer->wl_pointer);
+     pointer->wl_pointer = NULL;
+-    pointer->focused_hwnd = NULL;
++    __atomic_store_n(&pointer->focused_hwnd, NULL, __ATOMIC_RELEASE);
++    __atomic_store_n(&pointer->focused_scale_bits, double_to_u64(1.0), __ATOMIC_RELEASE);
+     pointer->enter_serial = 0;
+     pthread_mutex_unlock(&pointer->mutex);
+ }
+@@ -1302,7 +1309,7 @@ static BOOL wayland_pointer_update_constraint(struct wl_surface *wl_surface,
+     {
+         TRACE("Unlocking from hwnd=%p\n", pointer->constraint_hwnd);
+         zwp_locked_pointer_v1_destroy(pointer->zwp_locked_pointer_v1);
+-        pointer->zwp_locked_pointer_v1 = NULL;
++        __atomic_store_n(&pointer->zwp_locked_pointer_v1, NULL, __ATOMIC_RELEASE);
+         pointer->constraint_hwnd = NULL;
+         ret = TRUE;
+     }
+@@ -1353,13 +1360,14 @@ static BOOL wayland_pointer_update_constraint(struct wl_surface *wl_surface,
+         {
+             if (pointer->zwp_locked_pointer_v1)
+                 zwp_locked_pointer_v1_destroy(pointer->zwp_locked_pointer_v1);
+-            pointer->zwp_locked_pointer_v1 =
++            __atomic_store_n(&pointer->zwp_locked_pointer_v1,
+                 zwp_pointer_constraints_v1_lock_pointer(
+                     process_wayland.zwp_pointer_constraints_v1,
+                     wl_surface,
+                     pointer->wl_pointer,
+                     NULL,
+-                    ZWP_POINTER_CONSTRAINTS_V1_LIFETIME_PERSISTENT);
++                    ZWP_POINTER_CONSTRAINTS_V1_LIFETIME_PERSISTENT),
++                __ATOMIC_RELEASE);
+             pointer->constraint_hwnd = hwnd;
+             ret = TRUE;
+         }
+@@ -1399,12 +1407,53 @@ void WAYLAND_SetCursor(HWND hwnd, HCURSOR hcursor)
+ BOOL WAYLAND_SetCursorPos(INT x, INT y)
+ {
+     struct wayland_pointer *pointer = &process_wayland.pointer;
+-    POINT pt = {.x = x, .y = y}, surface_pt;
++    POINT pt = {.x = x, .y = y}, surface_pt = {0};
++    struct zwp_locked_pointer_v1 *locked =
++        __atomic_load_n(&pointer->zwp_locked_pointer_v1, __ATOMIC_ACQUIRE);
++
++    /* When the pointer is already locked to the foreground surface, update its
++     * cursor_position_hint directly instead of forcing reapply_cursor_clipping()
++     * -> NtUserClipCursor() -> WM_WINE_CLIPCURSOR -> 2x wl_surface_commit(). */
++    if (locked)
++    {
++        HWND fg_hwnd = NtUserGetForegroundWindow();
++        struct wayland_win_data *data;
++        BOOL have_surface = FALSE;
++
++        if (fg_hwnd && (data = wayland_win_data_get(fg_hwnd)))
++        {
++            if (data->wayland_surface)
++            {
++                surface_pt.x = pt.x - data->wayland_surface->window.rect.left;
++                surface_pt.y = pt.y - data->wayland_surface->window.rect.top;
++                surface_pt = map_point_to_surface(data->wayland_surface, surface_pt);
++                have_surface = TRUE;
++            }
++            wayland_win_data_release(data);
++        }
++        if (have_surface)
++        {
++            pthread_mutex_lock(&pointer->mutex);
++            if (pointer->zwp_locked_pointer_v1 && pointer->constraint_hwnd == fg_hwnd)
++            {
++                zwp_locked_pointer_v1_set_cursor_position_hint(
++                    pointer->zwp_locked_pointer_v1,
++                    wl_fixed_from_int(surface_pt.x),
++                    wl_fixed_from_int(surface_pt.y));
++                pointer->pending_warp = FALSE;
++                pointer->warp = pt;
++                pthread_mutex_unlock(&pointer->mutex);
++                TRACE("updated locked cursor hint to %d,%d\n", x, y);
++                return TRUE;
++            }
++            pthread_mutex_unlock(&pointer->mutex);
++        }
++    }
+ 
+     /* It doesn't make sense to warp a locked pointer, and
+      * reapply_cursor_clippping may not lead to a pClipCursor under all conditions.
+      * Therefore, we need pointer warp handling here but only when the pointer is not locked. */
+-    if (process_wayland.wp_pointer_warp_v1 && !pointer->zwp_locked_pointer_v1)
++    if (process_wayland.wp_pointer_warp_v1 && !locked)
+     {
+         struct wl_surface *wl_surface = NULL;
+         struct wayland_win_data *data;
+diff --git a/dlls/winewayland.drv/wayland_surface.c b/dlls/winewayland.drv/wayland_surface.c
+index 38055dcbb8c..66c44201f87 100644
+--- a/dlls/winewayland.drv/wayland_surface.c
++++ b/dlls/winewayland.drv/wayland_surface.c
+@@ -404,7 +404,7 @@ void wayland_surface_destroy(struct wayland_surface *surface)
+     pthread_mutex_lock(&process_wayland.pointer.mutex);
+     if (process_wayland.pointer.focused_hwnd == surface->hwnd)
+     {
+-        process_wayland.pointer.focused_hwnd = NULL;
++        __atomic_store_n(&process_wayland.pointer.focused_hwnd, NULL, __ATOMIC_RELEASE);
+         process_wayland.pointer.enter_serial = 0;
+     }
+     /* clearing role does wl_surface::commit */
+@@ -414,7 +414,7 @@ void wayland_surface_destroy(struct wayland_surface *surface)
+ 
+     pthread_mutex_lock(&process_wayland.keyboard.mutex);
+     if (process_wayland.keyboard.focused_hwnd == surface->hwnd)
+-        process_wayland.keyboard.focused_hwnd = NULL;
++        __atomic_store_n(&process_wayland.keyboard.focused_hwnd, NULL, __ATOMIC_RELEASE);
+     pthread_mutex_unlock(&process_wayland.keyboard.mutex);
+ 
+     pthread_mutex_lock(&process_wayland.text_input.mutex);
+diff --git a/dlls/winewayland.drv/waylanddrv.h b/dlls/winewayland.drv/waylanddrv.h
+index 863be459ce0..8d4cb9d4378 100644
+--- a/dlls/winewayland.drv/waylanddrv.h
++++ b/dlls/winewayland.drv/waylanddrv.h
+@@ -170,7 +170,7 @@ struct wayland_pointer
+     struct zwp_relative_pointer_v1 *zwp_relative_pointer_v1;
+     struct wp_cursor_shape_device_v1 *wp_cursor_shape_device_v1;
+     HWND focused_hwnd;
+-    double focused_scale;
++    uint64_t focused_scale_bits;
+     HWND constraint_hwnd;
+     BOOL pending_warp;
+     POINT warp;
+-- 
+2.56.1
+

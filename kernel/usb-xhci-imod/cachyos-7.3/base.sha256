@@ -1,0 +1,3 @@
+f95a1aa0eaf45b1223a219759c073ebaee1d49b93677eab1c0eb618ea5161f2a  Documentation/admin-guide/kernel-parameters.txt
+1ba71aeeef058591a9877c99c8711bacf9b8c9a0fbc4d270f1320d5a6a91b949  drivers/usb/host/xhci.c
+44ca06ce699192d60302896df23ef3ee243abe979ac5f3c759de9830ec311cc0  drivers/usb/host/xhci.h
