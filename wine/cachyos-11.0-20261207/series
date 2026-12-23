@@ -17,4 +17,9 @@
 0017-win32u-winewayland-Fix-clip_fullscreen_window-thread.patch
 0018-server-Guard-internal-get_hardware_message-and-cache.patch
 0019-win32u-server-Optimize-keyboard-and-click-hot-paths-.patch
-0020-configure-identify-experimental-build.patch
+0020-win32u-winewayland-Hand-input-to-the-Steam-overlay-b.patch
+0021-ntdll-Read-the-performance-counter-in-process-on-x86.patch
+0022-ntdll-Skip-wakes-with-no-waiter-and-take-free-SRW-lo.patch
+0023-server-Look-up-the-path-of-an-opened-file-once.patch
+0024-ntdll-Index-directories-searched-for-missing-or-diff.patch
+0025-configure-identify-experimental-build.patch

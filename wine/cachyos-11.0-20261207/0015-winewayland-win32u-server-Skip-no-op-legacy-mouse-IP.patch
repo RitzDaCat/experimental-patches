@@ -1,7 +1,7 @@
-From c530b50b6334882b1e106ff21b797f971664adc9 Mon Sep 17 00:00:00 2001
+From 4d66fd487489077b4f9459fe04839e7ecd45a997 Mon Sep 17 00:00:00 2001
 From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
 Date: Thu, 10 Dec 2026 23:37:40 -0600
-Subject: [PATCH 15/15] winewayland, win32u, server: Skip no-op legacy mouse 
+Subject: [PATCH 15/15] winewayland, win32u, server: Skip no-op legacy mouse
  IPC and trim input overhead
 
 Eliminate four steady-state round-trips and per-packet locks on the Wine
@@ -21,20 +21,27 @@ Wayland and win32u input hot path:
    an atomic mods_dirty flag updated only on keyboard enter or mods_locked
    changes, and cache focused window scale on wayland_pointer to avoid
    locking the global win_data table on every relative mouse packet.
+
+Set mouse_ll_hooks and cursor_win when the desktop is created: new shared
+memory is filled with 0x55, so the skip stayed off until a WH_MOUSE_LL hook
+was set or removed.  Let one skipped move through every 100 ms, because the
+server takes the last input time from them: without any, GetLastInputInfo()
+reported a game played with the mouse only as idle.
 ---
- dlls/win32u/message.c                   | 72 +++++++++++++++++++++++++
- dlls/winewayland.drv/wayland_keyboard.c | 10 +++-
- dlls/winewayland.drv/wayland_pointer.c  | 44 ++++++++-------
+ dlls/win32u/message.c                   | 81 +++++++++++++++++++++++++
+ dlls/winewayland.drv/wayland_keyboard.c | 10 ++-
+ dlls/winewayland.drv/wayland_pointer.c  | 44 ++++++++------
  dlls/winewayland.drv/wayland_surface.c  |  1 +
  dlls/winewayland.drv/waylanddrv.h       |  4 ++
  include/wine/server_protocol.h          |  4 +-
- server/hook.c                           | 39 ++++++++++++--
+ server/hook.c                           | 39 +++++++++++-
  server/protocol.def                     |  2 +
- server/queue.c                          |  9 ++++
- 9 files changed, 162 insertions(+), 23 deletions(-)
+ server/queue.c                          |  9 +++
+ server/winstation.c                     |  2 +
+ 10 files changed, 173 insertions(+), 23 deletions(-)
 
 diff --git a/dlls/win32u/message.c b/dlls/win32u/message.c
-index f29fdaebdd1..abce9982d4c 100644
+index f29fdaebdd1..32f25aa4934 100644
 --- a/dlls/win32u/message.c
 +++ b/dlls/win32u/message.c
 @@ -3264,6 +3264,19 @@ static int peek_message( MSG *msg, const struct peek_message_filter *filter )
@@ -57,13 +64,15 @@ index f29fdaebdd1..abce9982d4c 100644
                  if (buffer != buffer_init) free( buffer );
                  call_hooks( WH_GETMESSAGE, HC_ACTION, flags & PM_REMOVE, (LPARAM)msg, sizeof(*msg) );
                  return 1;
-@@ -4072,6 +4085,65 @@ NTSTATUS send_hardware_message( HWND hwnd, UINT flags, const INPUT *input, LPARA
+@@ -4072,6 +4085,74 @@ NTSTATUS send_hardware_message( HWND hwnd, UINT flags, const INPUT *input, LPARA
      else if (input->type != INPUT_MOUSE && !(flags & SEND_HWMSG_NO_RAW))
          rawinput_ring_note_server_input();
  
 +    /* Skip wineserver IPC for pure legacy mouse moves that clamp to the
 +     * unchanged cursor position and cursor window with no WH_MOUSE_LL hook
-+     * active (the steady-state case under 1x1 pointer lock / ClipCursor). */
++     * active (the steady-state case under 1x1 pointer lock / ClipCursor).
++     * Let one through every 100 ms: the server keeps the last input time from
++     * them, and a game played with the mouse only must not look idle. */
 +    if (input->type == INPUT_MOUSE && (server_flags & SEND_HWMSG_NO_RAW) &&
 +        !(server_flags & SEND_HWMSG_INJECTED) && hwnd &&
 +        (input->mi.dwFlags & MOUSEEVENTF_MOVE) && !(input->mi.dwFlags & ~MOUSE_MOVE_FLAGS))
@@ -116,7 +125,14 @@ index f29fdaebdd1..abce9982d4c 100644
 +            if (tx < clip.left) tx = clip.left;
 +            if (ty > clip.bottom - 1) ty = clip.bottom - 1;
 +            if (ty < clip.top) ty = clip.top;
-+            if (tx == cur_x && ty == cur_y) return STATUS_SUCCESS;
++            if (tx == cur_x && ty == cur_y)
++            {
++                static LONG last_sent;
++                DWORD now = NtGetTickCount();
++
++                if (now - (DWORD)ReadNoFence( &last_sent ) < 100) return STATUS_SUCCESS;
++                WriteNoFence( &last_sent, now );
++            }
 +        }
 +    }
 +
@@ -436,6 +452,19 @@ index 48149d99787..5a384394aaa 100644
      if (updated && (input = get_desktop_cursor_thread_input( desktop )))
      {
          input_shm_t *input_shm = input->shared;
+diff --git a/server/winstation.c b/server/winstation.c
+index 2ea9d3ce646..82244e3fd3d 100644
+--- a/server/winstation.c
++++ b/server/winstation.c
+@@ -355,6 +355,8 @@ static struct desktop *create_desktop( const struct unicode_str *name, unsigned
+                 shared->keystate_serial = 1;
+                 shared->monitor_serial = winstation->monitor_serial;
+                 shared->rawinput_mouse_sinks = RAWINPUT_NOT_INPUT_DESKTOP;
++                shared->mouse_ll_hooks = 0;
++                shared->cursor_win = 0;
+             }
+             SHARED_WRITE_END;
+         }
 -- 
 2.56.1
 

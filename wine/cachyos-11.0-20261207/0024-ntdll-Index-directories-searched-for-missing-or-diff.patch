@@ -1,0 +1,292 @@
+From 2586ef7adf4a147f26ef70259a87aa8625064fd2 Mon Sep 17 00:00:00 2001
+From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 08:53:30 -0600
+Subject: [PATCH] ntdll: Index directories searched for missing or differently
+ cased names
+
+Looking for a file that isn't there, or whose name has another case, read
+the whole directory, twice when it is missing.  Keep the names of recently
+searched directories, by case-insensitive hash, and use them for as long as
+the directory's times stay the same.
+
+The times are only trusted on local file systems, and when they were at
+least 100 ms old at the time of reading (3 s for times in whole seconds).
+Generated short names still search the directory.  At most 64 directories
+and 65536 names are kept in a process.
+---
+ dlls/ntdll/unix/file.c | 252 +++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 252 insertions(+)
+
+diff --git a/dlls/ntdll/unix/file.c b/dlls/ntdll/unix/file.c
+index e9cc80eeebe..a5b162edb00 100644
+--- a/dlls/ntdll/unix/file.c
++++ b/dlls/ntdll/unix/file.c
+@@ -3038,6 +3038,239 @@ NTSTATUS WINAPI NtQueryDirectoryFile( HANDLE handle, HANDLE event, PIO_APC_ROUTI
+ }
+ 
+ 
++#ifdef __linux__
++
++/* Names in recently searched directories, by case-insensitive hash. Looking for a
++ * file that isn't there otherwise reads the whole directory, each time.
++ * A directory's times change with every name added or removed. They are only
++ * trusted when they were already old at the time of reading, so that a later
++ * change can't leave them the same. */
++
++#define MAX_CACHED_DIRS       64
++#define MAX_CACHED_NAMES      65536  /* in all directories together */
++#define MIN_DIR_AGE_MS        100
++#define MIN_DIR_AGE_COARSE_MS 3000   /* for times in whole seconds */
++
++struct cached_name
++{
++    unsigned int hash;
++    unsigned int next;     /* index + 1 of the next name in the bucket */
++    unsigned int offset;   /* in strings */
++};
++
++struct cached_dir
++{
++    struct list      entry;
++    dev_t            dev;
++    ino_t            ino;
++    struct timespec  mtime, ctime;
++    unsigned int     count, bucket_count;
++    unsigned int    *buckets;
++    struct cached_name *names;
++    char            *strings;
++};
++
++static struct list dir_names_cache = LIST_INIT( dir_names_cache );
++static unsigned int dir_names_cache_count, dir_names_cache_names;
++static pthread_mutex_t dir_names_mutex = PTHREAD_MUTEX_INITIALIZER;
++
++static BOOL has_tilde( const WCHAR *name, int length )
++{
++    while (length--) if (*name++ == '~') return TRUE;
++    return FALSE;
++}
++
++static unsigned int hash_dir_name( const WCHAR *name, int length )
++{
++    unsigned int hash = 2166136261u;
++    while (length--) hash = (hash ^ towupper( *name++ )) * 16777619u;
++    return hash ^ (hash >> 15);
++}
++
++static void free_dir_names( struct cached_dir *dir )
++{
++    free( dir->buckets );
++    free( dir->names );
++    free( dir->strings );
++    free( dir );
++}
++
++/* dir_names_mutex must be held */
++static void remove_dir_names( struct cached_dir *dir )
++{
++    list_remove( &dir->entry );
++    dir_names_cache_count--;
++    dir_names_cache_names -= dir->count;
++    free_dir_names( dir );
++}
++
++/* Local file systems only: others may take their times from another clock, or
++ * show them late. */
++static BOOL has_reliable_dir_times( int fd )
++{
++    struct statfs stfs;
++
++    if (fstatfs( fd, &stfs )) return FALSE;
++    switch ((unsigned int)stfs.f_type)
++    {
++    case 0x0000ef53:  /* EXT4_SUPER_MAGIC, also ext2 and ext3 */
++    case 0x01021994:  /* TMPFS_MAGIC */
++    case 0x58465342:  /* XFS_SUPER_MAGIC */
++    case 0x9123683e:  /* BTRFS_SUPER_MAGIC */
++    case 0xf2f52010:  /* F2FS_SUPER_MAGIC */
++        return TRUE;
++    }
++    return FALSE;
++}
++
++static BOOL is_same_dir_state( const struct cached_dir *dir, const struct stat *st )
++{
++    return dir->mtime.tv_sec == st->st_mtim.tv_sec && dir->mtime.tv_nsec == st->st_mtim.tv_nsec &&
++           dir->ctime.tv_sec == st->st_ctim.tv_sec && dir->ctime.tv_nsec == st->st_ctim.tv_nsec;
++}
++
++static BOOL is_old_enough( const struct timespec *now, const struct timespec *time )
++{
++    LONGLONG age = (now->tv_sec - time->tv_sec) * (LONGLONG)1000 + (now->tv_nsec - time->tv_nsec) / 1000000;
++    return age >= (time->tv_nsec ? MIN_DIR_AGE_MS : MIN_DIR_AGE_COARSE_MS);
++}
++
++/* finds the first match in directory order, like a plain search */
++static BOOL find_dir_name( const struct cached_dir *dir, const WCHAR *name, int length, char *unix_name )
++{
++    unsigned int i, hash = hash_dir_name( name, length );
++    WCHAR buffer[MAX_DIR_ENTRY_LEN];
++
++    for (i = dir->buckets[hash & (dir->bucket_count - 1)]; i; i = dir->names[i - 1].next)
++    {
++        const char *str = dir->strings + dir->names[i - 1].offset;
++        int ret;
++
++        if (dir->names[i - 1].hash != hash) continue;
++        ret = ntdll_umbstowcs( str, strlen(str), buffer, MAX_DIR_ENTRY_LEN );
++        if (ret != length || wcsnicmp( buffer, name, ret )) continue;
++        strcpy( unix_name, str );
++        return TRUE;
++    }
++    return FALSE;
++}
++
++static struct cached_dir *read_dir_names( int root_fd, const char *path )
++{
++    unsigned int i, names_size = 0, strings_size = 0, strings_len = 0;
++    WCHAR buffer[MAX_DIR_ENTRY_LEN];
++    struct cached_dir *ret = NULL;
++    struct timespec now;
++    struct dirent *de;
++    struct stat st;
++    DIR *dir;
++    int fd;
++
++    if ((fd = openat( root_fd, path, O_RDONLY | O_DIRECTORY | O_CLOEXEC )) == -1) return NULL;
++    if (fstat( fd, &st ) || clock_gettime( CLOCK_REALTIME, &now ) ||
++        !is_old_enough( &now, &st.st_mtim ) || !is_old_enough( &now, &st.st_ctim ) ||
++        !has_reliable_dir_times( fd ) || !(dir = fdopendir( fd )))
++    {
++        close( fd );
++        return NULL;
++    }
++    if (!(ret = calloc( 1, sizeof(*ret) ))) goto failed;
++    ret->dev   = st.st_dev;
++    ret->ino   = st.st_ino;
++    ret->mtime = st.st_mtim;
++    ret->ctime = st.st_ctim;
++
++    while ((de = readdir( dir )))
++    {
++        unsigned int len = strlen( de->d_name ) + 1;
++        void *ptr;
++        int lenW;
++
++        if (ret->count == names_size)
++        {
++            names_size = max( 64, names_size * 2 );
++            if (!(ptr = realloc( ret->names, names_size * sizeof(*ret->names) ))) goto failed;
++            ret->names = ptr;
++        }
++        if (strings_len + len > strings_size)
++        {
++            strings_size = max( 4096, strings_size * 2 );
++            if (!(ptr = realloc( ret->strings, strings_size ))) goto failed;
++            ret->strings = ptr;
++        }
++        if ((lenW = ntdll_umbstowcs( de->d_name, len - 1, buffer, MAX_DIR_ENTRY_LEN )) < 0) continue;
++        memcpy( ret->strings + strings_len, de->d_name, len );
++        ret->names[ret->count].hash   = hash_dir_name( buffer, lenW );
++        ret->names[ret->count].offset = strings_len;
++        ret->count++;
++        strings_len += len;
++    }
++
++    for (ret->bucket_count = 16; ret->bucket_count < ret->count; ret->bucket_count *= 2) {}
++    if (!(ret->buckets = calloc( ret->bucket_count, sizeof(*ret->buckets) ))) goto failed;
++    for (i = ret->count; i; i--)
++    {
++        unsigned int *bucket = &ret->buckets[ret->names[i - 1].hash & (ret->bucket_count - 1)];
++        ret->names[i - 1].next = *bucket;
++        *bucket = i;
++    }
++    closedir( dir );
++    return ret;
++
++failed:
++    if (ret) free_dir_names( ret );
++    closedir( dir );
++    return NULL;
++}
++
++/* Returns TRUE or FALSE, or -1 if the cache can't tell. */
++static int find_file_in_dir_cache( int root_fd, const char *path, const WCHAR *name, int length,
++                                   char *unix_name, BOOL read )
++{
++    struct cached_dir *dir, *names = NULL;
++    struct stat st;
++    sigset_t sigset;
++    int ret = -1;
++
++    if (read)
++    {
++        if (!(names = read_dir_names( root_fd, path ))) return -1;
++        ret = find_dir_name( names, name, length, unix_name );
++        st.st_dev = names->dev;
++        st.st_ino = names->ino;
++    }
++    else if (fstatat( root_fd, path, &st, 0 )) return -1;
++
++    /* a thread must not get suspended while it holds the mutex */
++    server_enter_uninterrupted_section( &dir_names_mutex, &sigset );
++    LIST_FOR_EACH_ENTRY( dir, &dir_names_cache, struct cached_dir, entry )
++    {
++        if (dir->dev != st.st_dev || dir->ino != st.st_ino) continue;
++        if (!read && is_same_dir_state( dir, &st ))
++        {
++            ret = find_dir_name( dir, name, length, unix_name );
++            list_remove( &dir->entry );
++            list_add_head( &dir_names_cache, &dir->entry );
++        }
++        else remove_dir_names( dir );
++        break;
++    }
++    if (names && names->count <= MAX_CACHED_NAMES)
++    {
++        list_add_head( &dir_names_cache, &names->entry );
++        dir_names_cache_count++;
++        dir_names_cache_names += names->count;
++        while (dir_names_cache_count > MAX_CACHED_DIRS || dir_names_cache_names > MAX_CACHED_NAMES)
++            remove_dir_names( LIST_ENTRY( list_tail( &dir_names_cache ), struct cached_dir, entry ));
++        names = NULL;
++    }
++    server_leave_uninterrupted_section( &dir_names_mutex, &sigset );
++    if (names) free_dir_names( names );
++    return ret;
++}
++
++#endif  /* __linux__ */
++
+ /***********************************************************************
+  *           find_file_in_dir
+  *
+@@ -3076,6 +3309,25 @@ static NTSTATUS find_file_in_dir( int root_fd, char *unix_name, int pos, const W
+     is_name_8_dot_3 = is_name_8_dot_3 && length >= 8 && name[4] == '~';
+ #endif
+ 
++#ifdef __linux__
++    if (!is_name_8_dot_3 || !has_tilde( name, length ))  /* not a generated short name */
++    {
++        int found = find_file_in_dir_cache( root_fd, unix_name, name, length, unix_name + pos, FALSE );
++
++        if (found == -1)
++        {
++            if (!get_dir_case_sensitivity( root_fd, unix_name )) goto not_found;
++            found = find_file_in_dir_cache( root_fd, unix_name, name, length, unix_name + pos, TRUE );
++        }
++        if (!found) goto not_found;
++        if (found == TRUE)
++        {
++            unix_name[pos - 1] = '/';
++            return STATUS_SUCCESS;
++        }
++    }
++#endif
++
+     if (!is_name_8_dot_3 && !get_dir_case_sensitivity( root_fd, unix_name )) goto not_found;
+ 
+     /* now look for it through the directory */
+-- 
+2.56.1
+

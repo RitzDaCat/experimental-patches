@@ -1,0 +1,75 @@
+From 845b3f6ef0a74233863498b989bd6fd639286a37 Mon Sep 17 00:00:00 2001
+From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 08:53:30 -0600
+Subject: [PATCH] server: Look up the path of an opened file once
+
+open_fd() called realpath() twice since a CachyOS change for Unix sockets,
+and leaked the first result: about 75 bytes for each file opened.  Keep
+the call that upstream has.
+
+Ask the kernel for the path through /proc/self/fd first, because
+realpath() checks every directory on the way for a link.
+---
+ server/fd.c | 32 ++++++++++++++++++++++----------
+ 1 file changed, 22 insertions(+), 10 deletions(-)
+
+diff --git a/server/fd.c b/server/fd.c
+index fa1026c6bd2..46d39cb210a 100644
+--- a/server/fd.c
++++ b/server/fd.c
+@@ -1921,6 +1921,27 @@ void get_nt_name( struct fd *fd, struct unicode_str *name )
+     name->len = fd->nt_namelen;
+ }
+ 
++/* Ask the kernel for the full path of a file we just opened. This gives the same
++ * path as realpath(), which has to check every directory on the way for a link. */
++static char *get_opened_path( int unix_fd )
++{
++#ifdef __linux__
++    static const char deleted[] = " (deleted)";
++    char link[32], path[PATH_MAX];
++    ssize_t len;
++
++    if (unix_fd == -1) return NULL;
++    snprintf( link, sizeof(link), "/proc/self/fd/%d", unix_fd );
++    len = readlink( link, path, sizeof(path) );
++    if (len <= 0 || len == sizeof(path) || path[0] != '/') return NULL;
++    path[len] = 0;
++    if (len >= sizeof(deleted) && !strcmp( path + len - (sizeof(deleted) - 1), deleted )) return NULL;
++    return strdup( path );
++#else
++    return NULL;
++#endif
++}
++
+ /* open() wrapper that returns a struct fd with no fd user set */
+ struct fd *open_fd( struct fd *root, const char *name, struct unicode_str nt_name,
+                     int flags, mode_t *mode, unsigned int access,
+@@ -2017,15 +2038,6 @@ struct fd *open_fd( struct fd *root, const char *name, struct unicode_str nt_nam
+ skip_open_fail:
+     fd->nt_name = dup_nt_name( root, nt_name, &fd->nt_namelen );
+     fd->unix_name = NULL;
+-    if ((path = dup_fd_name( root, name )))
+-    {
+-        fd->unix_name = realpath( path, NULL );
+-        free( path );
+-    }
+-
+-    closed_fd->unix_fd = fd->unix_fd;
+-    closed_fd->disp_flags = 0;
+-    closed_fd->unix_name = fd->unix_name;
+     if (fd->unix_fd != -1)
+         fstat( fd->unix_fd, &st );
+     *mode = st.st_mode;
+@@ -2044,7 +2056,7 @@ skip_open_fail:
+             goto error;
+         }
+ 
+-        if ((path = dup_fd_name( root, name )))
++        if (!(fd->unix_name = get_opened_path( fd->unix_fd )) && (path = dup_fd_name( root, name )))
+         {
+             fd->unix_name = realpath( path, NULL );
+             free( path );
+-- 
+2.56.1
+

@@ -30,7 +30,7 @@ Proton wrapper patches applied, and packages it for Steam.
 
 ```bash
 proton/proton-cachyos/cachyos-11.0-20261207/build.sh --ccache ~/src/proton-exp
-tar -xJf ~/src/proton-exp/proton-cachyos/build/proton-cachyos-exp-11.0-20261207-r8.tar.xz \
+tar -xJf ~/src/proton-exp/proton-cachyos/build/proton-cachyos-exp-11.0-20261207-r10.tar.xz \
     -C ~/.local/share/Steam/compatibilitytools.d/
 ```
 
@@ -39,7 +39,7 @@ For the Flatpak Steam, unpack into
 instead. The script prints both commands when it finishes.
 
 Options: `--build-name NAME` changes the name Steam shows (default
-`proton-cachyos-exp-11.0-20261207-r8`), `--container-engine podman|docker`
+`proton-cachyos-exp-11.0-20261207-r10`), `--container-engine podman|docker`
 selects the container runtime (default `podman`), `--jobs N` sets parallel
 make jobs (default `nproc`), `--ccache` reuses `~/.ccache`, and `--with-tts`
 opts back into text-to-speech libraries. A second run reuses the clone and
@@ -73,13 +73,18 @@ Compatibility.
     (default `1 ns`).
   - `WINE_AFD_INPROC_POLL=0` disables in-process `ppoll()` for `ws2_32`
     `select()` and `WSAPoll()` for A/B comparison (default enabled).
+- The Steam overlay, including the in-game store, takes input under
+  `PROTON_ENABLE_WAYLAND=1` in Vulkan games, which includes DXVK and
+  VKD3D-Proton. Turn the overlay on for the game in Steam.
+  `DISABLE_WINE_WAYLAND_STEAM_OVERLAY_LAYER=1` turns the bridge off, and
+  `GE_WAYLAND_STEAM_OVERLAY_DEBUG=1` logs what it does.
 - Battle.net shows a white window under the Wayland driver; add
   `--in-process-gpu` after `%command%` for the launcher.
 
 ## Verify
 
 ```bash
-~/.local/share/Steam/compatibilitytools.d/proton-cachyos-exp-11.0-20261207-r8/files/bin/wine --version
+~/.local/share/Steam/compatibilitytools.d/proton-cachyos-exp-11.0-20261207-r10/files/bin/wine --version
 ```
 
 The result ends in `-exp (CachyOS)`. While a game runs,
@@ -93,6 +98,10 @@ folder under `compatibilitytools.d` and restart Steam.
 
 ## Known issues
 
+- The overlay bridge does not cover OpenGL games.
+- Typing text in the overlay relies on finding an internal function of Steam's
+  `gameoverlayrenderer.so` by its code. A Steam update can break it; mouse
+  input does not depend on it. It is not available in 32-bit games.
 - Proton's make rules do not rebuild `compatibilitytool.vdf` when the build
   name changes, and `make redist` nests its output if the package folder
   already exists. build.sh removes both before it packages.
@@ -104,7 +113,7 @@ folder under `compatibilitytools.d` and restart Steam.
 
 ```mermaid
 flowchart TB
-    P["proton-cachyos wrapper (0001 physical-core DXVK thread count, 0002 -exp)"] --> W["wine-cachyos 0001-0020 (raw mouse+kbd ring, zero-IPC queue/wait/cursor/socket, PipeWire/FAudio, clock_nanosleep, no-overlay wineserver)"]
+    P["proton-cachyos wrapper (0001 physical-core DXVK thread count, 0002 Steam overlay bridge, 0003 -exp)"] --> W["wine-cachyos 0001-0021 (raw mouse+kbd ring, zero-IPC queue/wait/cursor/socket, PipeWire/FAudio, clock_nanosleep, no-overlay wineserver)"]
     P --> D["DXVK + dxvk-low-latency (adaptive sleep overshoot + exact ns refresh + MAD outlier filter)"]
     P --> V["vkd3d-proton + vkd3d-low-latency (SleepValueFilter fix + adaptive overshoot + MAD outlier filter)"]
 ```
@@ -121,6 +130,8 @@ Newest first.
 
 | Date | Base | How far | Machine | Result |
 | --- | --- | --- | --- | --- |
+| 2026-12-23 | b3f5084f | Tested, not built by the recipe | Ryzen 7 9800X3D, CachyOS 7.4.0 | `proton-cachyos-ritzcustom-11.0-20261207-r10` was assembled from `r9` by replacing `wineserver` and the x86_64 and i386 `ntdll.so` and `ntdll.dll`, built with the host GCC 16, for Wine patches 21-24. Through the `r10` `proton` script under headless `kwin_wayland --virtual`: cursor position after a hook, `SetCursorPos` under a lock, 40 key releases with repeats, 1,000 locked mouse moves (longest idle time 100 ms), the stand-in overlay with and without a pointer lock and inside the Steam Linux Runtime 4 container, and a prefix made by `r9` opened with `r10` and again with `r9`. `build.sh` has not been run since `r8`. Not played |
+| 2026-12-22 | b3f5084f | Tested, not built by the recipe | Ryzen 7 9800X3D, CachyOS 7.4.0 | `proton-cachyos-ritzcustom-11.0-20261207-r9` was assembled from `r8` by replacing the `proton` script, `wineserver` and the four `win32u.so`/`winewayland.so` files and adding the bridge libraries, built with the host GCC 16. `proton run` with `PROTON_ENABLE_WAYLAND=1` on a small Win32 Vulkan program (llvmpipe) under headless `kwin_wayland --virtual` with Xwayland, with input injected and a stand-in for `gameoverlayrenderer.so` whose `XCheckIfEvent` hook opens on Shift+Tab: overlay input works, also inside the Steam Linux Runtime 4 container. Steam's real `gameoverlayrenderer.so` loads and is hooked. `build.sh`, including the new `Makefile.in` rules, has not been run since the change. Not played |
 | 2026-12-11 | b3f5084f | Built, installed, measured | Ryzen 7 9800X3D, RTX 4090, CachyOS 7.3.8, XFS | Built locally as `proton-cachyos-ritzcustom-11.0-20261207-r8` (`CFLAGS="-O3 -march=znver5"`, `RUSTFLAGS="-Copt-level=3 -Ctarget-cpu=znver3"`, `--ccache`, zero compiler warnings across all patched files, SHA-512 verified) carrying all five patch sets (Wine 0001-0020, DXVK, dxvk-low-latency, vkd3d-low-latency, Proton wrapper). Isolated zero-contention A/B under `kwin_wayland --virtual` (`r8` vs `r7`): `wineserver` total CPU dropped `230,000,000` to `20,000,000 ns` (`-91.3%`) and vol_cs `222,056` to `18,716` (`-91.6%`); alternating `MsgWait(0, QS_ALLINPUT)`+`PeekMessage` p50 `4,200` to `300 ns` (`-92.9%`); `GetCursor`+no-op `SetCursor` p50 `3,300` to `100 ns` (`-97.0%`); zero-timeout `MsgWait` p50 `300` to `100 ns` (`-66.7%`); empty `PeekMessage` p50 `300` to `200 ns` (`-33.3%`); `SendInput` keydown+keyup+`WM_INPUT`+`WM_KEY*` pair p50 `23,700` to `16,900 ns` (`-28.7%`, `18,400 ns` with `WINE_RAWINPUT_RING=0`); all foreground raw mouse/keyboard, 1×1 `ClipCursor` click preservation, and cross-thread DirectInput-style worker raw input assertions (`200/200` kbd, `100/100` mouse) passed |
 | 2026-12-10 | b3f5084f | Built, installed, measured | Ryzen 7 9800X3D, RTX 4090, CachyOS 7.1.4, XFS | Built locally as `proton-cachyos-ritzcustom-11.0-20261207-r7` (`CFLAGS="-O3 -march=znver5"`, `RUSTFLAGS="-Copt-level=3 -Ctarget-cpu=znver3"`, `--ccache`, zero compiler warnings, SHA-512 verified) carrying all five patch sets (Wine 0001-0016, DXVK, dxvk-low-latency, vkd3d-low-latency, Proton wrapper). Live A/B verification: `gameoverlayrenderer.so` stripped from `wineserver` (`False`) while preserved in child Win32 `.exe` (`True`); in-process `ws2_32` `select(0)`/`WSAPoll(0)` p50 dropped from `4,800-5,200 ns` to `200 ns` (`-96%`), UDP `select(50 us)` p99 dropped from `307,000 ns` to `81,200 ns` (`-73.6%`), and `wineserver` CPU across 17,000 polls dropped from `76.97 ms` (`46,292` vol_cs) to `9.35 ms` (`5,786` vol_cs, `-87.9%`); Wayland/win32u input hot-path passed `500/500` key+raw-mouse ordering and `WH_MOUSE_LL` checks under isolated `kwin_wayland --virtual` |
 | 2026-12-10 | b3f5084f | Built, installed, measured | Ryzen 7 9800X3D, RTX 4090, CachyOS 7.1.4, XFS | Built locally as `proton-cachyos-ritzcustom-11.0-20261207-r6` (`CFLAGS="-O3 -march=znver5"`, `RUSTFLAGS="-Copt-level=3 -Ctarget-cpu=znver3"`, `--ccache`) carrying all five patch sets (Wine 0001-0013, DXVK, dxvk-low-latency, vkd3d-low-latency, Proton wrapper). Verified `wine --version` (`wine-11.0-exp (CachyOS)`), `detect_shader_compiler_threads() == 8` on 8C/16T, `NtDelayExecution(500 us)` p50 `52,000` to `10,800 ns` (`-41,200 ns`), `xaudio2_9.dll` auto-short-period `30,000,000` to `5,333,200 ns` (`-24,666,800 ns`) with 0 underruns, and Warframe fullscreen Wayland minimize/restore (`r5`) |

@@ -1,0 +1,116 @@
+From 1999613abfe6b22a0b2da3a23a8d848c4c2967a1 Mon Sep 17 00:00:00 2001
+From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 08:53:30 -0600
+Subject: [PATCH] ntdll: Skip wakes with no waiter and take free SRW locks in
+ one step
+
+Every SRW lock release ended in RtlWakeAddressAll() or Single(), which took
+a spinlock and walked a list even with nobody waiting.  Count the waiters
+of each queue and return early when there are none.  A waiter is counted
+before it compares the value, and the value changes before the count is
+read, with a full barrier on each side, so no wake gets lost.
+
+Take a free SRW lock with one compare-exchange instead of two locked
+operations.
+---
+ dlls/ntdll/sync.c | 25 +++++++++++++++++++++++--
+ 1 file changed, 23 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/ntdll/sync.c b/dlls/ntdll/sync.c
+index e1cee8f9c02..554dcddf85c 100644
+--- a/dlls/ntdll/sync.c
++++ b/dlls/ntdll/sync.c
+@@ -512,6 +512,10 @@ void WINAPI RtlInitializeSRWLock( RTL_SRWLOCK *lock )
+ void WINAPI RtlAcquireSRWLockExclusive( RTL_SRWLOCK *lock )
+ {
+     union { RTL_SRWLOCK *rtl; struct srw_lock *s; LONG *l; } u = { lock };
++    static const union { struct srw_lock s; LONG l; } locked = { { 1, 1 } };
++
++    /* Free, with nobody waiting: take it in one step. */
++    if (!InterlockedCompareExchange( u.l, locked.l, 0 )) return;
+ 
+     InterlockedExchangeAdd16( &u.s->exclusive_waiters, 2 );
+ 
+@@ -831,6 +835,7 @@ struct futex_queue
+ {
+     struct list queue;
+     LONG lock;
++    LONG waiters;  /* changed with the lock held, read without it */
+ };
+ 
+ static struct futex_queue futex_queues[1024];
+@@ -889,6 +894,15 @@ static BOOL compare_addr( const void *addr, const void *cmp, SIZE_T size )
+     return FALSE;
+ }
+ 
++/* Most wakes have nobody to wake: every SRW lock release ends in one. A waiter
++ * is counted before it compares the value, and the value changed before we look
++ * at the count, so with a full barrier on each side one of us sees the other. */
++static BOOL has_waiters( struct futex_queue *queue )
++{
++    MemoryBarrier();
++    return ReadNoFence( &queue->waiters ) != 0;
++}
++
+ /***********************************************************************
+  *           RtlWaitOnAddress   (NTDLL.@)
+  */
+@@ -911,8 +925,10 @@ NTSTATUS WINAPI RtlWaitOnAddress( const void *addr, const void *cmp, SIZE_T size
+ 
+     /* Do the comparison inside of the spinlock, to reduce spurious wakeups. */
+ 
++    InterlockedIncrement( &queue->waiters );
+     if (!compare_addr( addr, cmp, size ))
+     {
++        InterlockedDecrement( &queue->waiters );
+         spin_unlock( &queue->lock );
+         return STATUS_SUCCESS;
+     }
+@@ -930,7 +946,10 @@ NTSTATUS WINAPI RtlWaitOnAddress( const void *addr, const void *cmp, SIZE_T size
+     {
+         spin_lock( &queue->lock );
+         if (entry.addr)
++        {
+             list_remove( &entry.entry );
++            InterlockedDecrement( &queue->waiters );
++        }
+         spin_unlock( &queue->lock );
+     }
+ 
+@@ -953,7 +972,7 @@ void WINAPI RtlWakeAddressAll( const void *addr )
+ 
+     TRACE("%p\n", addr);
+ 
+-    if (!addr) return;
++    if (!addr || !has_waiters( queue )) return;
+ 
+     spin_lock( &queue->lock );
+ 
+@@ -966,6 +985,7 @@ void WINAPI RtlWakeAddressAll( const void *addr )
+         {
+             tid = entry->tid;
+             list_remove( &entry->entry );
++            InterlockedDecrement( &queue->waiters );
+             WritePointerRelease( (void * volatile *)&entry->addr, NULL );
+             if (count == ARRAY_SIZE(tids))
+             {
+@@ -994,7 +1014,7 @@ void WINAPI RtlWakeAddressSingle( const void *addr )
+ 
+     TRACE("%p\n", addr);
+ 
+-    if (!addr) return;
++    if (!addr || !has_waiters( queue )) return;
+ 
+     spin_lock( &queue->lock );
+ 
+@@ -1013,6 +1033,7 @@ void WINAPI RtlWakeAddressSingle( const void *addr )
+              * RtlWakeAddressSingle() will not also wake it—two simultaneous
+              * calls must wake at least two waiters if they exist. */
+             list_remove( &entry->entry );
++            InterlockedDecrement( &queue->waiters );
+             WritePointerRelease( (void * volatile *)&entry->addr, NULL );
+             break;
+         }
+-- 
+2.56.1
+

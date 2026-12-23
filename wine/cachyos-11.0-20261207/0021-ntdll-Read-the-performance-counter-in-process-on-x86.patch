@@ -1,0 +1,135 @@
+From b6bf8c5c6b05f8c6b6fcbac838b172169fec7088 Mon Sep 17 00:00:00 2001
+From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 08:53:30 -0600
+Subject: [PATCH] ntdll: Read the performance counter in process on x86_64
+
+RtlQueryPerformanceCounter() always entered the Unix side, about 54 ns for
+a clock that the vDSO reads in under 20.  Look up __vdso_clock_gettime at
+startup and call it from the PE side with the clock that
+NtQueryPerformanceCounter() uses, so both give the same values.
+
+When the vDSO can't read the clock itself it does a system call.  With
+syscall user dispatch on, that raises SIGSYS, because it doesn't come from
+libc: do the call in the handler.
+---
+ dlls/ntdll/ntdll.spec           |  1 +
+ dlls/ntdll/time.c               | 15 +++++++++++++++
+ dlls/ntdll/unix/loader.c        |  9 +++++++++
+ dlls/ntdll/unix/signal_x86_64.c | 24 ++++++++++++++++++++++++
+ 4 files changed, 49 insertions(+)
+
+diff --git a/dlls/ntdll/ntdll.spec b/dlls/ntdll/ntdll.spec
+index e08174d90b2..7ca7da8860a 100644
+--- a/dlls/ntdll/ntdll.spec
++++ b/dlls/ntdll/ntdll.spec
+@@ -1754,6 +1754,7 @@
+ @ stdcall __wine_ctrl_routine(ptr)
+ @ extern -private __wine_syscall_dispatcher
+ @ extern -private __wine_unix_call_dispatcher
++@ extern -private -arch=x86_64 __wine_vdso_clock_gettime
+ @ extern -private -arch=arm64ec __wine_unix_call_dispatcher_arm64ec
+ @ extern -private __wine_unixlib_handle
+ @ stdcall __wine_get_unix_env(ptr ptr long)
+diff --git a/dlls/ntdll/time.c b/dlls/ntdll/time.c
+index 105a6cf5bc8..8c1798190aa 100644
+--- a/dlls/ntdll/time.c
++++ b/dlls/ntdll/time.c
+@@ -377,11 +377,26 @@ LONGLONG WINAPI RtlGetSystemTimePrecise( void )
+     return ret;
+ }
+ 
++#if defined(__x86_64__) && !defined(__arm64ec__)
++/* set by the Unix side when the kernel provides it */
++int (__attribute__((sysv_abi)) *__wine_vdso_clock_gettime)( int clock, void *ts ) = NULL;
++#endif
++
+ /******************************************************************************
+  *  RtlQueryPerformanceCounter   [NTDLL.@]
+  */
+ BOOL WINAPI DECLSPEC_HOTPATCH RtlQueryPerformanceCounter( LARGE_INTEGER *counter )
+ {
++#if defined(__x86_64__) && !defined(__arm64ec__)
++    /* same clock as NtQueryPerformanceCounter(), without entering the Unix side */
++    struct { LONGLONG sec, nsec; } ts;
++
++    if (__wine_vdso_clock_gettime && !__wine_vdso_clock_gettime( 4 /* CLOCK_MONOTONIC_RAW */, &ts ))
++    {
++        counter->QuadPart = ts.sec * TICKSPERSEC + ts.nsec / 100;
++        return TRUE;
++    }
++#endif
+     NtQueryPerformanceCounter( counter, NULL );
+     return TRUE;
+ }
+diff --git a/dlls/ntdll/unix/loader.c b/dlls/ntdll/unix/loader.c
+index a78c9c5df03..f5b7e397719 100644
+--- a/dlls/ntdll/unix/loader.c
++++ b/dlls/ntdll/unix/loader.c
+@@ -2059,6 +2059,15 @@ static void load_ntdll_functions( HMODULE module )
+         *p__wine_unix_call_dispatcher_arm64ec = __wine_unix_call_dispatcher;
+     }
+     else *p__wine_unix_call_dispatcher = __wine_unix_call_dispatcher;
++#if defined(__linux__) && defined(__x86_64__)
++    {
++        void **p__wine_vdso_clock_gettime, *vdso;
++
++        GET_FUNC( __wine_vdso_clock_gettime );
++        if (p__wine_vdso_clock_gettime && (vdso = dlopen( "linux-vdso.so.1", RTLD_NOW | RTLD_NOLOAD )))
++            *p__wine_vdso_clock_gettime = dlsym( vdso, "__vdso_clock_gettime" );
++    }
++#endif
+ #undef GET_FUNC
+ }
+ 
+diff --git a/dlls/ntdll/unix/signal_x86_64.c b/dlls/ntdll/unix/signal_x86_64.c
+index 2bbaa6f78bb..ed4fc3f0c67 100644
+--- a/dlls/ntdll/unix/signal_x86_64.c
++++ b/dlls/ntdll/unix/signal_x86_64.c
+@@ -27,6 +27,7 @@
+ #include "config.h"
+ 
+ #include <assert.h>
++#include <errno.h>
+ #include <pthread.h>
+ #include <signal.h>
+ #include <stdlib.h>
+@@ -2869,6 +2870,22 @@ static void usr1_handler( int signal, siginfo_t *siginfo, void *sigcontext )
+ }
+ 
+ #if defined(__APPLE__) || defined(__linux__)
++#ifdef __linux__
++static BOOL is_vdso_address( ULONG64 addr )
++{
++    const char *vdso = (const char *)getauxval( AT_SYSINFO_EHDR );
++    const Elf64_Ehdr *ehdr = (const Elf64_Ehdr *)vdso;
++    const Elf64_Phdr *phdr;
++    unsigned int i;
++
++    if (!vdso) return FALSE;
++    phdr = (const Elf64_Phdr *)(vdso + ehdr->e_phoff);
++    for (i = 0; i < ehdr->e_phnum; i++)
++        if (phdr[i].p_type == PT_LOAD) return addr - (ULONG64)vdso < phdr[i].p_memsz;
++    return FALSE;
++}
++#endif
++
+ /**********************************************************************
+  *		sigsys_handler
+  *
+@@ -2887,6 +2904,13 @@ static void sigsys_handler( int signal, siginfo_t *siginfo, void *sigcontext )
+         RIP_sig(ucontext) -= 2;  /* retry the syscall */
+         return;
+     }
++    if (is_vdso_address( RIP_sig(ucontext) ))
++    {
++        /* RtlQueryPerformanceCounter() with a clock that the vdso can't read by itself */
++        long ret = syscall( siginfo->si_syscall, RDI_sig(ucontext), RSI_sig(ucontext), RDX_sig(ucontext) );
++        RAX_sig(ucontext) = ret == -1 ? -errno : ret;
++        return;
++    }
+     if (hack_native_syscalls && (RIP_sig(ucontext) >> 32) > 0x7000)
+     {
+         struct amd64_thread_data *thread_data = (struct amd64_thread_data *)&get_current_teb()->GdiTebBatch;
+-- 
+2.56.1
+

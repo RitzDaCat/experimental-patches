@@ -10,7 +10,8 @@ input delivery, queue-mask preservation and zero-IPC `MsgWait`/`PeekMessage`/
 `wineserver` only, render audio paced by the PipeWire graph with
 hardware-detected per-device periods and double-buffered shared `IAudioClient3`
 queues, Wayland minimize deferral and event-driven activation token caching,
-nanosecond `clock_nanosleep` with `PR_SET_TIMERSLACK=1`, and a build fix for
+nanosecond `clock_nanosleep` with `PR_SET_TIMERSLACK=1`, in-process timer reads,
+cheaper SRW locks, file opens and lookups of missing files, and a build fix for
 large XFS filesystems.
 
 ```mermaid
@@ -20,7 +21,8 @@ flowchart LR
     RING --> GAME["Game / DirectInput8 worker thread"]
     GAME --> QSHM["queue_shm + input_shm zero-IPC fast paths: PeekMessage, MsgWait(0), GetCursor/SetCursor (0016)"]
     GAME --> SOCK["ntdll in-process ppoll() for ws2_32 select/WSAPoll (0014)"]
-    GAME --> TIM["ntdll clock_nanosleep + PR_SET_TIMERSLACK=1 (0012)"]
+    GAME --> TIM["ntdll clock_nanosleep + PR_SET_TIMERSLACK=1 (0012), in-process QPC (0021)"]
+    GAME --> FILES["ntdll SRW lock fast path (0022), directory index (0024)"]
     GAME --> AUD["PipeWire graph-paced 2x shared audio + auto short FAudio (0005, 0007-0009)"]
     DR -. "fallback / ordering" .-> WS["wineserver (0003, 0013 no-overlay, 0018 QS_HARDWARE guard, 0019 QS_KEY auto-accept)"]
 ```
@@ -46,7 +48,12 @@ flowchart LR
 | 17 | [win32u-winewayland-Fix-clip_fullscreen_window-thread](0017-win32u-winewayland-Fix-clip_fullscreen_window-thread.patch) | Fix wrong-thread `clip_fullscreen_window()` check on clicks, skip no-op `SEND_HWMSG_NO_MSG` and hidden `RIDEV_NOLEGACY` legacy mouse IPC, update locked `WAYLAND_SetCursorPos` hint directly, and use atomic pointer/keyboard focus loads | Verified (`r8`, `kwin_wayland --virtual`): 1x1 `ClipCursor` preserved across LMB clicks (`clip_preserved=1`), 0 warnings |
 | 18 | [server-Guard-internal-get_hardware_message-and-cache](0018-server-Guard-internal-get_hardware_message-and-cache.patch) | Guard `get_message`'s internal hardware scan on `QS_HARDWARE`, skip no-op `clear_queue_bits` seqlock writes, and cache signaled state on server-exclusive manual-reset internal syncs (`queue->sync`) | Measured (`r8` vs `r7`): part of `-91.3%` `wineserver` CPU (`230,000,000` to `20,000,000 ns`) and `-91.6%` vol_cs (`222,056` to `18,716`) |
 | 19 | [win32u-server-Optimize-keyboard-and-click-hot-paths-](0019-win32u-server-Optimize-keyboard-and-click-hot-paths-.patch) | Extend lockless `rawinput_ring` to `RIM_TYPEKEYBOARD`, auto-accept `QS_KEY` on `PM_REMOVE`, cache thread HKL and precomputed `vsc2vk[0x300]`, skip no-op `ImmProcessKey` callback, cache `rawinput_size`, and stack-buffer `window_from_point` | Measured (`r8` vs `r7`): `SendInput` kbd pair p50 `23,700` to `16,900 ns` (`-28.7%`, `18,400 ns` with `WINE_RAWINPUT_RING=0`); cross-thread DirectInput-style worker `200/200` kbd + `100/100` mouse passed |
-| 20 | [identify-experimental-build](0020-configure-identify-experimental-build.patch) | Build string ends in `-exp` | Built: `wine --version` reads `wine-11.0-exp (CachyOS)` |
+| 20 | [win32u-winewayland-Hand-input-to-the-Steam-overlay-b](0020-win32u-winewayland-Hand-input-to-the-Steam-overlay-b.patch) | While the Steam overlay bridge has the overlay open, drop key/button presses, motion and wheel in `send_hardware_message()` ahead of the raw input ring, let releases through, and hide the game cursor | Verified with a stand-in overlay (`r9`), not yet with Steam's own overlay |
+| 21 | [ntdll-Read-the-performance-counter-in-process-on-x86](0021-ntdll-Read-the-performance-counter-in-process-on-x86.patch) | `QueryPerformanceCounter` reads the clock through the vDSO without entering the Unix side (x86_64 only) | Measured (`r10` vs `r9`): 53.5 to 18.2 ns |
+| 22 | [ntdll-Skip-wakes-with-no-waiter-and-take-free-SRW-lo](0022-ntdll-Skip-wakes-with-no-waiter-and-take-free-SRW-lo.patch) | A wake returns at once when nobody waits; a free SRW lock is taken with one compare-exchange | Measured (`r10` vs `r9`): exclusive lock and release 28.8 to 13.8 ns, shared 20.3 to 15.0 ns |
+| 23 | [server-Look-up-the-path-of-an-opened-file-once](0023-server-Look-up-the-path-of-an-opened-file-once.patch) | Look up the path of an opened file once, through `/proc/self/fd`; the second `realpath()` also leaked its result | Measured with 24 (`r10` vs `r9`): open and close nine folders deep 14.6 to 5.7 us |
+| 24 | [ntdll-Index-directories-searched-for-missing-or-diff](0024-ntdll-Index-directories-searched-for-missing-or-diff.patch) | Remember the names in searched directories, so a missing or differently cased name does not read the whole directory | Measured (`r10` vs `r9`): missing file in a 5,000-file folder 542 to 3.0 us |
+| 25 | [identify-experimental-build](0025-configure-identify-experimental-build.patch) | Build string ends in `-exp` | Built: `wine --version` reads `wine-11.0-exp (CachyOS)` |
 
 ## Before you start
 
@@ -59,7 +66,7 @@ flowchart LR
 - Build a Steam Proton package with the set: the
   [proton-cachyos build recipe](../../proton/proton-cachyos/cachyos-11.0-20261207/).
 - Apply to a Wine tree only: `scripts/apply.sh wine/cachyos-11.0-20261207 /path/to/wine-cachyos`
-- Patch 20 changes `configure.ac`: run `autoreconf -f` before `configure`
+- Patch 25 changes `configure.ac`: run `autoreconf -f` before `configure`
   (Proton's build does this itself).
 - Verify: `wine --version` ends in `-exp (CachyOS)`.
 - Keep the stock Proton install so you can switch back per game.
@@ -70,6 +77,10 @@ Newest first. Tester results get a row here too.
 
 | Date | Base | How far | Machine | Result |
 | --- | --- | --- | --- | --- |
+| 2026-12-23 | c7da0b1321 | Built and tested | Ryzen 7 9800X3D, CachyOS 7.4.0, headless KWin 6.8.4 | Patches 21-24: `ntdll.so` and `ntdll.dll` (x86_64 and i386) and `wineserver` rebuilt with the host GCC 16 and the release flags, and put into a copy of `r9` as `ritzcustom r10`. Best of four alternating runs against `r9` with other programs running, x86_64: `QueryPerformanceCounter` 53.5 to 18.2 ns, exclusive SRW lock 28.8 to 13.8 ns, shared 20.3 to 15.0 ns, wake with no waiter 8.9 to 4.9 ns, open and close `C:\t.bin` 9.4 to 5.8 us, nine folders deep 14.6 to 5.7 us; in a 5,000-file folder a missing file 542 to 3.0 us and a name in the wrong case 123 to 3.1 us. Checked on x86_64 and i386: lock counts and overlaps, lost wakes, timer order across threads, 18 file results the same as `r9` (links, renames, deletes, sharing), 18,450 directory index answers on tmpfs and on XFS with files added from outside, folders of 30,000 and 70,000 files, and threads suspended during lookups. Through the `r10` `proton` script under headless `kwin_wayland --virtual`: cursor position after a hook, `SetCursorPos` under a lock, 40 key releases with repeats, 1,000 locked mouse moves (longest idle time 100 ms), the stand-in overlay with and without a pointer lock and inside the Steam Linux Runtime 4 container, and a prefix made by `r9` opened with `r10` and again with `r9`. Not played |
+| 2026-12-22 | c7da0b1321 | Built and tested | Ryzen 7 9800X3D, CachyOS 7.4.0, headless KWin 6.8.4 | Two fixes in patch 15, in the same `r9`. Its skip of clamped moves was off until a program had set or removed a `WH_MOUSE_LL` hook, because the hook count was never set at startup; once on, mouse-only play stopped resetting the idle timer. 1,500 moves in 4.6 s under a 1x1 `ClipCursor`: `wineserver` CPU 13.3 ms before (skip off), 6.5 ms after; longest idle time while moving 4,616 ms before (skip on), 97-103 ms after, also with a game that calls `SetCursorPos` all the time. 2,000 alternating key and mouse events under the lock arrive in order. Not played |
+| 2026-12-22 | c7da0b1321 | Built and tested | Ryzen 7 9800X3D, CachyOS 7.4.0, headless KWin 6.8.4 | Three input fixes in patches 17 and 19, in the same `r9`, each reproduced first on `r9` without them. (1) `GetCursorPos` stood still with `RIDEV_NOLEGACY` raw mouse and a hidden cursor once any program had set and removed a `WH_MOUSE_LL` hook: that shortcut is gone. (2) After `SetCursorPos` under a pointer lock, unlocking put the pointer back at its old place (12 of 12 runs, now 0 of 12). (3) A key repeat could be read after the release and leave a raw key down: with a 10 ms delay added before the release request, 107 of 120 releases, now 0 of 120; without the delay, 0 of 150 in both. `SendInput` key press and release: 21.5-22.4 us before, 21.4-23.9 us after (p50, three runs each, with a game running), so the `r8` keyboard figures below are slightly better than `r9`. Not played |
+| 2026-12-22 | c7da0b1321 | Built and tested | Ryzen 7 9800X3D, CachyOS 7.4.0, headless KWin 6.8.4 with Xwayland | Patch 20: only `win32u.so` and `winewayland.so` (x86_64 and i386) rebuilt with the host GCC 16 and the release flags, and put into a copy of `r8` as `ritzcustom r9`. `proton run` with `PROTON_ENABLE_WAYLAND=1` on a small Win32 Vulkan program (llvmpipe) under headless `kwin_wayland --virtual` with Xwayland, with input injected and a stand-in for `gameoverlayrenderer.so` whose `XCheckIfEvent` hook opens on Shift+Tab: while open, the hook received every motion, key, button and wheel event and the program received only the releases; after closing, the program received all input again. Same result with the pointer locked by a 1x1 `ClipCursor`, and inside the Steam Linux Runtime 4 container. All 21 apply with `scripts/apply.sh`. Not played |
 | 2026-12-11 | c7da0b1321 | Measured | Ryzen 7 9800X3D, RTX 4090, CachyOS 7.3.8, PipeWire, KWin Wayland | All 20 patches built into `proton-cachyos-ritzcustom-11.0-20261207-r8` (`-march=znver5`, zero compiler warnings across all patched files, SHA-512 verified). Isolated zero-contention A/B under `kwin_wayland --virtual` (`r8` vs `r7`): `wineserver` total CPU dropped `230,000,000` to `20,000,000 ns` (`-91.3%`) and vol_cs `222,056` to `18,716` (`-91.6%`); alternating `MsgWait(0, QS_ALLINPUT)`+`PeekMessage` p50/p99 `4,200`/`4,700 ns` to `300`/`300 ns` (`-92.9%` / `-93.6%`); `GetCursor`+no-op `SetCursor` p50/p99 `3,300`/`3,600 ns` to `100`/`200 ns` (`-97.0%`); `MsgWait(0)` p50 `300` to `100 ns` (`-66.7%`); empty `PeekMessage` p50 `300` to `200 ns` (`-33.3%`); `SendInput` keydown+keyup+`WM_INPUT`+`WM_KEY*` pair p50/p99 `23,700`/`25,700 ns` to `16,900`/`20,200 ns` (`-28.7%` / `-21.4%`; `18,400`/`23,600 ns` with `WINE_RAWINPUT_RING=0`); all foreground raw mouse/keyboard, 1x1 `ClipCursor` click preservation, and cross-thread DirectInput-style worker assertions (`200/200` kbd, `100/100` mouse) passed |
 | 2026-12-10 | c7da0b1321 | Measured (live game) | Ryzen 7 9800X3D, RTX 4090, CachyOS 7.3.8, PipeWire, KWin Wayland | Live DX12 Warframe HDR direct-scanout gameplay (`r7` vs `r6`, DirectInput 8, hardware PMU `cycles:u` + `/proc` counters): `wineserver` dropped from `74,350,000 ns/s` (`49,213` vol_cs/s) on `r6` to `4,027,012 ns/s` (`2,394` vol_cs/s, `-94.6%` CPU / `-95.1%` vol_cs) steady and `15,634,220 ns/s` (`7,014` vol_cs/s, `-79.0%` CPU / `-85.7%` vol_cs) in active `69-85%` GPU SM gameplay; `req_select`, `req_ioctl`, `poll_socket`, `complete_async_poll`, `async_poll_timeout`, and `gameoverlayrenderer.so` all vanished below `1%` of `wineserver` cycles while Steam Overlay stayed mapped in Warframe |
 | 2026-12-10 | c7da0b1321 | Measured | Ryzen 7 9800X3D, RTX 4090, CachyOS 7.1.4, PipeWire, KWin Wayland | All 16 patches built into `proton-cachyos-ritzcustom-11.0-20261207-r7` (`-march=znver5`, zero compiler warnings). Live A/B verification: patch 13 stripped `gameoverlayrenderer.so` from `wineserver` (`False`) while keeping it mapped in child Win32 `.exe` (`True`) and keeping unrelated preloads in both; patch 14 (`IOCTL_AFD_WINE_POLL_SYNC` vs `WINE_AFD_INPROC_POLL=0`) cut UDP `select(0)` p50/p99/max from `4,800`/`38,399`/`905,100 ns` to `200`/`400`/`501 ns`, connected TCP `select(0)` from `5,200`/`34,500`/`764,800 ns` to `200`/`400`/`1,700 ns`, `WSAPoll(0)` from `4,900`/`26,400`/`1,176,400 ns` to `200`/`399`/`12,800 ns`, UDP `select(50 us)` p50/p99/max from `73,101`/`307,000`/`1,169,100 ns` to `60,999`/`81,200`/`399,101 ns`, and total `wineserver` CPU across all 17,000 polls + boot from `76,971,647 ns` (`46,292` vol_cs) to `9,350,969 ns` (`5,786` vol_cs, `-87.9%` CPU / `-87.5%` vol_cs), with TCP EOF, concurrent `closesocket()` wake (`40 ms`), and `WSAEventSelect` passing; patch 15 passed under isolated `kwin_wayland --virtual` (`500/500` key+raw-mouse ordering under 1x1 `ClipCursor`, `WH_MOUSE_LL` `ll_hook_hits=1`, `after_unhook=0`) |
@@ -318,7 +329,9 @@ What it changes:
   version 933) so `win32u` (`send_hardware_message`) can safely skip the
   trailing `SEND_HWMSG_NO_RAW` `wineserver` IPC for relative mouse motion when
   the cursor is already clipped to the same coordinate inside the same
-  foreground window with no `WH_MOUSE_LL` hook installed.
+  foreground window with no `WH_MOUSE_LL` hook installed. One such move still
+  goes through every 100 ms, because `wineserver` takes the last input time
+  (`GetLastInputInfo`) from them.
 - Updates `rawinput_ring.ordered_seen` immediately when a key or button message
   is removed in `peek_message()`, avoiding an extra server drain cycle before
   re-enabling the in-process raw mouse ring.
@@ -353,9 +366,10 @@ What they change:
   `clip_fullscreen_window()` wrong-thread check via `desktop_shm->cursor.clip`
   so LMB/RMB clicks from `winewayland_dispatcher` preserve 1×1 `ClipCursor` and
   avoid `req_set_cursor` spam; skips no-op `SEND_HWMSG_NO_MSG` when unregistered
-  and `rawinput_mouse_sinks == 0`; skips hidden `RIDEV_NOLEGACY`
-  `SEND_HWMSG_NO_RAW` IPC; updates `zwp_locked_pointer_v1_set_cursor_position_hint()`
-  directly in `WAYLAND_SetCursorPos()` when already locked; and uses atomic
+  and `rawinput_mouse_sinks == 0`; updates
+  `zwp_locked_pointer_v1_set_cursor_position_hint()` directly in
+  `WAYLAND_SetCursorPos()` when already locked, with one surface commit so that
+  the pointer is there after an unlock; and uses atomic
   loads/stores for `focused_hwnd`, `focused_scale_bits`, and `locked_pointer`.
 - **18 (`server` hardware-scan guard & manual event cache):** Guards
   `get_message`'s internal hardware scan on `queue_shm->internal_bits & QS_HARDWARE`,
@@ -364,7 +378,8 @@ What they change:
 - **19 (`win32u` + `server` keyboard & click hot paths):** Publishes
   `rawinput_kbd_sinks` in `desktop_shm_t` (protocol version 934), extends the
   in-process lockless `rawinput_ring` to `RIM_TYPEKEYBOARD` (sharing the ring
-  when `mouse_owner == kbd_owner`, e.g. DirectInput 8's `wine_dinput_worker`),
+  when `mouse_owner == kbd_owner`, e.g. DirectInput 8's `wine_dinput_worker`;
+  key releases take the server path, so none can be read before a last key repeat),
   auto-accepts `QS_KEY` on `PM_REMOVE` in `server/queue.c`, strips
   `SEND_HWMSG_NO_RAW` on `desktop->key_repeat.flags`, caches per-process thread
   HKL + precomputed `vsc2vk[0x300]`, skips `ImmProcessKey` user-mode callbacks
@@ -390,7 +405,51 @@ passing all `rid_ok=1`, `raw_kbd=2000`, `raw_mouse=3`, `keydown=1100`,
 `keyup=1100`, `lbutton=1`, `clip_preserved=1`, and cross-thread DirectInput-style
 `worker_raw_kbd=200` / `worker_raw_mouse=100` checks.
 
-## 20. Experimental build identity
+## 20. Input for the Steam overlay
+
+Steam's overlay reads X11 input only. On `winewayland` it could be drawn, but
+nothing passed it input, so the in-game store could not be used. The
+[Proton set](../../proton/proton-cachyos/cachyos-11.0-20261207/) adds
+GE-Proton's bridge, which gives Steam's X11 hooks a copy of the Wayland input
+and signals the `__wine_steamclient_GameOverlayActivated` event while the
+overlay is open. This patch is the Wine side:
+
+- `send_hardware_message()` drops key and button presses, motion and wheel
+  while the event is signaled, before the in-process raw input ring. Releases
+  still reach the game, so the Shift+Tab that opened the overlay is not left
+  held. This replaces the check in `winewayland`, which missed motion and
+  wheel and dropped releases.
+- `__wine_suppress_driver_cursor()` and `__wine_reapply_driver_cursor()` let
+  the bridge hide the game's cursor and restore it, with its clipping, after.
+
+It does nothing unless the Proton script sets
+`WINE_WAYLAND_STEAM_OVERLAY_LAYER=1`. It is based on two GE-Proton patches,
+named in the commit message.
+
+## 21-24. Timer, locks and files
+
+**21** calls `__vdso_clock_gettime` from the PE side of `ntdll`, with the clock
+that `NtQueryPerformanceCounter()` uses. If the vDSO can't read that clock it
+does a system call, which syscall user dispatch turns into `SIGSYS`; the handler
+does the call. i386 programs keep the old path.
+
+**22** counts the waiters of each `RtlWaitOnAddress()` queue. Releasing an SRW
+lock always ended in a wake, which took a spinlock even with nobody waiting.
+
+**23** removes a second `realpath()` in `open_fd()`. It came with a CachyOS
+change for Unix sockets, is in neither Wine 11.0 nor Valve's Wine, and leaked
+about 75 bytes for each file opened.
+
+**24** keeps the names of up to 64 directories and 65,536 names in each process.
+A directory is only kept if it is on ext4, XFS, Btrfs, F2FS or tmpfs and had not
+changed for 100 ms (3 s if its times are in whole seconds) when it was read. Its
+device, inode and times are compared at every lookup. Generated short names
+(`ABCD~123.TXT`) still search the directory.
+
+How to test: open a missing file in a large directory many times, with files
+being added and removed by a Linux program at the same time.
+
+## 25. Experimental build identity
 
 What it changes: Appends `-exp` to the build string, so `wine --version`
 reads like `wine-11.0-exp (CachyOS)` or `<git describe>-exp (CachyOS)`.

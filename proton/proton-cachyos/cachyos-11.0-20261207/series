@@ -1,2 +1,3 @@
 0001-proton-Use-physical-core-topology-for-DXVK-compiler-.patch
-0002-proton-identify-experimental-build.patch
+0002-proton-Add-GE-Proton-s-Steam-overlay-bridge-for-wine.patch
+0003-proton-identify-experimental-build.patch

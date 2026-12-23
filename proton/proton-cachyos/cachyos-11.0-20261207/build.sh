@@ -18,7 +18,7 @@ dxvk_set="$root/graphics/dxvk/ac01fcec"
 dxvk_ll_set="$root/graphics/dxvk-low-latency/f1a4d403"
 vkd3d_ll_set="$root/graphics/vkd3d-low-latency/da999d4e"
 
-build_name=proton-cachyos-exp-11.0-20261207-r8
+build_name=proton-cachyos-exp-11.0-20261207-r10
 engine=podman
 jobs=$(nproc)
 # Piper's onnxruntime-linux-x64-1.14.1.tgz download from GitHub returns 404
@@ -54,6 +54,10 @@ json_field() {
 	python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$1" "$2"
 }
 
+# What the Proton set changes and adds, for reverting an older version of it.
+proton_files=(proton Makefile.in)
+proton_new_dirs=(lsteamclient/overlay_bridge vklayers/steam-overlay-wayland vklayers/build-steam-overlay-wayland.mk)
+
 apply_patch_set() {
 	local tag=$1 set_dir=$2 tree=$3
 	local stamp="$src/.experimental-patches-$tag"
@@ -72,7 +76,8 @@ apply_patch_set() {
 		else
 			echo "Reverting an older version of the $tag set"
 			if [ "$tag" = proton ]; then
-				git -C "$tree" checkout -- proton
+				git -C "$tree" checkout -- "${proton_files[@]}"
+				git -C "$tree" clean -fdq -- "${proton_new_dirs[@]}"
 			else
 				git -C "$tree" checkout -- .
 			fi
@@ -86,7 +91,7 @@ apply_patch_set() {
 
 	local is_clean=0
 	if [ "$tag" = proton ]; then
-		git -C "$tree" diff --quiet -- proton && is_clean=1
+		git -C "$tree" diff --quiet -- "${proton_files[@]}" && is_clean=1
 	else
 		git -C "$tree" diff --quiet && is_clean=1
 	fi

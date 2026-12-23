@@ -510,9 +510,13 @@
       "files": {
         "configure.ac": "e42f75114069f44fcb6f1beb0d974487e698f6840f2d41d01534b501f40854a2",
         "dlls/mmdevapi/client.c": "f8fabb05ba0a7d3240a7c8ff8763a12e21bc96edbab2bf84676a8fa68a2e3c47",
+        "dlls/ntdll/ntdll.spec": "5ab2b2681c12cde0297b486d21dc4f2d95bb5aa92345ea074ca1117803a199e8",
+        "dlls/ntdll/sync.c": "13346d3fe1d487b3d0aafcfe9f4ba3c5f4cc4656813b5e9aa15e3039045bc83b",
+        "dlls/ntdll/time.c": "5b9ab9e9507a68eaa50b543aa51b9b9ca411184e0be68bf660f885b46964e2de",
         "dlls/ntdll/unix/file.c": "36c7c3a9b9fe59637dfa4c9741bc0fc171cc1fa35280260760658b31e2525137",
         "dlls/ntdll/unix/loader.c": "617904744eb9f96c0d164b78eeef729d598840907623ee2887eb69962fc0ef3d",
         "dlls/ntdll/unix/server.c": "2e4eaa87474c079c6ad41d9d718332c5aec896575251ae185660a82ec82a6dc3",
+        "dlls/ntdll/unix/signal_x86_64.c": "636d92bc07f54c0c0ec328643a0047c496c281e9e98bfee5fcc61b42e5e87264",
         "dlls/ntdll/unix/socket.c": "3378f197cbb53917046bee5b4418a5d274da05277e9043102613c13a54c97f76",
         "dlls/ntdll/unix/sync.c": "ba4c6b4f2193e79019cad60b2cca44e52d32d9f48d7db2bcc2c119ae4ac9a012",
         "dlls/ntdll/unix/thread.c": "041d85e1d5b2939520ba6c68b2cc6fdf9d19f84a95c3cf05c819510d8716b801",
@@ -529,6 +533,7 @@
         "dlls/win32u/win32u_private.h": "f4c0c22219052636fca5b62e9855827e055e996ae588ffad4a02d99332af21dc",
         "dlls/win32u/window.c": "63d82fa525ef8d43c1da49647d6d7bbf3e7f23168e28f2d828e2f6099f4851fa",
         "dlls/winepipewire.drv/pipewire.c": "3ec6d602d3b51d40f23f480a25a8b5df0e68b0adddd357453f13e1bf19ff9c9b",
+        "dlls/winewayland.drv/wayland.c": "6df31e52904e069a1e7f9396662b2acc6b34a6a65c5f3137b5c86fecf9305ee7",
         "dlls/winewayland.drv/wayland_keyboard.c": "32584961a02465bcd4c5acc608ea978de7bdf5f1eb9daa207d02419cd29dbc02",
         "dlls/winewayland.drv/wayland_pointer.c": "b8c7498a862b2a30813f4b92c588c910189ea004f7a59e7997a968a221124469",
         "dlls/winewayland.drv/wayland_surface.c": "524ceed679bc78347f957894f9c8ff225ac90c62a3c26d9d5b547019e38de35d",
@@ -538,6 +543,7 @@
         "include/wine/afd.h": "2784b3569fea33c99623eb151d5e4813b1bc7763d8462d21ecec4fbd3ec3ce9c",
         "include/wine/server_protocol.h": "9af2c3ca58fe4ef5cb1a17d141c3226378f207b061f4358a20189962505bd49f",
         "libs/faudio/src/FAudio_platform_win32.c": "d16b2d458ee88c02c26fbab10fc2d98ecffa26d7d3e059024a775cd1945e97aa",
+        "server/fd.c": "64f17c0110a41e35e7e85b9032e7a9b034e75ed081564dc8be386c5e02dc9c66",
         "server/hook.c": "ed6dbdf95dd7f7b1733017334af14cae93a0a8dcdd3d8baad63348bb055ec91f",
         "server/inproc_sync.c": "56e6ba0f722ad374829bec2934151c5cb6e616578431158094b22163efe5b5b9",
         "server/main.c": "b3dd676a3b13966fa78e760114a85b77c8748a6da3011798c15f680d24925bc6",
@@ -566,12 +572,17 @@
         "0012-ntdll-Use-clock_nanosleep-and-low-timer-slack-for-ti.patch": "6dfdb847657d007d4c9afada39ea318147c457bcadfe8095d4afb74dfa557780",
         "0013-ntdll-Strip-gameoverlayrenderer.so-when-spawning-win.patch": "a75a38e7cc032f26ff7869f0ef551eabe6b43e8970ed5bb28cfa57c1632478f4",
         "0014-ntdll-Poll-steady-state-sockets-in-process-for-selec.patch": "bbc0aa0c4afff25f4f1964c5578b1e7f1d0470ceafcb7b2646b011f056b84870",
-        "0015-winewayland-win32u-server-Skip-no-op-legacy-mouse-IP.patch": "b5c104e86834e90c5f0a77e300f5f43c95b7eef15bca70d744acaab0d816ad77",
-        "0016-win32u-Eliminate-queue-mask-ping-pong-zero-timeout-M.patch": "3b8806c8ee9540e492aee386ecf0ad84144567ba9ef3c750667f209e1c123af4",
-        "0017-win32u-winewayland-Fix-clip_fullscreen_window-thread.patch": "1e383adc0aececf7610c4834be5339bdf7bfd7b9c4d65bd49169f4f08fffc3c1",
+        "0015-winewayland-win32u-server-Skip-no-op-legacy-mouse-IP.patch": "3185aae621a12d5c88c7dcb85acc2b2f92cf97252baa6019ec1712f812b7bf2a",
+        "0016-win32u-Eliminate-queue-mask-ping-pong-zero-timeout-M.patch": "2e4ecad02a7f55961f1bdd815c89b2f4e72c89afe02f9abc6680d5ba0c99e4af",
+        "0017-win32u-winewayland-Fix-clip_fullscreen_window-thread.patch": "f65ac2c797dd483ee68984e34a06450ad6821ce93a5314a470297eb078bea9fd",
         "0018-server-Guard-internal-get_hardware_message-and-cache.patch": "834caa06c482273badd1ea1a395f66477570aa1d8080662b3d826628ed3d2781",
-        "0019-win32u-server-Optimize-keyboard-and-click-hot-paths-.patch": "dafde0846e6be6e20d65d10b72d9bf43541f481fd1d04ba7d1c0b2fbcaedb9d8",
-        "0020-configure-identify-experimental-build.patch": "325cccb50d38492ad9ff52c69410678784a4227d612250bf90e8075b24fd357c"
+        "0019-win32u-server-Optimize-keyboard-and-click-hot-paths-.patch": "631aa71c3306ebb4d19effd6fc0cc60678aa001eaff1785b269a28afd0366de4",
+        "0020-win32u-winewayland-Hand-input-to-the-Steam-overlay-b.patch": "23f139835d100dabcd0d89b771fbc0e4b4c3385b22cc8f56427701ce514e1f99",
+        "0021-ntdll-Read-the-performance-counter-in-process-on-x86.patch": "9dd9ff672a1781f9b49bc5e9df7e57ae58016b85cccf36bd0c20645265dde906",
+        "0022-ntdll-Skip-wakes-with-no-waiter-and-take-free-SRW-lo.patch": "a212cd27204200b8578c27b9fb7b13b26c7db30abe0d0cc8281dd53550588654",
+        "0023-server-Look-up-the-path-of-an-opened-file-once.patch": "8869b42d84531be8f605b2434bb9f4f34b278d427f171856173975950c10440e",
+        "0024-ntdll-Index-directories-searched-for-missing-or-diff.patch": "d90f75c4266b8e33ce60b46539730e63e76f68d224027e287cf30a39c7d59bd4",
+        "0025-configure-identify-experimental-build.patch": "325cccb50d38492ad9ff52c69410678784a4227d612250bf90e8075b24fd357c"
       }
     },
     {
@@ -631,12 +642,29 @@
         }
       ],
       "files": {
+        "Makefile.in": "7f4b608545f69622b8d26bc3817bcc2c884f2a747f10f88bad887e8a1cea7483",
         "proton": "57b4cef90e5d9d0be4ecf5b8a847f3bb0d1684a879f6768d48843190a8a72aa2"
       },
-      "absent_files": [],
+      "absent_files": [
+        "lsteamclient/overlay_bridge/CMakeLists.txt",
+        "lsteamclient/overlay_bridge/README.md",
+        "lsteamclient/overlay_bridge/include/steam_overlay_bridge.h",
+        "lsteamclient/overlay_bridge/protocols/fractional-scale-v1.xml",
+        "lsteamclient/overlay_bridge/protocols/relative-pointer-unstable-v1.xml",
+        "lsteamclient/overlay_bridge/src/focus_proxy.c",
+        "lsteamclient/overlay_bridge/src/steam_overlay_bridge.c",
+        "lsteamclient/overlay_bridge/src/wayland_input.c",
+        "lsteamclient/overlay_bridge/src/x11_focus.h",
+        "vklayers/build-steam-overlay-wayland.mk",
+        "vklayers/steam-overlay-wayland/CMakeLists.txt",
+        "vklayers/steam-overlay-wayland/README.md",
+        "vklayers/steam-overlay-wayland/VkLayer_GE_wayland_steam_overlay.json.in",
+        "vklayers/steam-overlay-wayland/src/vulkan_layer.cpp"
+      ],
       "patches": {
         "0001-proton-Use-physical-core-topology-for-DXVK-compiler-.patch": "65a91c417f5d8117fab73e0b71f226fae305c5c895dfe9bddf9b9288d4ab1b3a",
-        "0002-proton-identify-experimental-build.patch": "0dec27762d735f12591d83a7fe72c554255174a3987703c6a2914e8367d2a55a"
+        "0002-proton-Add-GE-Proton-s-Steam-overlay-bridge-for-wine.patch": "23e994279187a2042bcee49505d444dca022e4b3328b90affeb3ed2980c8e5c0",
+        "0003-proton-identify-experimental-build.patch": "0dec27762d735f12591d83a7fe72c554255174a3987703c6a2914e8367d2a55a"
       }
     },
     {

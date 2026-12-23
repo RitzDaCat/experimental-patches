@@ -1,0 +1,297 @@
+From c2700ddc744770bfcd50bdf7e75c0a8a74a7980b Mon Sep 17 00:00:00 2001
+From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 21:53:52 -0600
+Subject: [PATCH] win32u/winewayland: Hand input to the Steam overlay bridge
+ while it is open
+
+Steam's overlay reads X11 input only, so on winewayland it could be drawn
+but not used.  GE-Proton's overlay bridge, which the Proton patch set
+carries, forwards a private copy of the Wayland input to it and signals
+__wine_steamclient_GameOverlayActivated while the overlay is open.
+
+- Drop key presses, button presses, motion and wheel in
+  send_hardware_message() while the event is signaled, ahead of the
+  in-process raw input ring.  winewayland only dropped keys and buttons,
+  and dropped releases too, which left Shift and Tab held in the game.
+  Replace that check.  Only done when Proton enabled the bridge.
+- Export __wine_suppress_driver_cursor() and
+  __wine_reapply_driver_cursor(), which the bridge uses to hide the game's
+  cursor while it draws Steam's.
+
+Based on GE-Proton's "win32u: suppress game input while Steam overlay is
+active" and "win32u: preserve native overlay cursor ownership".
+---
+ dlls/win32u/cursoricon.c                | 77 ++++++++++++++++++++++++-
+ dlls/win32u/message.c                   | 45 +++++++++++++++
+ dlls/win32u/win32u_private.h            |  2 +
+ dlls/winewayland.drv/wayland.c          | 26 ---------
+ dlls/winewayland.drv/wayland_keyboard.c |  1 -
+ dlls/winewayland.drv/wayland_pointer.c  |  1 -
+ dlls/winewayland.drv/waylanddrv.h       |  2 -
+ 7 files changed, 123 insertions(+), 31 deletions(-)
+
+diff --git a/dlls/win32u/cursoricon.c b/dlls/win32u/cursoricon.c
+index 622a446b13e..a7139c236dd 100644
+--- a/dlls/win32u/cursoricon.c
++++ b/dlls/win32u/cursoricon.c
+@@ -63,6 +63,14 @@ struct cursoricon_object
+ 
+ static struct list icon_cache = LIST_INIT( icon_cache );
+ 
++/* the cursor last set by the application, which the Steam overlay bridge can hide */
++static pthread_mutex_t driver_cursor_mutex = PTHREAD_MUTEX_INITIALIZER;
++static BOOL driver_cursor_suppressed;
++static BOOL driver_cursor_valid;
++static unsigned int driver_cursor_generation;
++static HWND driver_cursor_window;
++static HCURSOR driver_cursor_handle;
++
+ static struct cursoricon_object *get_icon_ptr( HICON handle )
+ {
+     struct cursoricon_object *obj = get_user_handle_ptr( handle, NTUSER_OBJ_ICON );
+@@ -74,10 +82,77 @@ static struct cursoricon_object *get_icon_ptr( HICON handle )
+     return obj;
+ }
+ 
++static void apply_driver_cursor(void)
++{
++    unsigned int generation;
++    BOOL current, valid;
++    HCURSOR handle;
++    HWND window;
++
++    /* The driver can call back into win32u, so don't hold the mutex across the
++     * call; retry instead if the cursor or its suppression changed meanwhile. */
++    do
++    {
++        pthread_mutex_lock( &driver_cursor_mutex );
++        window = driver_cursor_window;
++        handle = driver_cursor_suppressed ? 0 : driver_cursor_handle;
++        valid = driver_cursor_valid;
++        generation = driver_cursor_generation;
++        pthread_mutex_unlock( &driver_cursor_mutex );
++
++        if (valid) user_driver->pSetCursor( window, handle );
++
++        pthread_mutex_lock( &driver_cursor_mutex );
++        current = generation == driver_cursor_generation;
++        pthread_mutex_unlock( &driver_cursor_mutex );
++    } while (!current);
++}
++
++/***********************************************************************
++ *	     __wine_suppress_driver_cursor    (win32u.so)
++ */
++W32KAPI void __wine_suppress_driver_cursor( BOOL suppress )
++{
++    BOOL changed;
++
++    pthread_mutex_lock( &driver_cursor_mutex );
++    if ((changed = driver_cursor_suppressed != !!suppress))
++    {
++        driver_cursor_suppressed = !!suppress;
++        driver_cursor_generation++;
++    }
++    pthread_mutex_unlock( &driver_cursor_mutex );
++
++    if (changed) apply_driver_cursor();
++}
++
++/***********************************************************************
++ *	     __wine_reapply_driver_cursor    (win32u.so)
++ */
++W32KAPI void __wine_reapply_driver_cursor(void)
++{
++    UINT context;
++    RECT clip;
++
++    apply_driver_cursor();
++
++    context = NtUserSetThreadDpiAwarenessContext( NTUSER_DPI_PER_MONITOR_AWARE );
++    if (NtUserGetClipCursor( &clip )) NtUserClipCursor( &clip );
++    NtUserSetThreadDpiAwarenessContext( context );
++}
++
+ BOOL process_wine_setcursor( HWND hwnd, HWND window, HCURSOR handle )
+ {
+     TRACE( "hwnd %p, window %p, hcursor %p\n", hwnd, window, handle );
+-    user_driver->pSetCursor( window, handle );
++
++    pthread_mutex_lock( &driver_cursor_mutex );
++    driver_cursor_valid = TRUE;
++    driver_cursor_window = window;
++    driver_cursor_handle = handle;
++    driver_cursor_generation++;
++    pthread_mutex_unlock( &driver_cursor_mutex );
++
++    apply_driver_cursor();
+     return TRUE;
+ }
+ 
+diff --git a/dlls/win32u/message.c b/dlls/win32u/message.c
+index 6bee4ccb187..a636ebbd055 100644
+--- a/dlls/win32u/message.c
++++ b/dlls/win32u/message.c
+@@ -4161,6 +4161,49 @@ LRESULT send_internal_message_timeout( DWORD dest_pid, DWORD dest_tid,
+     return ret;
+ }
+ 
++static HANDLE steam_overlay_event;
++
++static void init_steam_overlay_event(void)
++{
++    WCHAR buffer[MAX_PATH] = {0};
++    OBJECT_ATTRIBUTES attr;
++    UNICODE_STRING str;
++    char path[MAX_PATH];
++    const char *env;
++
++    if (!(env = getenv( "WINE_WAYLAND_STEAM_OVERLAY_LAYER" )) || !atoi( env )) return;
++
++    RtlInitUnicodeString( &str, buffer );
++    str.MaximumLength = sizeof(buffer);
++    InitializeObjectAttributes( &attr, &str, OBJ_CASE_INSENSITIVE | OBJ_OPENIF, 0, NULL );
++
++    str.Length = snprintf( path, sizeof(path), "\\Sessions\\%u\\BaseNamedObjects\\__wine_steamclient_GameOverlayActivated",
++                           (int)NtCurrentTeb()->Peb->SessionId );
++    ascii_to_unicode( buffer, path, str.Length + 1 );
++    str.Length *= sizeof(WCHAR);
++    NtCreateEvent( &steam_overlay_event, EVENT_ALL_ACCESS, &attr, NotificationEvent, FALSE );
++}
++
++/* The Steam overlay bridge reads its own copy of the Wayland input while the overlay
++ * is open, so keep Wine's copy from the application. */
++static BOOL is_input_for_steam_overlay( UINT flags, const INPUT *input )
++{
++    static const UINT button_up = MOUSEEVENTF_LEFTUP | MOUSEEVENTF_RIGHTUP | MOUSEEVENTF_MIDDLEUP | MOUSEEVENTF_XUP;
++    static pthread_once_t once = PTHREAD_ONCE_INIT;
++    LARGE_INTEGER timeout = {0};
++
++    if (flags & SEND_HWMSG_INJECTED) return FALSE;
++
++    /* Let releases through: the application saw the press of the keys that opened the
++     * overlay, and they would stay held. */
++    if (input->type == INPUT_KEYBOARD && (input->ki.dwFlags & KEYEVENTF_KEYUP)) return FALSE;
++    if (input->type == INPUT_MOUSE && (input->mi.dwFlags & button_up)) return FALSE;
++    if (input->type != INPUT_KEYBOARD && input->type != INPUT_MOUSE) return FALSE;
++
++    pthread_once( &once, init_steam_overlay_event );
++    return steam_overlay_event && !NtWaitForSingleObject( steam_overlay_event, FALSE, &timeout );
++}
++
+ /***********************************************************************
+  *		send_hardware_message
+  */
+@@ -4173,6 +4216,8 @@ NTSTATUS send_hardware_message( HWND hwnd, UINT flags, const INPUT *input, LPARA
+     NTSTATUS ret;
+     BOOL wait;
+ 
++    if (is_input_for_steam_overlay( flags, input )) return STATUS_SUCCESS;
++
+     info.type     = MSG_HARDWARE;
+     info.dest_tid = 0;
+     info.hwnd     = hwnd;
+diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
+index e6f4422eedd..727c03d9942 100644
+--- a/dlls/win32u/win32u_private.h
++++ b/dlls/win32u/win32u_private.h
+@@ -38,6 +38,8 @@ extern void release_clipboard_owner( HWND hwnd );
+ 
+ /* cursoricon.c */
+ extern BOOL process_wine_setcursor( HWND hwnd, HWND window, HCURSOR handle );
++extern W32KAPI void __wine_suppress_driver_cursor( BOOL suppress );
++extern W32KAPI void __wine_reapply_driver_cursor(void);
+ extern HICON alloc_cursoricon_handle( BOOL is_icon );
+ extern ULONG_PTR get_icon_param( HICON handle );
+ extern ULONG_PTR set_icon_param( HICON handle, const struct free_icon_params *params );
+diff --git a/dlls/winewayland.drv/wayland.c b/dlls/winewayland.drv/wayland.c
+index e4578109306..9d62b4953b7 100644
+--- a/dlls/winewayland.drv/wayland.c
++++ b/dlls/winewayland.drv/wayland.c
+@@ -135,30 +135,6 @@ static const struct wp_color_manager_v1_listener wp_color_manager_listener = {
+     wayland_color_manager_handle_done
+ };
+ 
+-static void init_overlay_event(void)
+-{
+-    OBJECT_ATTRIBUTES attr;
+-    WCHAR buffer[MAX_PATH] = {0};
+-    char path[MAX_PATH];
+-    UNICODE_STRING str;
+-
+-    RtlInitUnicodeString( &str, buffer );
+-    str.MaximumLength = sizeof(buffer);
+-    InitializeObjectAttributes( &attr, &str, OBJ_CASE_INSENSITIVE | OBJ_OPENIF, 0, NULL );
+-
+-    str.Length = sprintf( path, "\\Sessions\\%u\\BaseNamedObjects\\__wine_steamclient_GameOverlayActivated",
+-                          (int)NtCurrentTeb()->Peb->SessionId );
+-    ascii_to_unicode( buffer, path, str.Length + 1 );
+-    str.Length *= sizeof(WCHAR);
+-    NtCreateEvent( &process_wayland.overlay_event, EVENT_ALL_ACCESS, &attr, NotificationEvent, FALSE );
+-}
+-
+-BOOL wayland_is_overlay_active(void)
+-{
+-    LARGE_INTEGER timeout = {0};
+-    return NtWaitForSingleObject(process_wayland.overlay_event, FALSE, &timeout) == WAIT_OBJECT_0;
+-}
+-
+ static int wayland_disable_ssd(void)
+ {
+     static int disabled = -1;
+@@ -447,8 +423,6 @@ BOOL wayland_process_init(void)
+         return FALSE;
+     }
+ 
+-    init_overlay_event();
+-
+     /* initialize win data mutex */
+     wayland_window_init();
+     wl_array_init(&process_wayland.output_array);
+diff --git a/dlls/winewayland.drv/wayland_keyboard.c b/dlls/winewayland.drv/wayland_keyboard.c
+index f2b8646852b..5cb256ad562 100644
+--- a/dlls/winewayland.drv/wayland_keyboard.c
++++ b/dlls/winewayland.drv/wayland_keyboard.c
+@@ -1053,7 +1053,6 @@ static void keyboard_handle_key(void *data, struct wl_keyboard *wl_keyboard,
+     InterlockedExchange(&process_wayland.input_serial, serial);
+ 
+     if (!(hwnd = wayland_keyboard_get_focused_hwnd())) return;
+-    if (wayland_is_overlay_active()) return;
+ 
+     TRACE_(key)("serial=%u hwnd=%p key=%d scan=%#x state=%#x\n", serial, hwnd, key, scan, state);
+ 
+diff --git a/dlls/winewayland.drv/wayland_pointer.c b/dlls/winewayland.drv/wayland_pointer.c
+index 8e24e265576..3d958fe4a47 100644
+--- a/dlls/winewayland.drv/wayland_pointer.c
++++ b/dlls/winewayland.drv/wayland_pointer.c
+@@ -272,7 +272,6 @@ static void pointer_handle_button(void *data, struct wl_pointer *wl_pointer,
+     InterlockedExchange(&process_wayland.input_serial, serial);
+ 
+     if (!(hwnd = wayland_pointer_get_focused_hwnd())) return;
+-    if (wayland_is_overlay_active()) return;
+ 
+     input.type = INPUT_MOUSE;
+ 
+diff --git a/dlls/winewayland.drv/waylanddrv.h b/dlls/winewayland.drv/waylanddrv.h
+index 8d4cb9d4378..5eb34ffce6f 100644
+--- a/dlls/winewayland.drv/waylanddrv.h
++++ b/dlls/winewayland.drv/waylanddrv.h
+@@ -277,7 +277,6 @@ struct wayland
+     LONG input_serial;
+     BOOL supports_win_scrgb;
+     BOOL supports_win_pq;
+-    HANDLE overlay_event;
+ };
+ 
+ struct wayland_output_mode
+@@ -554,7 +553,6 @@ struct wayland_shm_buffer *get_window_surface_contents(HWND hwnd);
+ void wayland_refresh_activation_token(HWND hwnd);
+ void wayland_ensure_activation_token(HWND hwnd);
+ void wayland_window_init(void);
+-BOOL wayland_is_overlay_active(void);
+ 
+ /**********************************************************************
+  *          Wayland Keyboard
+-- 
+2.56.1
+

@@ -1,4 +1,4 @@
-From d2ed64f0896cbfed178b043d97cee5f1c262bff4 Mon Sep 17 00:00:00 2001
+From 6b7438a200edcd5e1b77236fce051f46949d4bb5 Mon Sep 17 00:00:00 2001
 From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
 Date: Fri, 11 Dec 2026 00:48:32 -0600
 Subject: [PATCH 19/19] win32u/server: Optimize keyboard and click hot paths
@@ -7,7 +7,9 @@ Subject: [PATCH 19/19] win32u/server: Optimize keyboard and click hot paths
 - Publish rawinput_kbd_sinks in desktop_shm_t (protocol version bumped via
   tools/make_requests) and extend the lockless in-process rawinput_ring to
   deliver RIM_TYPEKEYBOARD (used by DirectInput 8 and RawInput games) alongside
-  RIM_TYPEMOUSE in strict arrival order.
+  RIM_TYPEMOUSE in strict arrival order.  Key releases stay on the server
+  path: the server makes up raw key repeats until it gets the release, so a
+  release in the ring could be read before a last repeat and leave the key down.
 - Auto-accept QS_KEY messages on PM_REMOVE inside server/queue.c
   get_hardware_message() (after filter validation), eliminating the second
   req_accept_hardware_message round-trip per WM_KEYDOWN/WM_KEYUP, and preserve
@@ -26,9 +28,9 @@ Subject: [PATCH 19/19] win32u/server: Optimize keyboard and click hot paths
  dlls/win32u/driver.c           |   5 +
  dlls/win32u/imm.c              |   6 +
  dlls/win32u/input.c            | 105 ++++++++++-
- dlls/win32u/message.c          |  68 +++++---
+ dlls/win32u/message.c          |  68 ++++---
  dlls/win32u/ntuser_private.h   |   1 +
- dlls/win32u/rawinput.c         | 307 +++++++++++++++++++++++++++++----
+ dlls/win32u/rawinput.c         | 311 +++++++++++++++++++++++++++++----
  dlls/win32u/win32u_private.h   |  12 +-
  dlls/win32u/window.c           |  14 +-
  include/wine/server_protocol.h |   3 +-
@@ -36,7 +38,7 @@ Subject: [PATCH 19/19] win32u/server: Optimize keyboard and click hot paths
  server/queue.c                 |  26 ++-
  server/user.h                  |   1 +
  server/winstation.c            |  15 +-
- 13 files changed, 477 insertions(+), 87 deletions(-)
+ 13 files changed, 481 insertions(+), 87 deletions(-)
 
 diff --git a/dlls/win32u/driver.c b/dlls/win32u/driver.c
 index 793de3fd27e..ab0a5d1ca60 100644
@@ -219,7 +221,7 @@ index 713aebc86b9..0db88be7405 100644
          SERVER_START_REQ(set_thread_layout)
          {
 diff --git a/dlls/win32u/message.c b/dlls/win32u/message.c
-index 804ea66f7da..73722fea666 100644
+index ff985681824..6bee4ccb187 100644
 --- a/dlls/win32u/message.c
 +++ b/dlls/win32u/message.c
 @@ -2591,8 +2591,8 @@ static BOOL process_keyboard_message( MSG *msg, UINT hw_id, HWND hwnd_filter,
@@ -290,7 +292,7 @@ index 804ea66f7da..73722fea666 100644
      else if (input->type != INPUT_MOUSE && !(flags & SEND_HWMSG_NO_RAW))
          rawinput_ring_note_server_input();
  
-@@ -4334,30 +4370,11 @@ NTSTATUS send_hardware_message( HWND hwnd, UINT flags, const INPUT *input, LPARA
+@@ -4317,30 +4353,11 @@ NTSTATUS send_hardware_message( HWND hwnd, UINT flags, const INPUT *input, LPARA
              req->input.mouse.info  = input->mi.dwExtraInfo;
              break;
          case INPUT_KEYBOARD:
@@ -324,7 +326,7 @@ index 804ea66f7da..73722fea666 100644
              break;
          case INPUT_HARDWARE:
              req->input.hw.msg    = input->hi.uMsg;
-@@ -4390,7 +4407,8 @@ NTSTATUS send_hardware_message( HWND hwnd, UINT flags, const INPUT *input, LPARA
+@@ -4373,7 +4390,8 @@ NTSTATUS send_hardware_message( HWND hwnd, UINT flags, const INPUT *input, LPARA
      /* a key or button message is queued now, see rawinput_ring_note_ordered_input */
      if (!ret && !(flags & SEND_HWMSG_NO_MSG) &&
          (input->type == INPUT_KEYBOARD ||
@@ -347,7 +349,7 @@ index e02e484900e..b66d06fff2b 100644
      struct touchinput_thread_data *touchinput;            /* touch input thread local buffer */
      UINT                          spy_indent;             /* Current spy indent */
 diff --git a/dlls/win32u/rawinput.c b/dlls/win32u/rawinput.c
-index c337566cdb5..e9378c911f2 100644
+index c337566cdb5..1bfe1182605 100644
 --- a/dlls/win32u/rawinput.c
 +++ b/dlls/win32u/rawinput.c
 @@ -34,6 +34,7 @@
@@ -527,7 +529,7 @@ index c337566cdb5..e9378c911f2 100644
      WriteRelease( &ring->head, head + 1 );
      pthread_mutex_unlock( &ring->lock );
  
-@@ -991,6 +1044,142 @@ use_server:
+@@ -991,6 +1044,146 @@ use_server:
      return FALSE;
  }
  
@@ -537,6 +539,11 @@ index c337566cdb5..e9378c911f2 100644
 + * Deliver the raw part of a keyboard event in-process when the ring
 + * owner is its only receiver.  Returns TRUE if the server must not
 + * deliver raw input for this event.
++ *
++ * Releases always take the server path.  The server makes up the raw
++ * input of key repeats and stops them when it gets the release: a release
++ * in the ring could be read before a last repeat, which would leave the
++ * key pressed.
 + */
 +BOOL rawinput_ring_send_keyboard( const INPUT *input, UINT vkey, UINT scan,
 +                                  UINT kbd_flags, UINT send_flags )
@@ -546,7 +553,7 @@ index c337566cdb5..e9378c911f2 100644
 +    const desktop_shm_t *desktop_shm;
 +    const input_shm_t *input_shm;
 +    struct rawinput_ring_entry *entry;
-+    UINT sinks = RAWINPUT_NOT_INPUT_DESKTOP, status, message_code;
++    UINT sinks = RAWINPUT_NOT_INPUT_DESKTOP, status;
 +    unsigned char vk_norm = (unsigned char)vkey;
 +    BOOL alt_down = FALSE, ctrl_down = FALSE, numlock = FALSE, shift_down = FALSE;
 +    HWND focus = 0, active = 0, foreground, target;
@@ -556,6 +563,7 @@ index c337566cdb5..e9378c911f2 100644
 +
 +    if (!ring || !ReadAcquire( &ring->kbd_owner )) return FALSE;
 +    if (kbd_flags & KEYEVENTF_UNICODE) return FALSE;
++    if (kbd_flags & KEYEVENTF_KEYUP) goto use_server;
 +
 +    while ((status = get_shared_desktop( &desktop_lock, &desktop_shm )) == STATUS_PENDING)
 +    {
@@ -593,8 +601,6 @@ index c337566cdb5..e9378c911f2 100644
 +        vk_norm == VK_LCONTROL || vk_norm == VK_RCONTROL ||
 +        vk_norm == VK_F10 || (alt_down && !ctrl_down))
 +        goto use_server;
-+
-+    message_code = (kbd_flags & KEYEVENTF_KEYUP) ? WM_KEYUP : WM_KEYDOWN;
 +
 +    if ((vkey & KBDNUMPAD) && numlock && !shift_down)
 +    {
@@ -655,7 +661,7 @@ index c337566cdb5..e9378c911f2 100644
 +    entry->flags  = kbd_flags;
 +    entry->origin = send_flags & SEND_HWMSG_INJECTED ? IMO_INJECTED : IMO_HARDWARE;
 +    entry->hw_id  = 0;
-+    rawkeyboard_from_input( &entry->data.keyboard, scan, vk_norm, kbd_flags, message_code, input->ki.dwExtraInfo );
++    rawkeyboard_from_input( &entry->data.keyboard, scan, vk_norm, kbd_flags, WM_KEYDOWN, input->ki.dwExtraInfo );
 +    WriteRelease( &ring->head, head + 1 );
 +    pthread_mutex_unlock( &ring->lock );
 +
@@ -670,7 +676,7 @@ index c337566cdb5..e9378c911f2 100644
  /***********************************************************************
   *           rawinput_ring_note_ordered_input
   *
-@@ -1152,16 +1341,29 @@ BOOL rawinput_ring_peek( UINT first, UINT last, BOOL clear_changed, MSG *msg,
+@@ -1152,16 +1345,29 @@ BOOL rawinput_ring_peek( UINT first, UINT last, BOOL clear_changed, MSG *msg,
      msg->pt.y    = entry->y;
  
      memset( &data->header, 0, sizeof(data->header) );
@@ -707,7 +713,7 @@ index c337566cdb5..e9378c911f2 100644
      return TRUE;
  }
  
-@@ -1272,7 +1474,7 @@ void rawinput_ring_end_wait( enum rawinput_ring_wait wait )
+@@ -1272,7 +1478,7 @@ void rawinput_ring_end_wait( enum rawinput_ring_wait wait )
  static UINT rawinput_ring_read_buffer( char *buffer, UINT buffer_size, UINT align, UINT *total_size,
                                         UINT *next_size, UINT *time )
  {
@@ -716,7 +722,7 @@ index c337566cdb5..e9378c911f2 100644
      struct rawinput_ring_data data;
      RAWINPUT *rawinput;
      BOOL before_server;
-@@ -1280,6 +1482,7 @@ static UINT rawinput_ring_read_buffer( char *buffer, UINT buffer_size, UINT alig
+@@ -1280,6 +1486,7 @@ static UINT rawinput_ring_read_buffer( char *buffer, UINT buffer_size, UINT alig
  
      while (rawinput_ring_peek( 0, ~0u, FALSE, &msg, &data, &before_server ))
      {
@@ -724,7 +730,7 @@ index c337566cdb5..e9378c911f2 100644
          if (*total_size + size > buffer_size)
          {
              *next_size = size;
-@@ -1288,11 +1491,14 @@ static UINT rawinput_ring_read_buffer( char *buffer, UINT buffer_size, UINT alig
+@@ -1288,11 +1495,14 @@ static UINT rawinput_ring_read_buffer( char *buffer, UINT buffer_size, UINT alig
          if (!rawinput_ring_pop( data.header.hw_id )) continue;
  
          rawinput = (RAWINPUT *)(buffer + *total_size);
@@ -741,7 +747,7 @@ index c337566cdb5..e9378c911f2 100644
  
          *total_size += (size + align) & ~align;
          *time = msg.time;
-@@ -1310,7 +1516,12 @@ void rawinput_ring_thread_detach(void)
+@@ -1310,7 +1520,12 @@ void rawinput_ring_thread_detach(void)
  
      if (!(ring = get_owned_rawinput_ring())) return;
      pthread_mutex_lock( &ring->lock );
@@ -755,7 +761,7 @@ index c337566cdb5..e9378c911f2 100644
      pthread_mutex_unlock( &ring->lock );
  }
  
-@@ -1322,24 +1533,23 @@ static BOOL rawinput_ring_allowed(void)
+@@ -1322,24 +1537,23 @@ static BOOL rawinput_ring_allowed(void)
      return !value || *value != '0';
  }
  
@@ -786,7 +792,7 @@ index c337566cdb5..e9378c911f2 100644
  
  #ifndef _WIN64
      /* GetRawInputBuffer returns the layout of the host server, which a 32-bit
-@@ -1361,9 +1571,23 @@ static void update_rawinput_ring(void)
+@@ -1361,9 +1575,23 @@ static void update_rawinput_ring(void)
      }
  
      /* a target in another process gets its input from the server */
@@ -813,7 +819,7 @@ index c337566cdb5..e9378c911f2 100644
  
      pthread_mutex_lock( &ring->lock );
      if (mouse)
-@@ -1371,8 +1595,15 @@ static void update_rawinput_ring(void)
+@@ -1371,8 +1599,15 @@ static void update_rawinput_ring(void)
          ring->target = mouse->hwndTarget;
          ring->sink = !!(mouse->dwFlags & RIDEV_INPUTSINK);
      }
@@ -829,7 +835,7 @@ index c337566cdb5..e9378c911f2 100644
      WriteRelease( &ring->owner, owner );
      pthread_mutex_unlock( &ring->lock );
  }
-@@ -1455,7 +1686,9 @@ BOOL WINAPI NtUserRegisterRawInputDevices( const RAWINPUTDEVICE *devices, UINT d
+@@ -1455,7 +1690,9 @@ BOOL WINAPI NtUserRegisterRawInputDevices( const RAWINPUTDEVICE *devices, UINT d
      {
          TRACE( "device %u: page %#x, usage %#x, flags %#x, target %p.\n", i, devices[i].usUsagePage,
                 devices[i].usUsage, devices[i].dwFlags, devices[i].hwndTarget );
@@ -1051,7 +1057,7 @@ index 024ed79644c..29d6f11541f 100644
  /* region functions */
  
 diff --git a/server/winstation.c b/server/winstation.c
-index 2ea9d3ce646..f5624bcff3c 100644
+index 82244e3fd3d..688becb2c14 100644
 --- a/server/winstation.c
 +++ b/server/winstation.c
 @@ -235,16 +235,22 @@ struct desktop *get_input_desktop( struct winstation *winstation )
@@ -1081,10 +1087,10 @@ index 2ea9d3ce646..f5624bcff3c 100644
      }
      SHARED_WRITE_END;
  }
-@@ -355,6 +361,7 @@ static struct desktop *create_desktop( const struct unicode_str *name, unsigned
-                 shared->keystate_serial = 1;
-                 shared->monitor_serial = winstation->monitor_serial;
+@@ -357,6 +363,7 @@ static struct desktop *create_desktop( const struct unicode_str *name, unsigned
                  shared->rawinput_mouse_sinks = RAWINPUT_NOT_INPUT_DESKTOP;
+                 shared->mouse_ll_hooks = 0;
+                 shared->cursor_win = 0;
 +                shared->rawinput_kbd_sinks = RAWINPUT_NOT_INPUT_DESKTOP;
              }
              SHARED_WRITE_END;
