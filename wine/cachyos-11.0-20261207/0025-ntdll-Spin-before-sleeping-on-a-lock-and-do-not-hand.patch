@@ -1,0 +1,651 @@
+From 174e27f0d6254ef9c1afcaeae3c2396f484d3096 Mon Sep 17 00:00:00 2001
+From: RitzDaCat <49771174+RitzDaCat@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 10:44:25 -0600
+Subject: [PATCH] ntdll: Spin before sleeping on a lock and do not hand over
+ critical sections
+
+A thread that found an SRW lock busy, or a critical section without a spin
+count, went to sleep at once.  Sleeping and being woken takes longer than
+most locks are held.  Check the lock 256 times first.
+
+Leaving a critical section with waiters handed it to a sleeping thread, so
+everybody else waited until that thread was scheduled.  Free the section and
+wake one waiter instead, which competes for it again.  LockCount now has the
+layout Windows has used since Vista, as Wine's tests expect.
+
+Record in the SRW lock whether shared waiters may be asleep, so a release
+only looks at the wait queues when there is somebody to wake.  A failed try
+no longer writes to the lock.
+---
+ dlls/ntdll/sync.c | 413 +++++++++++++++++++++++++++-------------------
+ 1 file changed, 242 insertions(+), 171 deletions(-)
+
+diff --git a/dlls/ntdll/sync.c b/dlls/ntdll/sync.c
+index 554dcddf85c..8ad35e5019e 100644
+--- a/dlls/ntdll/sync.c
++++ b/dlls/ntdll/sync.c
+@@ -46,6 +46,18 @@ static const char *debugstr_timeout( const LARGE_INTEGER *timeout )
+     return wine_dbgstr_longlong( timeout->QuadPart );
+ }
+ 
++/* How many times to look at a busy lock before going to sleep. Most locks are
++ * held for less time than it takes to sleep and be woken again. */
++#define LOCK_SPIN_COUNT 256
++
++static unsigned int get_spin_count( unsigned int count )
++{
++    return NtCurrentTeb()->Peb->NumberOfProcessors > 1 ? count : 0;
++}
++
++static void wake_address_all( const void *addr );
++static void wake_address_single( const void *addr );
++
+ /******************************************************************
+  *              RtlRunOnceInitialize (NTDLL.@)
+  */
+@@ -162,6 +174,32 @@ static const char *crit_section_get_name( const RTL_CRITICAL_SECTION *crit )
+     return "?";
+ }
+ 
++/* LockCount has the same layout as on Windows since Vista. A free section is -1.
++ * A thread that leaves does not pass the section on: it frees it and wakes one
++ * waiter, which competes for it again. Nobody has to wait for a sleeping thread
++ * to be scheduled while the section is free. */
++#define CS_FREE     1  /* clear while a thread owns the section */
++#define CS_NO_WAKE  2  /* clear while a woken waiter has not tried the section yet */
++#define CS_WAITER   4  /* subtracted once for each waiter */
++
++static BOOL crit_section_try_lock( RTL_CRITICAL_SECTION *crit )
++{
++    LONG prev, count = -1;
++
++    while (count & CS_FREE)
++    {
++        if ((prev = InterlockedCompareExchange( &crit->LockCount, count & ~CS_FREE, count )) == count) return TRUE;
++        count = prev;
++    }
++    return FALSE;
++}
++
++static void crit_section_set_owner( RTL_CRITICAL_SECTION *crit )
++{
++    crit->OwningThread   = ULongToHandle(GetCurrentThreadId());
++    crit->RecursionCount = 1;
++}
++
+ static inline HANDLE get_semaphore( RTL_CRITICAL_SECTION *crit )
+ {
+     if ((ULONG_PTR)crit->LockSemaphore > 1) return crit->LockSemaphore;
+@@ -337,34 +375,64 @@ NTSTATUS WINAPI RtlpUnWaitCriticalSection( RTL_CRITICAL_SECTION *crit )
+     {
+         LONG *lock = (LONG *)&crit->LockSemaphore;
+         InterlockedExchange( lock, 1 );
+-        RtlWakeAddressSingle( lock );
++        wake_address_single( lock );
+     }
+     return STATUS_SUCCESS;
+ }
+ 
+ 
+-/******************************************************************************
+- *      RtlEnterCriticalSection   (NTDLL.@)
+- */
+-NTSTATUS WINAPI RtlEnterCriticalSection( RTL_CRITICAL_SECTION *crit )
++static BOOL crit_section_spin( RTL_CRITICAL_SECTION *crit )
+ {
+-    if (crit->SpinCount)
++    /* Like Windows 8 and later, spin even if the application did not ask for it. */
++    unsigned int count = get_spin_count( crit->SpinCount ? crit->SpinCount : LOCK_SPIN_COUNT );
++
++    for (; count; count--)
+     {
+-        ULONG count;
++        if ((ReadNoFence( &crit->LockCount ) & CS_FREE) && crit_section_try_lock( crit )) return TRUE;
++        YieldProcessor();
++    }
++    return FALSE;
++}
++
++static NTSTATUS crit_section_wait( RTL_CRITICAL_SECTION *crit )
++{
++    LONG prev, new, count;
++    NTSTATUS status;
++
++    if (crit_section_spin( crit )) return STATUS_SUCCESS;
++
++    for (count = ReadNoFence( &crit->LockCount );; count = prev)
++    {
++        new = (count & CS_FREE) ? count & ~CS_FREE : count - CS_WAITER;
++        if ((prev = InterlockedCompareExchange( &crit->LockCount, new, count )) == count) break;
++    }
++    if (count & CS_FREE) return STATUS_SUCCESS;
+ 
+-        if (RtlTryEnterCriticalSection( crit )) return STATUS_SUCCESS;
+-        for (count = crit->SpinCount; count > 0; count--)
++    for (;;)
++    {
++        BOOL force;
++
++        if ((status = RtlpWaitForCriticalSection( crit ))) return status;
++
++        /* The owner may be gone during process termination. */
++        force = RtlDllShutdownInProgress();
++
++        for (count = ReadNoFence( &crit->LockCount );; count = prev)
+         {
+-            if (crit->LockCount > 0) break;  /* more than one waiter, don't bother spinning */
+-            if (crit->LockCount == -1)       /* try again */
+-            {
+-                if (InterlockedCompareExchange( &crit->LockCount, 0, -1 ) == -1) goto done;
+-            }
+-            YieldProcessor();
++            new = count | CS_NO_WAKE;
++            if (force || (count & CS_FREE)) new = (new & ~CS_FREE) + CS_WAITER;
++            if ((prev = InterlockedCompareExchange( &crit->LockCount, new, count )) == count) break;
+         }
++        if (force || (count & CS_FREE)) return STATUS_SUCCESS;
+     }
++}
+ 
+-    if (InterlockedIncrement( &crit->LockCount ))
++/******************************************************************************
++ *      RtlEnterCriticalSection   (NTDLL.@)
++ */
++NTSTATUS WINAPI RtlEnterCriticalSection( RTL_CRITICAL_SECTION *crit )
++{
++    if (!crit_section_try_lock( crit ))
+     {
+         NTSTATUS status;
+ 
+@@ -375,11 +443,9 @@ NTSTATUS WINAPI RtlEnterCriticalSection( RTL_CRITICAL_SECTION *crit )
+         }
+ 
+         /* Now wait for it */
+-        if ((status = RtlpWaitForCriticalSection( crit ))) RtlRaiseStatus( status );
++        if ((status = crit_section_wait( crit ))) RtlRaiseStatus( status );
+     }
+-done:
+-    crit->OwningThread   = ULongToHandle(GetCurrentThreadId());
+-    crit->RecursionCount = 1;
++    crit_section_set_owner( crit );
+     return STATUS_SUCCESS;
+ }
+ 
+@@ -389,20 +455,17 @@ done:
+  */
+ BOOL WINAPI RtlTryEnterCriticalSection( RTL_CRITICAL_SECTION *crit )
+ {
+-    BOOL ret = FALSE;
+-    if (InterlockedCompareExchange( &crit->LockCount, 0, -1 ) == -1)
++    if (crit_section_try_lock( crit ))
+     {
+-        crit->OwningThread   = ULongToHandle(GetCurrentThreadId());
+-        crit->RecursionCount = 1;
+-        ret = TRUE;
++        crit_section_set_owner( crit );
++        return TRUE;
+     }
+-    else if (crit->OwningThread == ULongToHandle(GetCurrentThreadId()))
++    if (crit->OwningThread == ULongToHandle(GetCurrentThreadId()))
+     {
+-        InterlockedIncrement( &crit->LockCount );
+         crit->RecursionCount++;
+-        ret = TRUE;
++        return TRUE;
+     }
+-    return ret;
++    return FALSE;
+ }
+ 
+ 
+@@ -430,20 +493,25 @@ BOOL WINAPI RtlIsCriticalSectionLockedByThread( RTL_CRITICAL_SECTION *crit )
+  */
+ NTSTATUS WINAPI RtlLeaveCriticalSection( RTL_CRITICAL_SECTION *crit )
+ {
++    LONG prev, new, count = -1 & ~CS_FREE;
++    BOOL wake;
++
+     if (--crit->RecursionCount)
+     {
+-        if (crit->RecursionCount > 0) InterlockedDecrement( &crit->LockCount );
+-        else ERR( "section %p %s is not acquired\n", crit, debugstr_a( crit_section_get_name( crit )));
++        if (crit->RecursionCount < 0)
++            ERR( "section %p %s is not acquired\n", crit, debugstr_a( crit_section_get_name( crit )));
++        return STATUS_SUCCESS;
+     }
+-    else
++
++    crit->OwningThread = 0;
++    for (;; count = prev)
+     {
+-        crit->OwningThread = 0;
+-        if (InterlockedDecrement( &crit->LockCount ) >= 0)
+-        {
+-            /* someone is waiting */
+-            RtlpUnWaitCriticalSection( crit );
+-        }
++        new = count | CS_FREE;
++        /* One woken waiter at a time is enough. */
++        if ((wake = (count & CS_NO_WAKE) && (new | CS_NO_WAKE) != -1)) new &= ~CS_NO_WAKE;
++        if ((prev = InterlockedCompareExchange( &crit->LockCount, new, count )) == count) break;
+     }
++    if (wake) RtlpUnWaitCriticalSection( crit );
+     return STATUS_SUCCESS;
+ }
+ 
+@@ -468,8 +536,10 @@ DWORD WINAPI RtlRunOnceExecuteOnce( RTL_RUN_ONCE *once, PRTL_RUN_ONCE_INIT_FN fu
+ 
+ struct srw_lock
+ {
+-    /* bit 0 - if the lock is held exclusive. bit 1.. - number of exclusive waiters. */
+-    short exclusive_waiters;
++    /* bit 0 - if the lock is held exclusive. bits 1..14 - number of exclusive waiters.
++     * bit 15 - shared waiters may be asleep. Only set while other bits are set, so
++     * a lock with nobody waiting never has to look for waiters when released. */
++    unsigned short exclusive_waiters;
+ 
+     /* Number of owners.
+      *
+@@ -486,6 +556,18 @@ struct srw_lock
+ };
+ C_ASSERT( sizeof(struct srw_lock) == 4 );
+ 
++#define SRW_EXCLUSIVE       0x0001
++#define SRW_WAITER          0x0002
++#define SRW_SHARED_WAITERS  0x8000
++
++union srw_value
++{
++    struct srw_lock s;
++    LONG l;
++};
++
++static const union srw_value srw_exclusive = { { SRW_EXCLUSIVE, 1 } };
++
+ /***********************************************************************
+  *              RtlInitializeSRWLock (NTDLL.@)
+  *
+@@ -494,7 +576,7 @@ C_ASSERT( sizeof(struct srw_lock) == 4 );
+  *  It doesn't make any difference which thread for example unlocks an
+  *  SRWLock (see corresponding tests). This implementation uses two
+  *  keyed events (one for the exclusive waiters and one for the shared
+- *  waiters) and is limited to 2^15-1 waiting threads.
++ *  waiters) and is limited to 2^14-1 waiting threads.
+  */
+ void WINAPI RtlInitializeSRWLock( RTL_SRWLOCK *lock )
+ {
+@@ -512,39 +594,37 @@ void WINAPI RtlInitializeSRWLock( RTL_SRWLOCK *lock )
+ void WINAPI RtlAcquireSRWLockExclusive( RTL_SRWLOCK *lock )
+ {
+     union { RTL_SRWLOCK *rtl; struct srw_lock *s; LONG *l; } u = { lock };
+-    static const union { struct srw_lock s; LONG l; } locked = { { 1, 1 } };
++    union srw_value old, new;
++    unsigned int spin;
++    BOOL waiting = FALSE;
+ 
+     /* Free, with nobody waiting: take it in one step. */
+-    if (!InterlockedCompareExchange( u.l, locked.l, 0 )) return;
+-
+-    InterlockedExchangeAdd16( &u.s->exclusive_waiters, 2 );
++    if (!InterlockedCompareExchange( u.l, srw_exclusive.l, 0 )) return;
+ 
++    spin = get_spin_count( LOCK_SPIN_COUNT );
+     for (;;)
+     {
+-        union { struct srw_lock s; LONG l; } old, new;
+-        BOOL wait;
+-
+-        do
++        old.l = ReadNoFence( u.l );
++        if (!old.s.owners)
+         {
+-            old.s = *u.s;
+-            new.s = old.s;
+-
+-            if (!old.s.owners)
+-            {
+-                /* Not locked exclusive or shared. We can try to grab it. */
+-                new.s.owners = 1;
+-                new.s.exclusive_waiters -= 2;
+-                new.s.exclusive_waiters |= 1;
+-                wait = FALSE;
+-            }
+-            else
+-            {
+-                wait = TRUE;
+-            }
+-        } while (InterlockedCompareExchange( u.l, new.l, old.l ) != old.l);
+-
+-        if (!wait) return;
+-        RtlWaitOnAddress( &u.s->owners, &new.s.owners, sizeof(short), NULL );
++            /* Not locked exclusive or shared. We can try to grab it. */
++            new = old;
++            new.s.owners = 1;
++            if (waiting) new.s.exclusive_waiters -= SRW_WAITER;
++            new.s.exclusive_waiters |= SRW_EXCLUSIVE;
++            if (InterlockedCompareExchange( u.l, new.l, old.l ) == old.l) return;
++        }
++        else if (spin)
++        {
++            spin--;
++            YieldProcessor();
++        }
++        else if (!waiting)
++        {
++            InterlockedExchangeAdd16( (short *)&u.s->exclusive_waiters, SRW_WAITER );
++            waiting = TRUE;
++        }
++        else RtlWaitOnAddress( &u.s->owners, &old.s.owners, sizeof(short), NULL );
+     }
+ }
+ 
+@@ -558,32 +638,31 @@ void WINAPI RtlAcquireSRWLockExclusive( RTL_SRWLOCK *lock )
+ void WINAPI RtlAcquireSRWLockShared( RTL_SRWLOCK *lock )
+ {
+     union { RTL_SRWLOCK *rtl; struct srw_lock *s; LONG *l; } u = { lock };
++    unsigned int spin = LOCK_SPIN_COUNT;
++    union srw_value old, new;
+ 
+     for (;;)
+     {
+-        union { struct srw_lock s; LONG l; } old, new;
+-        BOOL wait;
+-
+-        do
++        old.l = ReadNoFence( u.l );
++        new = old;
++        if (!old.s.exclusive_waiters)
+         {
+-            old.s = *u.s;
+-            new = old;
+-
+-            if (!old.s.exclusive_waiters)
+-            {
+-                /* Not locked exclusive, and no exclusive waiters.
+-                 * We can try to grab it. */
+-                ++new.s.owners;
+-                wait = FALSE;
+-            }
+-            else
+-            {
+-                wait = TRUE;
+-            }
+-        } while (InterlockedCompareExchange( u.l, new.l, old.l ) != old.l);
+-
+-        if (!wait) return;
+-        RtlWaitOnAddress( u.s, &new.s, sizeof(struct srw_lock), NULL );
++            /* Not locked exclusive, and no exclusive waiters.
++             * We can try to grab it. */
++            ++new.s.owners;
++            if (InterlockedCompareExchange( u.l, new.l, old.l ) == old.l) return;
++        }
++        else if (spin && get_spin_count( spin ))
++        {
++            spin--;
++            YieldProcessor();
++        }
++        else
++        {
++            new.s.exclusive_waiters |= SRW_SHARED_WAITERS;
++            if (new.l != old.l && InterlockedCompareExchange( u.l, new.l, old.l ) != old.l) continue;
++            RtlWaitOnAddress( u.s, &new.s, sizeof(struct srw_lock), NULL );
++        }
+     }
+ }
+ 
+@@ -593,23 +672,25 @@ void WINAPI RtlAcquireSRWLockShared( RTL_SRWLOCK *lock )
+ void WINAPI RtlReleaseSRWLockExclusive( RTL_SRWLOCK *lock )
+ {
+     union { RTL_SRWLOCK *rtl; struct srw_lock *s; LONG *l; } u = { lock };
+-    union { struct srw_lock s; LONG l; } old, new;
++    union srw_value old, new, prev;
+ 
+-    do
+-    {
+-        old.s = *u.s;
+-        new = old;
++    /* Nobody waiting: release it in one step. */
++    if ((old.l = InterlockedCompareExchange( u.l, 0, srw_exclusive.l )) == srw_exclusive.l) return;
+ 
+-        if (!(old.s.exclusive_waiters & 1)) ERR("Lock %p is not owned exclusive!\n", lock);
++    for (;; old = prev)
++    {
++        if (!(old.s.exclusive_waiters & SRW_EXCLUSIVE)) ERR("Lock %p is not owned exclusive!\n", lock);
+ 
+         new.s.owners = 0;
+-        new.s.exclusive_waiters &= ~1;
+-    } while (InterlockedCompareExchange( u.l, new.l, old.l ) != old.l);
++        new.s.exclusive_waiters = old.s.exclusive_waiters & ~SRW_EXCLUSIVE;
++        if (new.s.exclusive_waiters == SRW_SHARED_WAITERS) new.s.exclusive_waiters = 0;
++        if ((prev.l = InterlockedCompareExchange( u.l, new.l, old.l )) == old.l) break;
++    }
+ 
+     if (new.s.exclusive_waiters)
+-        RtlWakeAddressSingle( &u.s->owners );
+-    else
+-        RtlWakeAddressAll( u.s );
++        wake_address_single( &u.s->owners );
++    else if (old.s.exclusive_waiters & SRW_SHARED_WAITERS)
++        wake_address_all( u.s );
+ }
+ 
+ /***********************************************************************
+@@ -617,22 +698,17 @@ void WINAPI RtlReleaseSRWLockExclusive( RTL_SRWLOCK *lock )
+  */
+ void WINAPI RtlReleaseSRWLockShared( RTL_SRWLOCK *lock )
+ {
++    static const union srw_value one_owner = { { 0, 1 } };
+     union { RTL_SRWLOCK *rtl; struct srw_lock *s; LONG *l; } u = { lock };
+-    union { struct srw_lock s; LONG l; } old, new;
++    union srw_value old;
+ 
+-    do
+-    {
+-        old.s = *u.s;
+-        new = old;
++    old.l = InterlockedExchangeAdd( u.l, -one_owner.l );
+ 
+-        if (old.s.exclusive_waiters & 1) ERR("Lock %p is owned exclusive!\n", lock);
+-        else if (!old.s.owners) ERR("Lock %p is not owned shared!\n", lock);
++    if (old.s.exclusive_waiters & SRW_EXCLUSIVE) ERR("Lock %p is owned exclusive!\n", lock);
++    else if (!old.s.owners) ERR("Lock %p is not owned shared!\n", lock);
+ 
+-        --new.s.owners;
+-    } while (InterlockedCompareExchange( u.l, new.l, old.l ) != old.l);
+-
+-    if (!new.s.owners)
+-        RtlWakeAddressSingle( &u.s->owners );
++    if (old.s.owners == 1 && old.s.exclusive_waiters)
++        wake_address_single( &u.s->owners );
+ }
+ 
+ /***********************************************************************
+@@ -645,28 +721,17 @@ void WINAPI RtlReleaseSRWLockShared( RTL_SRWLOCK *lock )
+ BOOLEAN WINAPI RtlTryAcquireSRWLockExclusive( RTL_SRWLOCK *lock )
+ {
+     union { RTL_SRWLOCK *rtl; struct srw_lock *s; LONG *l; } u = { lock };
+-    union { struct srw_lock s; LONG l; } old, new;
+-    BOOLEAN ret;
++    union srw_value old, new, prev;
+ 
+-    do
++    for (old.l = 0; !old.s.owners; old = prev)
+     {
+-        old.s = *u.s;
+-        new.s = old.s;
+-
+-        if (!old.s.owners)
+-        {
+-            /* Not locked exclusive or shared. We can try to grab it. */
+-            new.s.owners = 1;
+-            new.s.exclusive_waiters |= 1;
+-            ret = TRUE;
+-        }
+-        else
+-        {
+-            ret = FALSE;
+-        }
+-    } while (InterlockedCompareExchange( u.l, new.l, old.l ) != old.l);
+-
+-    return ret;
++        /* Not locked exclusive or shared. We can try to grab it. */
++        new = old;
++        new.s.owners = 1;
++        new.s.exclusive_waiters |= SRW_EXCLUSIVE;
++        if ((prev.l = InterlockedCompareExchange( u.l, new.l, old.l )) == old.l) return TRUE;
++    }
++    return FALSE;
+ }
+ 
+ /***********************************************************************
+@@ -675,28 +740,17 @@ BOOLEAN WINAPI RtlTryAcquireSRWLockExclusive( RTL_SRWLOCK *lock )
+ BOOLEAN WINAPI RtlTryAcquireSRWLockShared( RTL_SRWLOCK *lock )
+ {
+     union { RTL_SRWLOCK *rtl; struct srw_lock *s; LONG *l; } u = { lock };
+-    union { struct srw_lock s; LONG l; } old, new;
+-    BOOLEAN ret;
++    union srw_value old, new, prev;
+ 
+-    do
++    for (old.l = 0; !old.s.exclusive_waiters; old = prev)
+     {
+-        old.s = *u.s;
+-        new.s = old.s;
+-
+-        if (!old.s.exclusive_waiters)
+-        {
+-            /* Not locked exclusive, and no exclusive waiters.
+-             * We can try to grab it. */
+-            ++new.s.owners;
+-            ret = TRUE;
+-        }
+-        else
+-        {
+-            ret = FALSE;
+-        }
+-    } while (InterlockedCompareExchange( u.l, new.l, old.l ) != old.l);
+-
+-    return ret;
++        /* Not locked exclusive, and no exclusive waiters.
++         * We can try to grab it. */
++        new = old;
++        ++new.s.owners;
++        if ((prev.l = InterlockedCompareExchange( u.l, new.l, old.l )) == old.l) return TRUE;
++    }
++    return FALSE;
+ }
+ 
+ /***********************************************************************
+@@ -733,7 +787,7 @@ void WINAPI RtlInitializeConditionVariable( RTL_CONDITION_VARIABLE *variable )
+ void WINAPI RtlWakeConditionVariable( RTL_CONDITION_VARIABLE *variable )
+ {
+     InterlockedIncrement( (LONG *)&variable->Ptr );
+-    RtlWakeAddressSingle( variable );
++    wake_address_single( variable );
+ }
+ 
+ /***********************************************************************
+@@ -744,7 +798,7 @@ void WINAPI RtlWakeConditionVariable( RTL_CONDITION_VARIABLE *variable )
+ void WINAPI RtlWakeAllConditionVariable( RTL_CONDITION_VARIABLE *variable )
+ {
+     InterlockedIncrement( (LONG *)&variable->Ptr );
+-    RtlWakeAddressAll( variable );
++    wake_address_all( variable );
+ }
+ 
+ /***********************************************************************
+@@ -894,12 +948,13 @@ static BOOL compare_addr( const void *addr, const void *cmp, SIZE_T size )
+     return FALSE;
+ }
+ 
+-/* Most wakes have nobody to wake: every SRW lock release ends in one. A waiter
+- * is counted before it compares the value, and the value changed before we look
+- * at the count, so with a full barrier on each side one of us sees the other. */
++/* Most wakes have nobody to wake. A waiter is counted before it compares the
++ * value, and the value changed before we look at the count, so with a full barrier
++ * on each side one of us sees the other. The functions below that wake expect the
++ * caller to have changed the value with an interlocked operation, or to have used
++ * a barrier. */
+ static BOOL has_waiters( struct futex_queue *queue )
+ {
+-    MemoryBarrier();
+     return ReadNoFence( &queue->waiters ) != 0;
+ }
+ 
+@@ -959,10 +1014,7 @@ NTSTATUS WINAPI RtlWaitOnAddress( const void *addr, const void *cmp, SIZE_T size
+     return ret;
+ }
+ 
+-/***********************************************************************
+- *           RtlWakeAddressAll    (NTDLL.@)
+- */
+-void WINAPI RtlWakeAddressAll( const void *addr )
++static void wake_address_all( const void *addr )
+ {
+     struct futex_queue *queue = get_futex_queue( addr );
+     struct futex_entry *entry, *next;
+@@ -970,9 +1022,7 @@ void WINAPI RtlWakeAddressAll( const void *addr )
+     HANDLE tids[256];
+     DWORD tid;
+ 
+-    TRACE("%p\n", addr);
+-
+-    if (!addr || !has_waiters( queue )) return;
++    if (!has_waiters( queue )) return;
+ 
+     spin_lock( &queue->lock );
+ 
+@@ -1004,17 +1054,25 @@ void WINAPI RtlWakeAddressAll( const void *addr )
+ }
+ 
+ /***********************************************************************
+- *           RtlWakeAddressSingle (NTDLL.@)
++ *           RtlWakeAddressAll    (NTDLL.@)
+  */
+-void WINAPI RtlWakeAddressSingle( const void *addr )
++void WINAPI RtlWakeAddressAll( const void *addr )
++{
++    TRACE("%p\n", addr);
++
++    if (!addr) return;
++
++    MemoryBarrier();
++    wake_address_all( addr );
++}
++
++static void wake_address_single( const void *addr )
+ {
+     struct futex_queue *queue = get_futex_queue( addr );
+     struct futex_entry *entry;
+     DWORD tid = 0;
+ 
+-    TRACE("%p\n", addr);
+-
+-    if (!addr || !has_waiters( queue )) return;
++    if (!has_waiters( queue )) return;
+ 
+     spin_lock( &queue->lock );
+ 
+@@ -1044,6 +1102,19 @@ void WINAPI RtlWakeAddressSingle( const void *addr )
+     if (tid) NtAlertThreadByThreadId( (HANDLE)(DWORD_PTR)tid );
+ }
+ 
++/***********************************************************************
++ *           RtlWakeAddressSingle (NTDLL.@)
++ */
++void WINAPI RtlWakeAddressSingle( const void *addr )
++{
++    TRACE("%p\n", addr);
++
++    if (!addr) return;
++
++    MemoryBarrier();
++    wake_address_single( addr );
++}
++
+ /*************************************************************************
+  *           RtlInitializeSListHead (NTDLL.@)
+  */
+-- 
+2.56.1
+

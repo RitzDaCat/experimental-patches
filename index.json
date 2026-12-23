@@ -340,7 +340,8 @@
           "0022-ntdll-Skip-wakes-with-no-waiter-and-take-free-SRW-lo.patch",
           "0023-server-Look-up-the-path-of-an-opened-file-once.patch",
           "0024-ntdll-Index-directories-searched-for-missing-or-diff.patch",
-          "0025-configure-identify-experimental-build.patch"
+          "0025-ntdll-Spin-before-sleeping-on-a-lock-and-do-not-hand.patch",
+          "0026-configure-identify-experimental-build.patch"
         ],
         "all": [
           "0001-server-Regenerate-protocol-files.patch",
@@ -367,7 +368,8 @@
           "0022-ntdll-Skip-wakes-with-no-waiter-and-take-free-SRW-lo.patch",
           "0023-server-Look-up-the-path-of-an-opened-file-once.patch",
           "0024-ntdll-Index-directories-searched-for-missing-or-diff.patch",
-          "0025-configure-identify-experimental-build.patch"
+          "0025-ntdll-Spin-before-sleeping-on-a-lock-and-do-not-hand.patch",
+          "0026-configure-identify-experimental-build.patch"
         ]
       }
     }

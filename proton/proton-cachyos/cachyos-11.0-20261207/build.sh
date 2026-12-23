@@ -18,7 +18,7 @@ dxvk_set="$root/graphics/dxvk/ac01fcec"
 dxvk_ll_set="$root/graphics/dxvk-low-latency/f1a4d403"
 vkd3d_ll_set="$root/graphics/vkd3d-low-latency/da999d4e"
 
-build_name=proton-cachyos-exp-11.0-20261207-r10
+build_name=proton-cachyos-exp-11.0-20261207-r11
 engine=podman
 jobs=$(nproc)
 # Piper's onnxruntime-linux-x64-1.14.1.tgz download from GitHub returns 404

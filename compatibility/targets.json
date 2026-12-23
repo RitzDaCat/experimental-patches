@@ -582,7 +582,8 @@
         "0022-ntdll-Skip-wakes-with-no-waiter-and-take-free-SRW-lo.patch": "a212cd27204200b8578c27b9fb7b13b26c7db30abe0d0cc8281dd53550588654",
         "0023-server-Look-up-the-path-of-an-opened-file-once.patch": "8869b42d84531be8f605b2434bb9f4f34b278d427f171856173975950c10440e",
         "0024-ntdll-Index-directories-searched-for-missing-or-diff.patch": "d90f75c4266b8e33ce60b46539730e63e76f68d224027e287cf30a39c7d59bd4",
-        "0025-configure-identify-experimental-build.patch": "325cccb50d38492ad9ff52c69410678784a4227d612250bf90e8075b24fd357c"
+        "0025-ntdll-Spin-before-sleeping-on-a-lock-and-do-not-hand.patch": "3e539e37ee693d6d65506e9b4a47c2c8757670b77bbdff063d7f6e43c3fd4b22",
+        "0026-configure-identify-experimental-build.patch": "325cccb50d38492ad9ff52c69410678784a4227d612250bf90e8075b24fd357c"
       }
     },
     {

@@ -11,7 +11,7 @@ input delivery, queue-mask preservation and zero-IPC `MsgWait`/`PeekMessage`/
 hardware-detected per-device periods and double-buffered shared `IAudioClient3`
 queues, Wayland minimize deferral and event-driven activation token caching,
 nanosecond `clock_nanosleep` with `PR_SET_TIMERSLACK=1`, in-process timer reads,
-cheaper SRW locks, file opens and lookups of missing files, and a build fix for
+cheaper locks that wait briefly before sleeping, cheaper file opens and lookups of missing files, and a build fix for
 large XFS filesystems.
 
 ```mermaid
@@ -22,7 +22,7 @@ flowchart LR
     GAME --> QSHM["queue_shm + input_shm zero-IPC fast paths: PeekMessage, MsgWait(0), GetCursor/SetCursor (0016)"]
     GAME --> SOCK["ntdll in-process ppoll() for ws2_32 select/WSAPoll (0014)"]
     GAME --> TIM["ntdll clock_nanosleep + PR_SET_TIMERSLACK=1 (0012), in-process QPC (0021)"]
-    GAME --> FILES["ntdll SRW lock fast path (0022), directory index (0024)"]
+    GAME --> FILES["ntdll lock fast paths (0022, 0025), directory index (0024)"]
     GAME --> AUD["PipeWire graph-paced 2x shared audio + auto short FAudio (0005, 0007-0009)"]
     DR -. "fallback / ordering" .-> WS["wineserver (0003, 0013 no-overlay, 0018 QS_HARDWARE guard, 0019 QS_KEY auto-accept)"]
 ```
@@ -53,7 +53,8 @@ flowchart LR
 | 22 | [ntdll-Skip-wakes-with-no-waiter-and-take-free-SRW-lo](0022-ntdll-Skip-wakes-with-no-waiter-and-take-free-SRW-lo.patch) | A wake returns at once when nobody waits; a free SRW lock is taken with one compare-exchange | Measured (`r10` vs `r9`): exclusive lock and release 28.8 to 13.8 ns, shared 20.3 to 15.0 ns |
 | 23 | [server-Look-up-the-path-of-an-opened-file-once](0023-server-Look-up-the-path-of-an-opened-file-once.patch) | Look up the path of an opened file once, through `/proc/self/fd`; the second `realpath()` also leaked its result | Measured with 24 (`r10` vs `r9`): open and close nine folders deep 14.6 to 5.7 us |
 | 24 | [ntdll-Index-directories-searched-for-missing-or-diff](0024-ntdll-Index-directories-searched-for-missing-or-diff.patch) | Remember the names in searched directories, so a missing or differently cased name does not read the whole directory | Measured (`r10` vs `r9`): missing file in a 5,000-file folder 542 to 3.0 us |
-| 25 | [identify-experimental-build](0025-configure-identify-experimental-build.patch) | Build string ends in `-exp` | Built: `wine --version` reads `wine-11.0-exp (CachyOS)` |
+| 25 | [ntdll-Spin-before-sleeping-on-a-lock-and-do-not-hand](0025-ntdll-Spin-before-sleeping-on-a-lock-and-do-not-hand.patch) | Check a busy SRW lock or critical section for about 3 us before sleeping, free a critical section instead of handing it to a sleeping thread, and release an SRW lock without looking for waiters that are not there | Measured (`r11` vs `r10`), four threads: slowest 0.1% of SRW lock waits 10.2 to 0.9 us, critical section 11.4 to 0.9 us; free exclusive SRW lock 13.8 to 9.1 ns |
+| 26 | [identify-experimental-build](0026-configure-identify-experimental-build.patch) | Build string ends in `-exp` | Built: `wine --version` reads `wine-11.0-exp (CachyOS)` |
 
 ## Before you start
 
@@ -66,7 +67,7 @@ flowchart LR
 - Build a Steam Proton package with the set: the
   [proton-cachyos build recipe](../../proton/proton-cachyos/cachyos-11.0-20261207/).
 - Apply to a Wine tree only: `scripts/apply.sh wine/cachyos-11.0-20261207 /path/to/wine-cachyos`
-- Patch 25 changes `configure.ac`: run `autoreconf -f` before `configure`
+- Patch 26 changes `configure.ac`: run `autoreconf -f` before `configure`
   (Proton's build does this itself).
 - Verify: `wine --version` ends in `-exp (CachyOS)`.
 - Keep the stock Proton install so you can switch back per game.
@@ -77,6 +78,7 @@ Newest first. Tester results get a row here too.
 
 | Date | Base | How far | Machine | Result |
 | --- | --- | --- | --- | --- |
+| 2026-12-23 | c7da0b1321 | Built and tested | Ryzen 7 9800X3D, CachyOS 7.4.0, headless KWin 6.8.4 | Patch 25: `ntdll.dll` (x86_64 and i386) rebuilt with the host GCC 16 and put into a copy of `r10` as `ritzcustom r11`. Mean of four alternating runs against `r10`, x86_64, `sched_ext` scheduler running, locks held 100 ns, slowest 0.1% of waits: SRW exclusive with four threads 10.2 to 0.9 us and with seven 24.0 to 5.1 us, critical section with four threads 11.4 to 0.9 us; CPU time per operation 1,468 to 1,302 ns (SRW, four threads). Held 2 us: SRW 53 to 35 us. Free locks: SRW exclusive 13.8 to 9.1 ns, shared 14.9 to 10.7 ns, nested critical section 8.1 to 5.0 ns, plain critical section unchanged (i386: 9.6 to 10.4 ns, slower). Checked on x86_64 and i386, also with a build that always sleeps: lock counts and overlaps, lost wakes, nesting, and process exit with a section held. Wine's own `kernel32` `sync` and `thread` and `ntdll` `rtl`, `sync` and `threadpool` tests (x86_64) give the same results as `r10`, except two `LockCount` checks that now match Windows. Not played |
 | 2026-12-23 | c7da0b1321 | Built and tested | Ryzen 7 9800X3D, CachyOS 7.4.0, headless KWin 6.8.4 | Patches 21-24: `ntdll.so` and `ntdll.dll` (x86_64 and i386) and `wineserver` rebuilt with the host GCC 16 and the release flags, and put into a copy of `r9` as `ritzcustom r10`. Best of four alternating runs against `r9` with other programs running, x86_64: `QueryPerformanceCounter` 53.5 to 18.2 ns, exclusive SRW lock 28.8 to 13.8 ns, shared 20.3 to 15.0 ns, wake with no waiter 8.9 to 4.9 ns, open and close `C:\t.bin` 9.4 to 5.8 us, nine folders deep 14.6 to 5.7 us; in a 5,000-file folder a missing file 542 to 3.0 us and a name in the wrong case 123 to 3.1 us. Checked on x86_64 and i386: lock counts and overlaps, lost wakes, timer order across threads, 18 file results the same as `r9` (links, renames, deletes, sharing), 18,450 directory index answers on tmpfs and on XFS with files added from outside, folders of 30,000 and 70,000 files, and threads suspended during lookups. Through the `r10` `proton` script under headless `kwin_wayland --virtual`: cursor position after a hook, `SetCursorPos` under a lock, 40 key releases with repeats, 1,000 locked mouse moves (longest idle time 100 ms), the stand-in overlay with and without a pointer lock and inside the Steam Linux Runtime 4 container, and a prefix made by `r9` opened with `r10` and again with `r9`. Not played |
 | 2026-12-22 | c7da0b1321 | Built and tested | Ryzen 7 9800X3D, CachyOS 7.4.0, headless KWin 6.8.4 | Two fixes in patch 15, in the same `r9`. Its skip of clamped moves was off until a program had set or removed a `WH_MOUSE_LL` hook, because the hook count was never set at startup; once on, mouse-only play stopped resetting the idle timer. 1,500 moves in 4.6 s under a 1x1 `ClipCursor`: `wineserver` CPU 13.3 ms before (skip off), 6.5 ms after; longest idle time while moving 4,616 ms before (skip on), 97-103 ms after, also with a game that calls `SetCursorPos` all the time. 2,000 alternating key and mouse events under the lock arrive in order. Not played |
 | 2026-12-22 | c7da0b1321 | Built and tested | Ryzen 7 9800X3D, CachyOS 7.4.0, headless KWin 6.8.4 | Three input fixes in patches 17 and 19, in the same `r9`, each reproduced first on `r9` without them. (1) `GetCursorPos` stood still with `RIDEV_NOLEGACY` raw mouse and a hidden cursor once any program had set and removed a `WH_MOUSE_LL` hook: that shortcut is gone. (2) After `SetCursorPos` under a pointer lock, unlocking put the pointer back at its old place (12 of 12 runs, now 0 of 12). (3) A key repeat could be read after the release and leave a raw key down: with a 10 ms delay added before the release request, 107 of 120 releases, now 0 of 120; without the delay, 0 of 150 in both. `SendInput` key press and release: 21.5-22.4 us before, 21.4-23.9 us after (p50, three runs each, with a game running), so the `r8` keyboard figures below are slightly better than `r9`. Not played |
@@ -446,10 +448,32 @@ changed for 100 ms (3 s if its times are in whole seconds) when it was read. Its
 device, inode and times are compared at every lookup. Generated short names
 (`ABCD~123.TXT`) still search the directory.
 
-How to test: open a missing file in a large directory many times, with files
+How to test 24: open a missing file in a large directory many times, with files
 being added and removed by a Linux program at the same time.
 
-## 25. Experimental build identity
+## 25. Wait briefly before sleeping on a lock
+
+A thread that found an SRW lock busy went to sleep at once, and so did one that
+entered a critical section without a spin count. Sleeping and being woken takes
+longer than most locks are held. Both now check the lock 256 times first, about
+3 us on a Ryzen 7 9800X3D. A spin count set by the program is still used.
+
+Leaving a critical section with waiters handed it to a sleeping thread, and
+everybody else had to wait until that thread ran. It now frees the section and
+wakes one waiter, which competes for it. `LockCount` has the layout that Windows
+has used since Vista (-1 free, -2 held), which Wine's tests already expected.
+
+An SRW lock records whether shared waiters may be asleep, so releasing it only
+looks at the wait queues when there is somebody to wake. At most 16,383 threads
+can wait for exclusive access to one lock.
+
+Known limit: a thread that releases a lock and takes it back at once can keep
+others waiting for a long time. That was already so before this patch.
+
+How to test: let several threads compete for a lock held for a short time and
+compare the slowest waits, not the average.
+
+## 26. Experimental build identity
 
 What it changes: Appends `-exp` to the build string, so `wine --version`
 reads like `wine-11.0-exp (CachyOS)` or `<git describe>-exp (CachyOS)`.

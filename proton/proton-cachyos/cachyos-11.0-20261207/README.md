@@ -30,7 +30,7 @@ Proton wrapper patches applied, and packages it for Steam.
 
 ```bash
 proton/proton-cachyos/cachyos-11.0-20261207/build.sh --ccache ~/src/proton-exp
-tar -xJf ~/src/proton-exp/proton-cachyos/build/proton-cachyos-exp-11.0-20261207-r10.tar.xz \
+tar -xJf ~/src/proton-exp/proton-cachyos/build/proton-cachyos-exp-11.0-20261207-r11.tar.xz \
     -C ~/.local/share/Steam/compatibilitytools.d/
 ```
 
@@ -39,7 +39,7 @@ For the Flatpak Steam, unpack into
 instead. The script prints both commands when it finishes.
 
 Options: `--build-name NAME` changes the name Steam shows (default
-`proton-cachyos-exp-11.0-20261207-r10`), `--container-engine podman|docker`
+`proton-cachyos-exp-11.0-20261207-r11`), `--container-engine podman|docker`
 selects the container runtime (default `podman`), `--jobs N` sets parallel
 make jobs (default `nproc`), `--ccache` reuses `~/.ccache`, and `--with-tts`
 opts back into text-to-speech libraries. A second run reuses the clone and
@@ -84,7 +84,7 @@ Compatibility.
 ## Verify
 
 ```bash
-~/.local/share/Steam/compatibilitytools.d/proton-cachyos-exp-11.0-20261207-r10/files/bin/wine --version
+~/.local/share/Steam/compatibilitytools.d/proton-cachyos-exp-11.0-20261207-r11/files/bin/wine --version
 ```
 
 The result ends in `-exp (CachyOS)`. While a game runs,
@@ -113,7 +113,7 @@ folder under `compatibilitytools.d` and restart Steam.
 
 ```mermaid
 flowchart TB
-    P["proton-cachyos wrapper (0001 physical-core DXVK thread count, 0002 Steam overlay bridge, 0003 -exp)"] --> W["wine-cachyos 0001-0021 (raw mouse+kbd ring, zero-IPC queue/wait/cursor/socket, PipeWire/FAudio, clock_nanosleep, no-overlay wineserver)"]
+    P["proton-cachyos wrapper (0001 physical-core DXVK thread count, 0002 Steam overlay bridge, 0003 -exp)"] --> W["wine-cachyos 0001-0026 (raw mouse+kbd ring, zero-IPC queue/wait/cursor/socket, PipeWire/FAudio, clock_nanosleep, no-overlay wineserver)"]
     P --> D["DXVK + dxvk-low-latency (adaptive sleep overshoot + exact ns refresh + MAD outlier filter)"]
     P --> V["vkd3d-proton + vkd3d-low-latency (SleepValueFilter fix + adaptive overshoot + MAD outlier filter)"]
 ```
@@ -130,6 +130,7 @@ Newest first.
 
 | Date | Base | How far | Machine | Result |
 | --- | --- | --- | --- | --- |
+| 2026-12-23 | b3f5084f | Tested, not built by the recipe | Ryzen 7 9800X3D, CachyOS 7.4.0 | `proton-cachyos-ritzcustom-11.0-20261207-r11` was assembled from `r10` by replacing the x86_64 and i386 `ntdll.dll`, built with the host GCC 16, for Wine patch 25. Through the `r11` `proton` script under headless `kwin_wayland --virtual`: cursor position after a hook, `SetCursorPos` under a lock, 40 key releases with repeats, 1,000 locked mouse moves (longest idle time 68 ms), the x86_64 stand-in overlay with and without a pointer lock, and a prefix made by `r10` opened with `r11` and again with `r10`. `build.sh` has not been run since `r8`. Not played |
 | 2026-12-23 | b3f5084f | Tested, not built by the recipe | Ryzen 7 9800X3D, CachyOS 7.4.0 | `proton-cachyos-ritzcustom-11.0-20261207-r10` was assembled from `r9` by replacing `wineserver` and the x86_64 and i386 `ntdll.so` and `ntdll.dll`, built with the host GCC 16, for Wine patches 21-24. Through the `r10` `proton` script under headless `kwin_wayland --virtual`: cursor position after a hook, `SetCursorPos` under a lock, 40 key releases with repeats, 1,000 locked mouse moves (longest idle time 100 ms), the stand-in overlay with and without a pointer lock and inside the Steam Linux Runtime 4 container, and a prefix made by `r9` opened with `r10` and again with `r9`. `build.sh` has not been run since `r8`. Not played |
 | 2026-12-22 | b3f5084f | Tested, not built by the recipe | Ryzen 7 9800X3D, CachyOS 7.4.0 | `proton-cachyos-ritzcustom-11.0-20261207-r9` was assembled from `r8` by replacing the `proton` script, `wineserver` and the four `win32u.so`/`winewayland.so` files and adding the bridge libraries, built with the host GCC 16. `proton run` with `PROTON_ENABLE_WAYLAND=1` on a small Win32 Vulkan program (llvmpipe) under headless `kwin_wayland --virtual` with Xwayland, with input injected and a stand-in for `gameoverlayrenderer.so` whose `XCheckIfEvent` hook opens on Shift+Tab: overlay input works, also inside the Steam Linux Runtime 4 container. Steam's real `gameoverlayrenderer.so` loads and is hooked. `build.sh`, including the new `Makefile.in` rules, has not been run since the change. Not played |
 | 2026-12-11 | b3f5084f | Built, installed, measured | Ryzen 7 9800X3D, RTX 4090, CachyOS 7.3.8, XFS | Built locally as `proton-cachyos-ritzcustom-11.0-20261207-r8` (`CFLAGS="-O3 -march=znver5"`, `RUSTFLAGS="-Copt-level=3 -Ctarget-cpu=znver3"`, `--ccache`, zero compiler warnings across all patched files, SHA-512 verified) carrying all five patch sets (Wine 0001-0020, DXVK, dxvk-low-latency, vkd3d-low-latency, Proton wrapper). Isolated zero-contention A/B under `kwin_wayland --virtual` (`r8` vs `r7`): `wineserver` total CPU dropped `230,000,000` to `20,000,000 ns` (`-91.3%`) and vol_cs `222,056` to `18,716` (`-91.6%`); alternating `MsgWait(0, QS_ALLINPUT)`+`PeekMessage` p50 `4,200` to `300 ns` (`-92.9%`); `GetCursor`+no-op `SetCursor` p50 `3,300` to `100 ns` (`-97.0%`); zero-timeout `MsgWait` p50 `300` to `100 ns` (`-66.7%`); empty `PeekMessage` p50 `300` to `200 ns` (`-33.3%`); `SendInput` keydown+keyup+`WM_INPUT`+`WM_KEY*` pair p50 `23,700` to `16,900 ns` (`-28.7%`, `18,400 ns` with `WINE_RAWINPUT_RING=0`); all foreground raw mouse/keyboard, 1×1 `ClipCursor` click preservation, and cross-thread DirectInput-style worker raw input assertions (`200/200` kbd, `100/100` mouse) passed |

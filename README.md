@@ -40,7 +40,7 @@ Current pass, 2026-12-11:
 - `scx_cake` release identity follows Arch/CachyOS `scx-scheds 1.1.5-1` (Cake
   `1.4.3-exp`), and the nightly identity follows `RitzDaCat/scx_cake-nightly`
   to `2b867d9ceeb9` (Cake `1.4.6-exp`).
-- **`wine-cachyos` (25 patches, `r10`) + `proton-cachyos` (`r10`) + `graphics/`
+- **`wine-cachyos` (26 patches, `r11`) + `proton-cachyos` (`r11`) + `graphics/`
   (`dxvk`, `dxvk-low-latency`, `vkd3d-low-latency`)**: built, installed, and
   A/B-measured locally (`proton-cachyos-ritzcustom-11.0-20261207-r6` through
   `r8`, Zen 5, zero warnings). Covers hardware-detected PipeWire/FAudio short
@@ -76,7 +76,7 @@ See the [compatibility matrix](compatibility/) and the
 flowchart LR
     HW["8 kHz USB Mouse / Keyboard"] --> XHCI["Kernel: usb-hid-poll + usb-xhci-imod (0 ns IMOD vs 40,000 ns stock)"]
     XHCI --> KWIN["KWin 6.8.4 Rev 44 (0001-0011): eventfd + zero-alloc 8 kHz dispatch + lazy IdleDetector"]
-    KWIN --> WINE["Wine / Proton r10 (0001-0025): in-process rawinput_ring (mouse+kbd) + zero-IPC MsgWait/Peek/cursor/socket"]
+    KWIN --> WINE["Wine / Proton r11 (0001-0026): in-process rawinput_ring (mouse+kbd) + zero-IPC MsgWait/Peek/cursor/socket"]
     WINE --> GFX["DXVK / dxvk-low-latency / vkd3d-low-latency: adaptive sleep-overshoot pacer + MAD outlier filter"]
     GFX --> SCAN["KWin Direct Scanout (0006-0011): NV_PLANE_* offload + cached testPresent/cursor + 1-prop FB_ID delta commit"]
     SCAN --> DISP["Display Panel"]
@@ -128,9 +128,9 @@ Before you test, make sure that:
 | Scheduler | [scx_cake nightly identity](scheduler/scx-cake/nightly/) | public scx_cake-nightly 2b867d9ceeb9, Cake 1.4.6 | post-1.4.3 Cake work; consumes kernel patches 1 and 4 (Cake >= 1.4.1 replaces Patch 2 with a private BPF idle word); falls back on stock kernels | applies with zero fuzz; refreshed series not built |
 | Compositor | [kwin](compositor/kwin/) | KWin 6.8.4 (Arch `6.8.4-1` / CachyOS `6.8.4-1.1`) | adaptive wake/render scheduling, NVIDIA vendor plane direct scanout, 1-prop `FB_ID` delta commits, zero-alloc 8 kHz input & cursor test cache | 11 consolidated subsystem patches (rev 44) with installer, `regate`, policy switch, capture and rollback tools; `17/17` mock-DRM, `3/3` colorspace, `9/9` safety-margin, and `111/111` Python tests pass (0 warnings); rev 42 live-verified for zero-copy SDR-on-HDR direct scanout on `7.3.8-1-cachyos` / NVIDIA `620.85.02`; no physical input-to-photon measurement yet |
 | Audio | [goxlr-utility](audio/goxlr-utility/v1.2.4/) | v1.2.4 | no buffer allocation per sampler read | builds and `--version` verified (debug); not tested live with hardware |
-| Wine | [wine](wine/cachyos-11.0-20261207/) | CachyOS Proton 11.0 dev 2026-12-07 (`c7da0b13`) | 25 patches (`r10`): in-process timer reads, cheaper SRW locks and file lookups, Steam overlay input on Wayland, in-process raw mouse & keyboard ring, queue-mask/MsgWait/cursor zero-IPC fast paths, in-process socket `ppoll()`, `wineserver` overlay strip, PipeWire graph-paced/short-period audio, `clock_nanosleep` timers, Wayland minimize/token fixes | built, installed, and measured in `r6`–`r8` (live Warframe PMU `-79%` to `-94.6%` `wineserver` CPU; isolated `r8` vs `r7` `-91.3%` `wineserver` CPU, `-92.9%` alternating wait/peek, `-97.0%` cursor, `-28.7%` kbd pair) |
+| Wine | [wine](wine/cachyos-11.0-20261207/) | CachyOS Proton 11.0 dev 2026-12-07 (`c7da0b13`) | 26 patches (`r11`): in-process timer reads, cheaper locks that wait briefly before sleeping, cheaper file lookups, Steam overlay input on Wayland, in-process raw mouse & keyboard ring, queue-mask/MsgWait/cursor zero-IPC fast paths, in-process socket `ppoll()`, `wineserver` overlay strip, PipeWire graph-paced/short-period audio, `clock_nanosleep` timers, Wayland minimize/token fixes | built, installed, and measured in `r6`–`r8` (live Warframe PMU `-79%` to `-94.6%` `wineserver` CPU; isolated `r8` vs `r7` `-91.3%` `wineserver` CPU, `-92.9%` alternating wait/peek, `-97.0%` cursor, `-28.7%` kbd pair) |
 | Graphics | [dxvk](graphics/dxvk/ac01fcec/), [dxvk-low-latency](graphics/dxvk-low-latency/f1a4d403/), [vkd3d-low-latency](graphics/vkd3d-low-latency/da999d4e/) | Proton 11.0 submodules (`ac01fcec`, `f1a4d403`, `da999d4e`) | adaptive self-measured sleep-overshoot calibration, exact nanosecond refresh, zero-alloc quantile ring, `median + 3 * MAD` outlier rejection, bug fixes | built and shipped inside `proton-cachyos-ritzcustom-11.0-20261207-r6` through `r8` |
-| Proton | [proton-cachyos build](proton/proton-cachyos/cachyos-11.0-20261207/) | proton-cachyos dev `b3f5084f` | builds a Steam Proton package with all 5 patch sets (Proton wrapper, Wine 0001–0025, DXVK, dxvk-low-latency, vkd3d-low-latency) | built, SHA-512 verified, installed, and measured (`r6`–`r8`, zero compiler warnings) |
+| Proton | [proton-cachyos build](proton/proton-cachyos/cachyos-11.0-20261207/) | proton-cachyos dev `b3f5084f` | builds a Steam Proton package with all 5 patch sets (Proton wrapper, Wine 0001–0026, DXVK, dxvk-low-latency, vkd3d-low-latency) | built, SHA-512 verified, installed, and measured (`r6`–`r8`, zero compiler warnings) |
 | Tools | [mangohud](tools/mangohud/v0.8.4/) | v0.8.4 | control socket fixes | patches 1-2 in daily use on the author's branch; 3-patch set applies cleanly |
 
 Status words: measured means numbers exist; shown means shown by reading
