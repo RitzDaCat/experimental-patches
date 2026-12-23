@@ -28,8 +28,8 @@ Proton wrapper patches applied, and packages it for Steam.
 
 ## Install or remove a packaged build
 
-No packaged build has been released yet. Until then, build one as described
-below and install it with `--file`.
+The packages are on the [releases page](https://github.com/RitzDaCat/experimental-patches/releases).
+To use one you built yourself, install it with `--file` as described below.
 
 [install.sh](../../install.sh) downloads the newest release, checks its
 SHA-512 sum and puts it where Steam looks for Proton versions. It needs Bash,
@@ -125,9 +125,9 @@ Pick another Proton for the game in Steam. To remove the build, run
 
 ## Known issues
 
-- `r9` to `r11` were tested from builds put together by hand. build.sh has not
-  been run since `r8`, so its result for `r11` is untested.
-- `r11` has not been played, with or without anti-cheat.
+- The released `r11` package has only been tested in a sandbox. The copy that
+  was played was put together by hand from `r8`. `r11` has not been played
+  with anti-cheat.
 - The overlay bridge was tested with a stand-in for Steam's overlay, not yet
   with the real one in a game. It does not cover OpenGL games.
 - Typing text in the overlay relies on finding an internal function of Steam's
@@ -161,7 +161,8 @@ Newest first.
 
 | Date | Base | How far | Machine | Result |
 | --- | --- | --- | --- | --- |
-| 2026-12-23 | b3f5084f | Tested, not built by the recipe | Ryzen 7 9800X3D, CachyOS 7.4.0 | `proton-cachyos-ritzcustom-11.0-20261207-r11` was assembled from `r10` by replacing the x86_64 and i386 `ntdll.dll`, built with the host GCC 16, for Wine patch 25. Through the `r11` `proton` script under headless `kwin_wayland --virtual`: cursor position after a hook, `SetCursorPos` under a lock, 40 key releases with repeats, 1,000 locked mouse moves (longest idle time 68 ms), the x86_64 stand-in overlay with and without a pointer lock, and a prefix made by `r10` opened with `r11` and again with `r10`. `build.sh` has not been run since `r8`. Not played |
+| 2026-12-23 | b3f5084f | Built by the recipe, tested | Ryzen 7 9800X3D, CachyOS 7.4.0, Podman 6.2.1 | build.sh run from an empty WORKDIR with `--jobs 8` and the default flags, in about 40 minutes with other programs running: `proton-cachyos-exp-11.0-20261207-r11`, a 319 MB package, 33 GB of sources and build files plus the 7 GB SDK image. SHA-512 verified, then installed, run and removed with install.sh in a throwaway Steam folder. x86_64 and i386 lock and condition variable tests pass, and lock speed matches the hand-assembled `r11`. For the release, the path of the build folder inside the files was replaced by one of the same length under `/usr/src`, the package was packed again, and all tests except lock speed were repeated. Through its `proton` script under headless `kwin_wayland --virtual`: cursor position after a hook (also i386), `SetCursorPos` under a lock, 30 key releases with repeats, 600 locked mouse moves (longest idle time 68 ms), and the x86_64 stand-in overlay with and without a pointer lock and switched off. The main x86_64 Wine, DXVK and VKD3D-Proton files need no SSE4, BMI or AVX. Not played |
+| 2026-12-23 | b3f5084f | Tested, not built by the recipe | Ryzen 7 9800X3D, CachyOS 7.4.0 | `proton-cachyos-ritzcustom-11.0-20261207-r11` was assembled from `r10` by replacing the x86_64 and i386 `ntdll.dll`, built with the host GCC 16, for Wine patch 25. Through the `r11` `proton` script under headless `kwin_wayland --virtual`: cursor position after a hook, `SetCursorPos` under a lock, 40 key releases with repeats, 1,000 locked mouse moves (longest idle time 68 ms), the x86_64 stand-in overlay with and without a pointer lock, and a prefix made by `r10` opened with `r11` and again with `r10`. Played: World of Warcraft with the Wayland driver; frame times were not measured |
 | 2026-12-23 | b3f5084f | Tested, not built by the recipe | Ryzen 7 9800X3D, CachyOS 7.4.0 | `proton-cachyos-ritzcustom-11.0-20261207-r10` was assembled from `r9` by replacing `wineserver` and the x86_64 and i386 `ntdll.so` and `ntdll.dll`, built with the host GCC 16, for Wine patches 21-24. Through the `r10` `proton` script under headless `kwin_wayland --virtual`: cursor position after a hook, `SetCursorPos` under a lock, 40 key releases with repeats, 1,000 locked mouse moves (longest idle time 100 ms), the stand-in overlay with and without a pointer lock and inside the Steam Linux Runtime 4 container, and a prefix made by `r9` opened with `r10` and again with `r9`. `build.sh` has not been run since `r8`. Played: Helldivers 2, with its anti-cheat; frame times were not measured |
 | 2026-12-22 | b3f5084f | Tested, not built by the recipe | Ryzen 7 9800X3D, CachyOS 7.4.0 | `proton-cachyos-ritzcustom-11.0-20261207-r9` was assembled from `r8` by replacing the `proton` script, `wineserver` and the four `win32u.so`/`winewayland.so` files and adding the bridge libraries, built with the host GCC 16. `proton run` with `PROTON_ENABLE_WAYLAND=1` on a small Win32 Vulkan program (llvmpipe) under headless `kwin_wayland --virtual` with Xwayland, with input injected and a stand-in for `gameoverlayrenderer.so` whose `XCheckIfEvent` hook opens on Shift+Tab: overlay input works, also inside the Steam Linux Runtime 4 container. Steam's real `gameoverlayrenderer.so` loads and is hooked. `build.sh`, including the new `Makefile.in` rules, has not been run since the change. Not played |
 | 2026-12-11 | b3f5084f | Built, installed, measured | Ryzen 7 9800X3D, RTX 4090, CachyOS 7.3.8, XFS | Built locally as `proton-cachyos-ritzcustom-11.0-20261207-r8` (`CFLAGS="-O3 -march=znver5"`, `RUSTFLAGS="-Copt-level=3 -Ctarget-cpu=znver3"`, `--ccache`, zero compiler warnings across all patched files, SHA-512 verified) carrying all five patch sets (Wine 0001-0020, DXVK, dxvk-low-latency, vkd3d-low-latency, Proton wrapper). Isolated zero-contention A/B under `kwin_wayland --virtual` (`r8` vs `r7`): `wineserver` total CPU dropped `230,000,000` to `20,000,000 ns` (`-91.3%`) and vol_cs `222,056` to `18,716` (`-91.6%`); alternating `MsgWait(0, QS_ALLINPUT)`+`PeekMessage` p50 `4,200` to `300 ns` (`-92.9%`); `GetCursor`+no-op `SetCursor` p50 `3,300` to `100 ns` (`-97.0%`); zero-timeout `MsgWait` p50 `300` to `100 ns` (`-66.7%`); empty `PeekMessage` p50 `300` to `200 ns` (`-33.3%`); `SendInput` keydown+keyup+`WM_INPUT`+`WM_KEY*` pair p50 `23,700` to `16,900 ns` (`-28.7%`, `18,400 ns` with `WINE_RAWINPUT_RING=0`); all foreground raw mouse/keyboard, 1×1 `ClipCursor` click preservation, and cross-thread DirectInput-style worker raw input assertions (`200/200` kbd, `100/100` mouse) passed |

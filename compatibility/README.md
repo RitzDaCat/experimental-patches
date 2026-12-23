@@ -24,7 +24,7 @@ fits the current distribution is tracked here.
 | `kwin` | `6.8.4-1.1` (CachyOS) / `6.8.4-1` (Arch) | [v6.8.4](../compositor/kwin/v6.8.4/) | Strict apply (11 consolidated patches, rev 44); patched KWin compiles and C++ + Python tests pass |
 | `goxlr` | Package `1.2.4-3`, source `v1.2.4` | [v1.2.4](../audio/goxlr-utility/v1.2.4/) | Current source; complete series applies |
 | `wine-cachyos` | Branch `cachyos_11.0_release/dev`, `c7da0b130ec9` | [11.0 dev 2026-12-07](../wine/cachyos-11.0-20261207/) | Strict apply on fresh `c7da0b13` source (pinned by proton-cachyos `b3f5084f`); built and measured, see its test history |
-| `proton-cachyos` | Branch `cachyos_11.0_release/dev`, `b3f5084f63c5` | [11.0 dev 2026-12-07](../proton/proton-cachyos/cachyos-11.0-20261207/) | Strict apply; built by the recipe up to `r8` |
+| `proton-cachyos` | Branch `cachyos_11.0_release/dev`, `b3f5084f63c5` | [11.0 dev 2026-12-07](../proton/proton-cachyos/cachyos-11.0-20261207/) | Strict apply; built by the recipe (`r11`) |
 | `dxvk` | `ac01fcec0d7d`, pinned by proton-cachyos | [ac01fcec](../graphics/dxvk/ac01fcec/) | Strict apply; built into Proton |
 | `dxvk-low-latency` | `f1a4d403e79d`, pinned by proton-cachyos | [f1a4d403](../graphics/dxvk-low-latency/f1a4d403/) | Strict apply; built into Proton |
 | `vkd3d-low-latency` | `da999d4e2cdf`, pinned by proton-cachyos | [da999d4e](../graphics/vkd3d-low-latency/da999d4e/) | Strict apply; built into Proton |
