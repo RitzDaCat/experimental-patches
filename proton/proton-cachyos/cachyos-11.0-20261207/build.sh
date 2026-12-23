@@ -202,6 +202,5 @@ make -j"$jobs" redist
 
 echo
 echo "Package: $src/build/$build_name.tar.xz"
-echo "Install into the compatibilitytools.d of the Steam you use:"
-echo "  native:  tar -xJf $src/build/$build_name.tar.xz -C ~/.local/share/Steam/compatibilitytools.d/"
-echo "  Flatpak: tar -xJf $src/build/$build_name.tar.xz -C ~/.var/app/com.valvesoftware.Steam/data/Steam/compatibilitytools.d/"
+echo "Install:  $root/proton/install.sh install --file $src/build/$build_name.tar.xz"
+echo "Add --flatpak for the Flatpak Steam."

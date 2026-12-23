@@ -15,7 +15,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install --yes python3-pytest
       - name: Check helper and collection metadata
         run: |
-          bash -n scripts/apply.sh
+          bash -n scripts/apply.sh proton/install.sh
           python3 scripts/index.py --check
           python3 scripts/validate.py
           python3 -m unittest discover -s tests -v
