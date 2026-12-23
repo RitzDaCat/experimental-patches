@@ -1,12 +1,16 @@
 # Current CachyOS and upstream test targets
 
-Checked 2026-12-07 against public package listings and exact source
-identities. CachyOS kernel ports are current on `7.3.8-1` (`6cbeb8c5e34e`),
-KWin is at revision 42 on `6.8.4` (`6.8.4-1` Arch / `6.8.4-1.1` CachyOS), and
-all 10 targets (including rolling `for-next`, `scx_cake-nightly`, and
-`wine-cachyos`) are current. `current` in `index.json` means
-the newest series in this collection; whether it fits the current distribution
-is tracked here.
+Pins checked 2026-12-23 with `check_compatibility.py --updates`. Every series
+applies to the source pinned here, but these upstreams have moved on and the
+sets have not been ported or checked against the newer versions:
+
+- CachyOS kernel: `7.4.0-1` (pinned `7.3.8-1`)
+- CachyOS KWin package: `6.8.4-3.1` (pinned `6.8.4-1.1`)
+- Moved branches: TJ `for-next`, `scx_cake-nightly`, `wine-cachyos`,
+  `proton-cachyos`, DXVK, dxvk-low-latency and vkd3d-low-latency
+
+`current` in `index.json` means the newest series in this collection; whether it
+fits the current distribution is tracked here.
 
 | Target ID | Source | Selected series | Result |
 | --- | --- | --- | --- |
@@ -14,16 +18,20 @@ is tracked here.
 | `tj-7-4` | TJ `for-7.4`, `1f5dde349ac2` | [for-7.4 `series.all`](../kernel/sched-ext-tj/for-7.4/) | Strict apply; affected objects compile with proxy execution off/on |
 | `tj-sched-ext` | TJ `for-next`, `31f4eeaf9b7b` | [for-next `series.all`](../kernel/sched-ext-tj/for-next/) | Strict apply (all 5 patches apply with zero fuzz on refreshed `31f4eeaf`) |
 | `usb-hid-poll` | CachyOS `7.3.8-1`, `6cbeb8c5e34e` | [7.3 `series`](../kernel/usb-hid-poll/cachyos-7.3/) | Strict apply; all 3 touched objects compile (Clang 23.1.5, 0 warnings) |
+| `usb-xhci-imod` | CachyOS `7.3.8-1`, `6cbeb8c5e34e` | [7.3 `series`](../kernel/usb-xhci-imod/cachyos-7.3/) | Strict apply; touched objects compile; not booted |
 | `scx-cake` | Cake `1.4.3` in scx-scheds `1.1.5-1` | [Release identity](../scheduler/scx-cake/v1.4.3/) | Strict apply; Cargo manifest/lockfile identity matches `1.4.3-exp` |
 | `scx-cake-nightly` | Public nightly `2b867d9ceeb9`, Cake `1.4.6` | [Nightly identity](../scheduler/scx-cake/nightly/) | Public pin refreshed; strict apply (`1.4.6-exp`) |
-| `kwin` | `6.8.4-1.1` (CachyOS) / `6.8.4-1` (Arch) | [v6.8.4](../compositor/kwin/v6.8.4/) | Strict apply (9 consolidated patches, rev 42); patched KWin compiles and C++ + Python tests pass |
+| `kwin` | `6.8.4-1.1` (CachyOS) / `6.8.4-1` (Arch) | [v6.8.4](../compositor/kwin/v6.8.4/) | Strict apply (11 consolidated patches, rev 44); patched KWin compiles and C++ + Python tests pass |
 | `goxlr` | Package `1.2.4-3`, source `v1.2.4` | [v1.2.4](../audio/goxlr-utility/v1.2.4/) | Current source; complete series applies |
-| `wine-cachyos` | Branch `cachyos_11.0_release/dev`, `c7da0b130ec9` | [11.0 dev 2026-12-07](../wine/cachyos-11.0-20261207/) | Strict apply on fresh `c7da0b13` source (pinned by proton-cachyos `b3f5084f`); earlier base measured with synthetic harnesses |
+| `wine-cachyos` | Branch `cachyos_11.0_release/dev`, `c7da0b130ec9` | [11.0 dev 2026-12-07](../wine/cachyos-11.0-20261207/) | Strict apply on fresh `c7da0b13` source (pinned by proton-cachyos `b3f5084f`); built and measured, see its test history |
+| `proton-cachyos` | Branch `cachyos_11.0_release/dev`, `b3f5084f63c5` | [11.0 dev 2026-12-07](../proton/proton-cachyos/cachyos-11.0-20261207/) | Strict apply; built by the recipe up to `r8` |
+| `dxvk` | `ac01fcec0d7d`, pinned by proton-cachyos | [ac01fcec](../graphics/dxvk/ac01fcec/) | Strict apply; built into Proton |
+| `dxvk-low-latency` | `f1a4d403e79d`, pinned by proton-cachyos | [f1a4d403](../graphics/dxvk-low-latency/f1a4d403/) | Strict apply; built into Proton |
+| `vkd3d-low-latency` | `da999d4e2cdf`, pinned by proton-cachyos | [da999d4e](../graphics/vkd3d-low-latency/da999d4e/) | Strict apply; built into Proton |
 | `mangohud` | Package `0.8.4-1.1`, source `v0.8.4` | [v0.8.4](../tools/mangohud/v0.8.4/) | Current source; complete series applies |
 
-There is no published CachyOS 7.4 tag in this pass. TJ's `for-7.4` is an explicit
-development target whose Makefile still reports `7.3.0-rc1`. See the
-[kernel guide](../kernel/) for port changes, build commands and remaining gates.
+TJ's `for-7.4` is an explicit development target whose Makefile still reports
+`7.3.0-rc1`. See the [kernel guide](../kernel/) for port changes, build commands and remaining gates.
 No refreshed kernel was fully linked, installed, booted, activated or benchmarked.
 Earlier measurements apply to their recorded versions only.
 

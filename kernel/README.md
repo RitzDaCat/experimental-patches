@@ -24,10 +24,10 @@ are disjoint driver tracks on CachyOS 7.3.8-1.
 
 | Patch | Feature | Consumer or comparison |
 | --- | --- | --- |
-| 1 | Native CTZ, POPCNT, CLZ and MULHI kfuncs, x86 JIT paths and unary return bounds | `scx_cake` release (`1.4.3`, `scx v1.1.5`) and nightly (`1.4.5`) detect native CTZ/POPCNT; `--portable-bitops` compares the portable path |
+| 1 | Native CTZ, POPCNT, CLZ and MULHI kfuncs, x86 JIT paths and unary return bounds | `scx_cake` release (`1.4.3`, `scx v1.1.5`) and nightly (`1.4.6`) detect native CTZ/POPCNT; `--portable-bitops` compares the portable path |
 | 2 | Single-word lean idle claims, paired idle/SMT masks, lazy SMT clearing and test-before-write transitions | Opt-in flags (`SCX_OPS_LEAN_IDLE` / `SCX_OPS_LEAN_IDLE_LAZY_SMT`); no longer used by `scx_cake >= 1.4.1` (replaced by Cake's private BPF idle word) |
 | 3 | Direct index for DSQ IDs below 2048, with hash fallback | Kernel-side; `sched_ext.dsq_direct=0` selects hash-only lookup |
-| 4 | Input/fence wake tokens (`scx_bpf_task_wake_signal_v1`) and cumulative IRQ-time kfunc (`scx_bpf_cpu_irq_ns_v1`) | Root scheduler opt-in (`SCX_OPS_WAKE_SIGNAL`); `scx_cake` release (`1.4.3`) and nightly (`1.4.5`): `--kernel-signals off` (default), `observe`, or `on` |
+| 4 | Input/fence wake tokens (`scx_bpf_task_wake_signal_v1`) and cumulative IRQ-time kfunc (`scx_bpf_cpu_irq_ns_v1`) | Root scheduler opt-in (`SCX_OPS_WAKE_SIGNAL`); `scx_cake` release (`1.4.3`) and nightly (`1.4.6`): `--kernel-signals off` (default), `observe`, or `on` |
 | 5 | Experimental kernel identity | `make kernelrelease`, then verify the `-exp` identity after a future boot |
 
 New, unbooted `sched_ext` ports keep feature changes outside the default apply
@@ -55,7 +55,7 @@ scripts/apply.sh kernel/sched-ext-tj/for-7.4 /path/to/tj-for-7.4 --series series
 
 Both the [distro-release identity series](../scheduler/scx-cake/v1.4.3/) (Cake
 `1.4.3` from `scx v1.1.5`) and the [Cake nightly](../scheduler/scx-cake/nightly/)
-(Cake `1.4.5`) already include the Patch 1 (native bitops) and Patch 4 (wake
+(Cake `1.4.6`) already include the Patch 1 (native bitops) and Patch 4 (wake
 signals) consumers and resolve flag values from the running BTF by name. Neither
 consumes Patch 2 (`scx_cake >= 1.4.1` replaced `SCX_OPS_LEAN_IDLE` with a
 private BPF idle word). Successful activation on the refreshed 7.3 / TJ kernels

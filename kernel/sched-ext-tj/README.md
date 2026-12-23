@@ -63,7 +63,7 @@ wake tokens clear after actual proxy-donor running callbacks.
    Check warnings and verify native scheduling restoration.
 3. Boot hardware with a stock recovery kernel retained. Verify kernel/BTF and
    active features. Both [scx_cake release (`1.4.3`)](../../scheduler/scx-cake/v1.4.3/)
-   and [scx_cake nightly (`1.4.5`)](../../scheduler/scx-cake/nightly/) include
+   and [scx_cake nightly (`1.4.6`)](../../scheduler/scx-cake/nightly/) include
    the Patch 1 (native bitops) and Patch 4 (wake signals) consumers; neither
    consumes Patch 2 (`scx_cake >= 1.4.1` uses a private BPF idle word instead
    of `SCX_OPS_LEAN_IDLE`).

@@ -11,8 +11,8 @@ input delivery, queue-mask preservation and zero-IPC `MsgWait`/`PeekMessage`/
 hardware-detected per-device periods and double-buffered shared `IAudioClient3`
 queues, Wayland minimize deferral and event-driven activation token caching,
 nanosecond `clock_nanosleep` with `PR_SET_TIMERSLACK=1`, in-process timer reads,
-cheaper locks that wait briefly before sleeping, cheaper file opens and lookups of missing files, and a build fix for
-large XFS filesystems.
+cheaper locks that wait briefly before sleeping, cheaper file opens and lookups
+of missing files, and a build fix for large XFS filesystems.
 
 ```mermaid
 flowchart LR

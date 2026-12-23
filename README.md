@@ -17,13 +17,12 @@ proposals. Some entries are fixes or upstream backports; most have no
 proven game-performance benefit yet. Each patch set states its evidence and
 limits.
 
-Current pass, 2026-12-11:
+Current state, 2026-12-23 (Wine and Proton updated; the rest as of 2026-12-11):
 
 - The CachyOS 7.3 `sched_ext` kernel set is rebased onto `cachyos-7.3.8-1`
-  (`6cbeb8c5e34e`, matching the live `linux-cachyos 7.3.8-1` package). All 5
-  patches apply with zero fuzz and all 12 linked `.o` units (13 touched `.c`
-  files in `kernel/sched/Makefile`) compile with Clang 23.1.5 (`LLVM=1`,
-  ThinLTO, 0 warnings); not booted.
+  (`6cbeb8c5e34e`). All 5 patches apply with zero fuzz and all 12 linked `.o`
+  units (13 touched `.c` files in `kernel/sched/Makefile`) compile with Clang
+  23.1.5 (`LLVM=1`, ThinLTO, 0 warnings); not booted.
 - USB HID minimum-interval polling (`kernel/usb-hid-poll/cachyos-7.3/`) is
   rebased onto `cachyos-7.3.8-1` (`6cbeb8c5e34e`), with its standalone QEMU VM
   harness; all 3 touched objects compile cleanly (Clang 23.1.5, 0 warnings).
@@ -40,19 +39,15 @@ Current pass, 2026-12-11:
 - `scx_cake` release identity follows Arch/CachyOS `scx-scheds 1.1.5-1` (Cake
   `1.4.3-exp`), and the nightly identity follows `RitzDaCat/scx_cake-nightly`
   to `2b867d9ceeb9` (Cake `1.4.6-exp`).
-- **`wine-cachyos` (26 patches, `r11`) + `proton-cachyos` (`r11`) + `graphics/`
-  (`dxvk`, `dxvk-low-latency`, `vkd3d-low-latency`)**: built, installed, and
-  A/B-measured locally (`proton-cachyos-ritzcustom-11.0-20261207-r6` through
-  `r8`, Zen 5, zero warnings). Covers hardware-detected PipeWire/FAudio short
-  periods (`0007`–`0009`), Wayland fullscreen minimize deferral & activation
-  token caching (`0010`–`0011`), `clock_nanosleep` + `PR_SET_TIMERSLACK=1`
-  (`0012`), stripping `gameoverlayrenderer.so` from `wineserver` only (`0013`),
-  in-process `ppoll()` for `ws2_32` `select()`/`WSAPoll()` (`0014`), Wayland
-  input & clipped-mouse IPC skipping (`0015`), queue-mask preservation +
-  zero-timeout `MsgWait` + `input_shm` cursor fast paths (`0016`), pointer-lock
-  click/clip fixes (`0017`), server `QS_HARDWARE` guard & manual-event cache
-  (`0018`), and `RIM_TYPEKEYBOARD` in-process lockless `rawinput_ring` +
-  `QS_KEY`/HKL/`ImmProcessKey` hot-path optimizations (`0019`).
+- **New — Wine and Proton `r11`**: the Steam overlay and in-game store take
+  input under the Wayland driver in Vulkan games (`r9`, tested with a stand-in
+  overlay, not yet with Steam's own), timer reads, free locks and file lookups
+  cost less (`r10`), and a busy lock is checked briefly before a thread sleeps
+  (`r11`). [install.sh](proton/install.sh) installs a package into
+  Steam and removes it again. No package has been released yet, and `r11` has not
+  been played. Details and numbers are in the
+  [Wine](wine/cachyos-11.0-20261207/) and
+  [Proton](proton/proton-cachyos/cachyos-11.0-20261207/) guides.
 - **KWin is on `6.8.4` revision 44 (11 consolidated subsystem patches)**,
   supporting both Arch (`6.8.4-1`) and CachyOS (`6.8.4-1.1`) via dynamic
   `pkgrel`, root-owned `/etc/kwin-latency/allowed-kernel` with `regate`,
@@ -65,7 +60,7 @@ Current pass, 2026-12-11:
   hardware cursor `TEST_ONLY` cache (`0011`, rev 44), passing `17/17` mock-DRM,
   `3/3` colorspace, `9/9` safety-margin, and `111/111` Python tests with zero
   compiler warnings.
-- There is no published CachyOS 7.4 tag yet.
+- CachyOS now ships kernel `7.4.0-1`. The kernel sets have not been ported to it.
 
 See the [compatibility matrix](compatibility/) and the
 [kernel test tracks](kernel/).
@@ -128,9 +123,9 @@ Before you test, make sure that:
 | Scheduler | [scx_cake nightly identity](scheduler/scx-cake/nightly/) | public scx_cake-nightly 2b867d9ceeb9, Cake 1.4.6 | post-1.4.3 Cake work; consumes kernel patches 1 and 4 (Cake >= 1.4.1 replaces Patch 2 with a private BPF idle word); falls back on stock kernels | applies with zero fuzz; refreshed series not built |
 | Compositor | [kwin](compositor/kwin/) | KWin 6.8.4 (Arch `6.8.4-1` / CachyOS `6.8.4-1.1`) | adaptive wake/render scheduling, NVIDIA vendor plane direct scanout, 1-prop `FB_ID` delta commits, zero-alloc 8 kHz input & cursor test cache | 11 consolidated subsystem patches (rev 44) with installer, `regate`, policy switch, capture and rollback tools; `17/17` mock-DRM, `3/3` colorspace, `9/9` safety-margin, and `111/111` Python tests pass (0 warnings); rev 42 live-verified for zero-copy SDR-on-HDR direct scanout on `7.3.8-1-cachyos` / NVIDIA `620.85.02`; no physical input-to-photon measurement yet |
 | Audio | [goxlr-utility](audio/goxlr-utility/v1.2.4/) | v1.2.4 | no buffer allocation per sampler read | builds and `--version` verified (debug); not tested live with hardware |
-| Wine | [wine](wine/cachyos-11.0-20261207/) | CachyOS Proton 11.0 dev 2026-12-07 (`c7da0b13`) | 26 patches (`r11`): in-process timer reads, cheaper locks that wait briefly before sleeping, cheaper file lookups, Steam overlay input on Wayland, in-process raw mouse & keyboard ring, queue-mask/MsgWait/cursor zero-IPC fast paths, in-process socket `ppoll()`, `wineserver` overlay strip, PipeWire graph-paced/short-period audio, `clock_nanosleep` timers, Wayland minimize/token fixes | built, installed, and measured in `r6`–`r8` (live Warframe PMU `-79%` to `-94.6%` `wineserver` CPU; isolated `r8` vs `r7` `-91.3%` `wineserver` CPU, `-92.9%` alternating wait/peek, `-97.0%` cursor, `-28.7%` kbd pair) |
-| Graphics | [dxvk](graphics/dxvk/ac01fcec/), [dxvk-low-latency](graphics/dxvk-low-latency/f1a4d403/), [vkd3d-low-latency](graphics/vkd3d-low-latency/da999d4e/) | Proton 11.0 submodules (`ac01fcec`, `f1a4d403`, `da999d4e`) | adaptive self-measured sleep-overshoot calibration, exact nanosecond refresh, zero-alloc quantile ring, `median + 3 * MAD` outlier rejection, bug fixes | built and shipped inside `proton-cachyos-ritzcustom-11.0-20261207-r6` through `r8` |
-| Proton | [proton-cachyos build](proton/proton-cachyos/cachyos-11.0-20261207/) | proton-cachyos dev `b3f5084f` | builds a Steam Proton package with all 5 patch sets (Proton wrapper, Wine 0001–0026, DXVK, dxvk-low-latency, vkd3d-low-latency) | built, SHA-512 verified, installed, and measured (`r6`–`r8`, zero compiler warnings) |
+| Wine | [wine](wine/cachyos-11.0-20261207/) | CachyOS Proton 11.0 dev 2026-12-07 (`c7da0b13`) | 26 patches (`r11`): in-process timer reads, cheaper locks that wait briefly before sleeping, cheaper file lookups, Steam overlay input on Wayland, in-process raw mouse & keyboard ring, queue-mask/MsgWait/cursor zero-IPC fast paths, in-process socket `ppoll()`, `wineserver` overlay strip, PipeWire graph-paced/short-period audio, `clock_nanosleep` timers, Wayland minimize/token fixes | built, installed, and measured in `r6`–`r8` (live Warframe PMU `-79%` to `-94.6%` `wineserver` CPU; isolated `r8` vs `r7` `-91.3%` `wineserver` CPU, `-92.9%` alternating wait/peek, `-97.0%` cursor, `-28.7%` kbd pair); `r9`–`r11` measured in synthetic tests, `r11` not played |
+| Graphics | [dxvk](graphics/dxvk/ac01fcec/), [dxvk-low-latency](graphics/dxvk-low-latency/f1a4d403/), [vkd3d-low-latency](graphics/vkd3d-low-latency/da999d4e/) | Proton 11.0 submodules (`ac01fcec`, `f1a4d403`, `da999d4e`) | adaptive self-measured sleep-overshoot calibration, exact nanosecond refresh, zero-alloc quantile ring, `median + 3 * MAD` outlier rejection, bug fixes | built and shipped inside `proton-cachyos-ritzcustom-11.0-20261207-r6` through `r11` |
+| Proton | [proton-cachyos build](proton/proton-cachyos/cachyos-11.0-20261207/) | proton-cachyos dev `b3f5084f` | builds a Steam Proton package with all 5 patch sets (Proton wrapper, Wine 0001–0026, DXVK, dxvk-low-latency, vkd3d-low-latency) | built, SHA-512 verified, installed, and measured (`r6`–`r8`, zero compiler warnings); `r9`–`r11` assembled by hand, recipe not run since `r8`; [installer](proton/install.sh) for Steam |
 | Tools | [mangohud](tools/mangohud/v0.8.4/) | v0.8.4 | control socket fixes | patches 1-2 in daily use on the author's branch; 3-patch set applies cleanly |
 
 Status words: measured means numbers exist; shown means shown by reading
@@ -210,7 +205,8 @@ For KWin, follow its [bundled guide](compositor/kwin/v6.8.4/TESTING.md) and
 use its installer, which keeps the install and recovery checks.
 
 For Wine, use the [Proton build recipe](proton/proton-cachyos/cachyos-11.0-20261207/),
-which applies the set and packages Proton for Steam.
+which applies the set and packages Proton for Steam. [proton/install.sh](proton/install.sh)
+installs a package into Steam and removes it again.
 
 ## Rules for this repo
 

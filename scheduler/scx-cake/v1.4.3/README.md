@@ -12,7 +12,7 @@ includes the kernel Patch 1 (native `bpf_ctz64`/`bpf_popcnt64`;
 `scx_bpf_task_wake_signal_v1`, `scx_bpf_cpu_irq_ns_v1`; `--kernel-signals
 off|observe|on`, `--signal-report <NEW_CSV>`) consumers, probing them at
 startup and falling back cleanly on stock kernels. Neither `1.4.3` nor the
-separate [nightly](../nightly/) (`1.4.5`) consumes kernel Patch 2
+separate [nightly](../nightly/) (`1.4.6`) consumes kernel Patch 2
 (`scx_cake >= 1.4.1` replaced `SCX_OPS_LEAN_IDLE` with a private BPF idle word
 on <=64-CPU hosts); `nightly` tracks post-1.4.3 scheduler work. Pass `-v` /
 `--verbose` at startup to print detected kernel features.

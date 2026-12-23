@@ -41,7 +41,7 @@ The patches stack in order: each assumes the ones before it.
 | series.all | 1-5 | every feature; what the maintainer runs |
 
 Both [scx_cake release (`1.4.3`, `scx v1.1.5`)](../../../scheduler/scx-cake/v1.4.3/)
-and [scx_cake nightly (`1.4.5`)](../../../scheduler/scx-cake/nightly/) consume
+and [scx_cake nightly (`1.4.6`)](../../../scheduler/scx-cake/nightly/) consume
 patches 1 and 4: each detects them from the running kernel/BTF at startup and
 falls back to stock behaviour when missing. Neither consumes patch 2
 (`scx_cake >= 1.4.1` replaced `SCX_OPS_LEAN_IDLE` with a private BPF idle word
@@ -121,7 +121,7 @@ Schedulers scan bitmasks of idle CPUs and queues. BPF has no bit-count
 instruction, so the compiler emits a dozen or more instructions instead, and
 scx_cake does this on every wakeup and every task start.
 
-Both `scx_cake` `1.4.3` and nightly (`1.4.5`) use the native path
+Both `scx_cake` `1.4.3` and nightly (`1.4.6`) use the native path
 automatically (`--portable-bitops` forces the old path on the same boot for a
 comparison; pass `-v` / `--verbose` to log startup feature detection).
 
@@ -146,7 +146,7 @@ carried over, because 7.3 changed the sub-scheduler contract.
 
 Historical measurements used `scx_cake <= 1.4.0` (`--lean-idle off`, `on`, or
 `lazy`). Starting in `scx_cake 1.4.1` (including both `v1.4.3` and nightly
-`1.4.5`), Cake replaced `SCX_OPS_LEAN_IDLE` with a private BPF idle word
+`1.4.6`), Cake replaced `SCX_OPS_LEAN_IDLE` with a private BPF idle word
 (clearing `SCX_OPS_KEEP_BUILTIN_IDLE` on <=64-CPU hosts) and removed
 `--lean-idle`; this patch remains available for `sched_ext` schedulers that opt
 into `SCX_OPS_LEAN_IDLE` / `SCX_OPS_LEAN_IDLE_LAZY_SMT`.
@@ -187,7 +187,7 @@ On KWin with NVIDIA, 0 of 8.4M wakes were tagged in 90 s: input arrives over
 KWin's Wayland socket, and NVIDIA uses its own waits. So there is no benefit
 there. AMD and Intel on Mesa are still an open question.
 
-In both `scx_cake` `1.4.3` and nightly (`1.4.5`), `--kernel-signals` defaults
+In both `scx_cake` `1.4.3` and nightly (`1.4.6`), `--kernel-signals` defaults
 to `off`. Run `scx_cake --kernel-signals observe --signal-report <new-csv>` to
 count tagged wakes without changing placement. A report with tagged wakes above
 0 from an AMD or Intel machine is the most useful result right now.

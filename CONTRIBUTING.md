@@ -72,7 +72,7 @@ standalone upstream proposals remain in `kernel/sched-ext/upstream/`.
 From the collection's root:
 
 ```bash
-bash -n scripts/apply.sh
+bash -n scripts/apply.sh proton/install.sh
 PYTHONDONTWRITEBYTECODE=1 python3 scripts/index.py --check
 PYTHONDONTWRITEBYTECODE=1 python3 scripts/validate.py
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
@@ -88,7 +88,7 @@ targets match and apply, and 1 if a pin moved, a check failed, or a target
 needs porting).
 Source application checks and per-target commands are in [compatibility/](compatibility/).
 Inside `compositor/kwin/v6.8.4/`, `bash scripts/verify_reference_sources.sh`
-verifies the 9-patch series and 78-file overlay against the hash-pinned public
+verifies the 11-patch series and 94-file overlay against the hash-pinned public
 release archive (downloading it to `artifacts/sources/` if not already cached
 locally); `bin/kwin-latencyctl test` runs the full package-backed verification
 against a locally built candidate package.
